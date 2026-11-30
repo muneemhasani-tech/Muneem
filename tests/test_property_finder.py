@@ -266,9 +266,9 @@ def test_scout_plan_dedupe_and_filters(tmp_path, monkeypatch):
     assert w.is_listing("https://bikroy.com/gulshan/houses-apartments-for-sale/3bdrm-apartment-in-gulshan", portals_ok=True)
     assert not w.is_listing("https://bikroy.com/gulshan/houses-apartments-for-sale", portals_ok=True)
     hits = [{"title": "Flat sale in Gulshan 2", "url": "https://www.facebook.com/groups/1/posts/2/",
-             "snippet": "Ready flat for sale at North Gulshan, 2650 sft, 4th floor, 3 bed, price 3.5 crore, call 01711348757 now please"},
+             "snippet": "Ready flat for sale at North Gulshan, 2650 sft, 4th floor, 3 bed, price 3.5 crore, call 01711000004 now please"},
             {"title": "Flat sale Gulshan North", "url": "https://www.facebook.com/groups/9/posts/8/",       # same ad, another group
-             "snippet": "Ready flat for sale at North Gulshan, 2650 sft, 4th floor, 3 bed, price 3.5 crore, call 01711348757 now please"}]
+             "snippet": "Ready flat for sale at North Gulshan, 2650 sft, 4th floor, 3 bed, price 3.5 crore, call 01711000004 now please"}]
     monkeypatch.setenv("SERPER_API_KEY", "k")
     monkeypatch.setattr(w, "run_query", lambda p, k, q, tbs="": (200, hits))
     r1 = scout.run(None, out=str(tmp_path / "d1"), extra=0, day=dt.date(2026, 11, 18))
@@ -323,13 +323,13 @@ def test_scout_seen_file_holds_no_phone_derived_hash(tmp_path, monkeypatch):
     import datetime as dt
     from property_finder import scout, websearch as w
     hit = {"title": "Flat sale in Gulshan 2", "url": "https://www.facebook.com/groups/1/posts/2/",
-           "snippet": "Ready flat for sale at Gulshan, 2650 sft, price 3.5 crore, call 01711348757 now please"}
+           "snippet": "Ready flat for sale at Gulshan, 2650 sft, price 3.5 crore, call 01711000004 now please"}
     monkeypatch.setenv("SERPER_API_KEY", "k")
     monkeypatch.setattr(w, "run_query", lambda p, k, q, tbs="": (200, [hit]))
     r = scout.run(None, out=str(tmp_path), extra=0, day=dt.date(2026, 11, 18), seen=None)
     keys = {line.split("\t")[0] for line in open(r["seen"]).read().splitlines()}
     assert scout._h("u" + hit["url"]) in keys and len(keys) >= 2
-    phone_fp = scout._h("p:01711348757:gulshan:2650")
+    phone_fp = scout._h("p:01711000004:gulshan:2650")
     assert phone_fp not in keys
 
 
@@ -347,7 +347,7 @@ def test_scout_writes_a_small_stats_file_for_the_manager(tmp_path, monkeypatch):
     import json as _j
     from property_finder import scout, websearch as w
     hit = {"title": "Flat sale in Gulshan 2", "url": "https://www.facebook.com/groups/1/posts/2/",
-           "snippet": "Ready flat for sale at Gulshan, 2650 sft, price 3.5 crore, call 01711348757 now please"}
+           "snippet": "Ready flat for sale at Gulshan, 2650 sft, price 3.5 crore, call 01711000004 now please"}
     monkeypatch.setenv("SERPER_API_KEY", "k")
     monkeypatch.setattr(w, "run_query", lambda p, k, q, tbs="": (200, [hit]) if "Gulshan" in q else (200, []))
     r = scout.run(None, out=str(tmp_path), extra=0, day=dt.date(2026, 11, 18), enrich_top=0)
@@ -369,7 +369,7 @@ def test_price_word_formats():
     assert parse.parse_price("Total Price- 2.00.00.000/-") == 2e7
     assert parse.parse_price(parse.norm("দাম 1,20,00,000 টাকা")) == 1.2e7
     assert parse.parse_price("asking price 2.5 crore") == 2.5e7
-    assert parse.parse_price("Price: 01711348757") is None  # a phone, not a price
+    assert parse.parse_price("Price: 01711000004") is None  # a phone, not a price
 
 
 def test_title_price_beats_snippet():
@@ -734,3 +734,27 @@ def test_redirect_results_are_read_through_the_address_google_shows():
     assert not contacts.readable(cut)  # a cut-short address is never guessed
     assert not contacts.readable({"url": "https://www.google.com/goto?url=x", "via": "bikroy.com", "via_url": "https://bikroy.com/ad/x"})
     assert contacts.FETCH_TIMEOUT >= 120
+
+
+def test_phone_formats_split_and_international():
+    from property_finder import parse
+    assert parse.clean_phone(parse.norm("call 01300 00 0001")) == "01300000001"
+    assert parse.clean_phone("+880 1800-000002") == "01800000002"
+    assert parse.clean_phone("+8801700000003") == "01700000003"
+    assert parse.clean_phone(parse.norm("০১৭১১-০০০০০৪")) == "01711000004"
+    assert parse.clean_phone("plot 12 road 403") == ""
+
+
+def test_playbook_learns_benches_and_guards():
+    from property_finder import learn
+    pb = learn.load(None)
+    for d in range(3):
+        log = [("Good", "q", 200, 10, 5), ("Good (page 2)", "q", 200, 10, 5), ("Bad", "q", 200, 10, 0), ("Bad", "q2", 200, 10, 0)]
+        new = [{"site": "Good", "phone": "017" if i < 2 else ""} for i in range(8)]
+        learn.update(pb, log, new, f"2026-12-0{d + 1}")
+    assert "Bad" in learn.benched(pb) and "Good" not in learn.benched(pb)
+    assert learn.order(["Bad", "Good", "New"], pb)[:2] == ["New", "Good"]  # untried first, benched last
+    assert not learn.apply_lesson(pb, "contact_sellers", True, "x", "y", "2026-12-04")  # hard rules are not settings
+    assert len(learn.summary(pb).splitlines()) <= 10
+    n = next(i for i, l in enumerate(pb["lessons"], 1) if l["setting"] == "bench")
+    assert learn.drop(pb, n) and "Bad" not in learn.benched(pb)

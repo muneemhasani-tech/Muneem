@@ -140,7 +140,8 @@ def read_master(path: str | None) -> tuple[list[dict], set[str], set[str]]:
 
 
 def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.date | None = None, seen: str | None = None,
-        enrich_top: int = 3, fresh: bool = False, sites: str | None = None, balance: int | None = None) -> dict:
+        enrich_top: int = 3, fresh: bool = False, sites: str | None = None, balance: int | None = None,
+        playbook: str | None = None, cost: float | None = None) -> dict:
     """fresh=True: no memory needed. Facebook searches ask Google for the last 24 hours only (that filter works there; portals are rarely indexed that fast, so they keep their own rotating keywords and pages)."""
     day = day or dt.date.today()
     old, seen_urls, seen_fps = read_master(master)
@@ -152,10 +153,16 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
     from . import sites as site_dir
     active = site_dir.active(sites)
 
-    def take(spec: dict, page: int = 1) -> int:
-        nonlocal dups
+    from . import learn
+    pb = learn.load(playbook)
+
+    def query(spec: dict, page: int = 1) -> tuple[int, list[dict]]:
         tbs = "qdr:d" if fresh and spec["label"].startswith("Facebook") else (spec.get("tbs") or "")
-        code, hits = websearch.run_query(prov, key, spec["q"], tbs, **({"page": page} if page > 1 else {}))
+        return websearch.run_query(prov, key, spec["q"], tbs, **({"page": page} if page > 1 else {}))
+
+    def take(spec: dict, page: int = 1, got: tuple[int, list[dict]] | None = None) -> int:
+        nonlocal dups
+        code, hits = got or query(spec, page)
         kept = 0
         for h in hits if code == 200 else []:
             r = websearch.to_listing(h, {"id": spec["label"], "engine_label": "Google", "portals_ok": True}, spec["q"], spec["area"])
@@ -187,22 +194,45 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
         log.append((spec["label"] + (f" (page {page})" if page > 1 else ""), spec["q"], code, len(hits), kept))
         return len(hits) if code == 200 else -1
 
-    for spec in plan(day, extra, active):
-        take(spec)
+    # the daily searches go out 8 at a time (Serper allows parallel requests); results are then read in plan order
+    from concurrent.futures import ThreadPoolExecutor
+    specs = plan(day, extra, active)
+    with ThreadPoolExecutor(8) as ex:
+        results = list(ex.map(query, specs))
+    for spec, got in zip(specs, results):
+        take(spec, 1, got)
     daily_log = len(log)
     # balance: keep searching portals, directory sites and the open web (next Google pages included) until they have
     # found as many new listings as Facebook did, within a fixed search budget
     fb = lambda: sum(1 for r in new if is_facebook(r))
     budget, done, ended = balance if balance is not None else CONF["balance"]["max_searches"], 0, set()
-    for spec, page in balance_plan(day, active):
+    # the playbook puts the families that found the most new leads with phones first; benched families get only the
+    # explore share of the budget, so one that improves can come back
+    bal = list(balance_plan(day, active))
+    rank = {lab: i for i, lab in enumerate(learn.order([s_["label"] for s_, _ in bal], pb))}
+    grp, g, last = [], 0, None  # keep the round/page order; reorder families only inside each group
+    for sp in bal:
+        g += sp[1] != last
+        last = sp[1]
+        grp.append(g)
+    bal = [sp for _, sp in sorted(zip(grp, bal), key=lambda x: (x[0], rank[x[1][0]["label"]]))]
+    bench, explore_left = learn.benched(pb), max(1, round(budget * learn.EXPLORE))
+    weak: dict[str, int] = {}
+    for spec, page in bal:
         if done >= budget or len(new) - fb() >= fb():
             break
-        if spec["q"] in ended:  # an earlier page of this search came back short: there is no next page
+        if spec["q"] in ended or weak.get(spec["label"], 0) >= 2:  # a short page, or 2 pages in a row of mostly repeats
             continue
+        if spec["label"] in bench:
+            if explore_left <= 0:
+                continue
+            explore_left -= 1
+        before = len(new)
         n = take(spec, page)
         done += 1
         if n < 8:
             ended.add(spec["q"])
+        weak[spec["label"]] = weak.get(spec["label"], 0) + 1 if n > 0 and (len(new) - before) < 0.2 * n else 0
     outdir = Path(out)
     outdir.mkdir(parents=True, exist_ok=True)
     paths = {"leads": outdir / f"leads-{day}.csv", "master": outdir / "master.csv", "digest": outdir / f"digest-{day}.md",
@@ -230,7 +260,13 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
         "facebook": fb(), "other": len(new) - fb(), "balance_searches": done, "balanced": len(new) - fb() >= fb(),
         "zero_result_searches": [q for _, q, code, n, _ in log[:daily_log] if code == 200 and n == 0],  # balance pages often end empty by design
         "errored_searches": [q for _, q, code, _, _ in log if code != 200]}, ensure_ascii=False), encoding="utf-8")
-    return {"new": len(new), "duplicates": dups, "searches": len(log), **{k: str(v) for k, v in paths.items()}}
+    lessons = []
+    if playbook:
+        lessons = learn.update(pb, log, new, str(day), cost)
+        paths["playbook"] = outdir / "playbook.json"
+        learn.save(str(paths["playbook"]), pb)
+    return {"new": len(new), "duplicates": dups, "searches": len(log), "lessons": lessons,
+            **{k: str(v) for k, v in paths.items()}}
 
 
 OWNER = re.compile(r"\bowner\b|direct|no broker|without broker|মালিক", re.I)

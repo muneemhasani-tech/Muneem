@@ -93,7 +93,7 @@
  ],
  "balance": {
   "_about": "After the daily searches: if portals + the open web found fewer new listings than Facebook, keep searching these (Google pages 1..max_page, then the next area) until they match or max_searches is spent. Open web = listings outside Facebook and the big portals: agency and developer sites, small classifieds, owner pages.",
-  "max_searches": 30,
+  "max_searches": 20,
   "max_page": 5,
   "queries": [
    {

@@ -7,7 +7,8 @@ import unicodedata
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
-PHONE = re.compile(r"(?<!\d)(?:\+?88)?[\s-]?(01[3-9][\s-]?\d{2}[\s-]?\d{6})(?!\d)")
+# 01XXXXXXXXX with +88 / +880 / 0088 in front or not, and any spaces or dashes between digits ("01X00 00 0000", "+880 1X00-000000")
+PHONE = re.compile(r"(?<!\d)(?:(?:\+|00)?88[\s-]?)?(0[\s-]?1[3-9](?:[\s-]?\d){8})(?!\d)")
 PRICE = re.compile(r"(?:৳|tk\.?|bdt|taka)\s*(\d[\d,]*(?:\.\d+)?)\s*(crore|cr|lakh|lac|lakhs|কোটি|লাখ|লক্ষ|k)?|(\d[\d,]*(?:\.\d+)?)\s*(crore|core|koti|cr|lakh|lac|lakhs|কোটি|কটি|লাখ|লক্ষ)(?:\b|\s|$)|([\d,]{6,})\s*(?:tk|bdt|taka)", re.I)
 SIZE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:sq\.?\s?-?ft|sqft|sft|square\s*feet)", re.I)
 BEDS = re.compile(r"(\d{1,2})\s*(?:bed(?:room)?s?|br\b)", re.I)
@@ -25,7 +26,11 @@ def norm(text: str) -> str:
 
 def clean_phone(s: str) -> str:
     m = PHONE.search(s or "")
-    return "0" + re.sub(r"[\s-]", "", m.group(1))[1:] if m else ""
+    return re.sub(r"[\s-]", "", m.group(1)) if m else ""
+
+
+def phones(s: str) -> set[str]:
+    return {re.sub(r"[\s-]", "", m.group(1)) for m in PHONE.finditer(s or "")}
 
 
 CR_LAKH = re.compile(r"(\d+(?:\.\d+)?)\s*(?:crore|core|koti|cr|কোটি|কটি)s?\s*(?:(\d+(?:\.\d+)?)\s*(?:lakh|lac|lakhs|লাখ|লক্ষ)"
