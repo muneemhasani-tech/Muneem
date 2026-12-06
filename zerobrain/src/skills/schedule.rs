@@ -80,6 +80,9 @@ impl ScheduleSpec {
 
     /// Should the scheduled run fire now?
     pub fn is_due(&self, now: DateTime<Utc>, last_run: Option<NaiveDate>) -> bool {
+        if self.validate().is_err() {
+            return false; // belt and braces: an invalid spec never fires, even if it bypassed the loader
+        }
         let (Ok(at), Ok(days)) = (parse_time(&self.time), self.day_set()) else { return false };
         let l = self.local(now);
         if last_run == Some(l.date()) || !days.contains(&l.date().weekday()) {

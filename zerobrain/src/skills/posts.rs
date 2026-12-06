@@ -111,13 +111,18 @@ fn norm(s: &str) -> String {
     format!(" {} ", t.join(" "))
 }
 
-fn variants(w: &str) -> Vec<String> {
-    let w = norm(w).trim().to_string();
-    let mut v = vec![w.clone(), format!("{w}s"), format!("{w}d"), format!("{w}ed"), format!("{w}ing")];
-    if let Some(stem) = w.strip_suffix('e') {
-        v.push(format!("{stem}ing"));
+/// Banned word match on word stems, so "synergies", "passionately" and "leveraging" are caught too.
+/// Multi-word entries ("cutting-edge") match as a phrase prefix. `nt` is `norm`ed text.
+fn banned_hit(nt: &str, word: &str) -> bool {
+    let w = norm(word).trim().to_string();
+    if w.is_empty() {
+        return false;
     }
-    v
+    if w.contains(' ') {
+        return nt.contains(&format!(" {w}"));
+    }
+    let stem = w.strip_suffix('e').or_else(|| w.strip_suffix('y')).filter(|s| s.chars().count() >= 4).unwrap_or(&w);
+    nt.split_whitespace().any(|t| t.starts_with(stem))
 }
 
 fn unverified_numbers(text: &str) -> Vec<String> {
@@ -157,7 +162,7 @@ pub fn validate(post: &Post, plat: &Platform, rules: &Rules) -> Vec<Issue> {
     }
     let nt = norm(t);
     for b in &rules.banned {
-        if variants(b).iter().any(|w| nt.contains(&format!(" {} ", w.trim()))) {
+        if banned_hit(&nt, b) {
             v.push(issue("banned_word", format!("uses banned word '{b}'")));
         }
     }

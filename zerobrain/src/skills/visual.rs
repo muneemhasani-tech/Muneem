@@ -271,7 +271,7 @@ pub fn master_prompt(kind: Kind, mode: Mode, b: &Brief, notes: &str, brand: &Bra
     };
     p.push_str("CONTENT (use exactly this text, nothing else):\n");
     if !b.headline.is_empty() {
-        p.push_str(&format!("- Headline: {}\n", b.headline));
+        p.push_str(&format!("- Headline: {}{}\n", b.headline, if mode == Mode::Own { ", with one key word in Cyber Green" } else { "" }));
     }
     if !b.subline.is_empty() {
         p.push_str(&format!("- Subline: {}\n", b.subline));
@@ -297,7 +297,8 @@ pub fn master_prompt(kind: Kind, mode: Mode, b: &Brief, notes: &str, brand: &Bra
     }
     p.push_str("- Clean, minimal, premium. It must look graphically designed, not AI-generated. No clutter, no random stickers or extra shapes.\n- Use human silhouettes, not realistic faces.\n");
     if kind == Kind::Carousel {
-        p.push_str("- Show the products in the visuals if the content names them.\n- Use stickers like the references to express each point.\n- Follow the references for the visuals. Make it meaningful.\n");
+        p.push_str("- Show the products in the visuals if the content names them.\n- Use stickers like the references to express each point.\n");
+        p.push_str(if mode == Mode::Own { "- Follow the PDF strictly for colours and fonts: only black, white and Cyber Green. Follow the references for the visuals. Make it meaningful.\n" } else { "- Follow the references for the visuals, style and colours. Make it meaningful.\n" });
     }
     match mode {
         Mode::Own => {

@@ -106,7 +106,9 @@ impl Registry {
         if let Some(s) = &meta.schedule {
             s.validate()?;
         }
-        let body = read_capped(&dir.join("SKILL.md"), MAX_BODY_BYTES).unwrap_or_default();
+        // A missing SKILL.md is fine (empty body); an oversize or unreadable one is an error, never a silent empty skill.
+        let md = dir.join("SKILL.md");
+        let body = if md.exists() { read_capped(&md, MAX_BODY_BYTES)? } else { String::new() };
         Ok(Skill { meta, dir: dir.to_path_buf(), body })
     }
 
@@ -123,17 +125,23 @@ impl Registry {
         clip_tokens(&format!("{}\n(run with /skill <name>; details with /skill show <name>)", t.join("\n")), max_tokens)
     }
 
-    /// Longest matching phrase wins; slash commands are never phrase-matched.
+    /// Longest matching phrase wins; slash commands are never phrase-matched. The phrase must be the point of
+    /// the message: only polite filler may surround it, so "today's posts were bad" does not run anything.
     pub fn match_phrase(&self, text: &str) -> Option<&Skill> {
         let t = text.to_lowercase();
+        let t = t.as_str();
         if t.trim_start().starts_with('/') {
             return None;
         }
+        let words = |x: &str| -> Vec<String> { x.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).map(String::from).collect() };
+        const FILLER: &[&str] = &["hey", "hi", "please", "pls", "can", "could", "would", "you", "give", "me", "run", "make", "do", "the", "send", "write", "get", "i", "need", "want", "like", "to", "my", "us", "a", "now", "thanks", "thank", "thx", "again", "today", "for", "nine", "ok", "okay", "and", "then", "just"];
+        let ok_around = |x: &str| words(x).iter().all(|w| FILLER.contains(&w.as_str()));
         self.skills
             .iter()
-            .flat_map(|s| s.meta.phrases.iter().filter(|p| !p.is_empty() && t.contains(p.as_str())).map(move |p| (p.len(), s)))
-            .max_by_key(|(l, _)| *l)
-            .map(|(_, s)| s)
+            .flat_map(|s| s.meta.phrases.iter().filter(|p| !p.is_empty()).filter_map(move |p| t.find(p.as_str()).map(|i| (i, p, s))))
+            .filter(|(i, p, _)| ok_around(&t[..*i]) && ok_around(&t[*i + p.len()..]))
+            .max_by_key(|(_, p, _)| p.len())
+            .map(|(_, _, s)| s)
     }
 }
 

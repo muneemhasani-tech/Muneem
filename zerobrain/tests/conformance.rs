@@ -1,0 +1,425 @@
+//! One test per rule in the three source documents (Written Posts, Statics & Carousels, MRA Playbook).
+//! Test names are the IDs used in docs/TRACEABILITY.md: wp_* written posts, sv_* statics/carousels, mra_* playbook.
+
+mod common;
+use common::*;
+use chrono::{NaiveDate, Utc};
+use std::sync::Arc;
+use zerobrain::skills::lessons::Lessons;
+use zerobrain::skills::posts::{self, Post, PostLog, Row, Rules};
+use zerobrain::skills::visual::{self, Brand, Brief, Kind, Mode, Section, Slide, Stat};
+use zerobrain::skills::{install_bundled, Registry};
+
+fn rules() -> Rules {
+    Rules::from_params(&serde_json::json!({})).unwrap()
+}
+fn codes(text: &str, key: &str) -> Vec<&'static str> {
+    let r = rules();
+    let p = r.platforms.iter().find(|p| p.key == key).unwrap().clone();
+    posts::validate(&Post { platform: key.into(), topic: "t".into(), text: text.into() }, &p, &r).into_iter().map(|i| i.code).collect()
+}
+fn bundled() -> (tempfile::TempDir, Registry) {
+    let d = tempfile::tempdir().unwrap();
+    install_bundled(d.path()).unwrap();
+    let r = Registry::load(d.path());
+    (d, r)
+}
+
+// ================= Written posts =================
+
+#[test]
+fn wp_01_daily_counts_and_limits() {
+    let r = rules();
+    let got: Vec<_> = r.platforms.iter().map(|p| (p.key.as_str(), p.count, p.max_chars)).collect();
+    assert_eq!(got, vec![("x", 5, 280), ("threads", 5, 500), ("linkedin", 3, 3000)]);
+    assert!(codes(&"a".repeat(280), "x").is_empty() && codes(&"a".repeat(281), "x").contains(&"too_long"));
+    let t = |n: usize| format!("{}\n\n{}\n\n{}", "h".repeat(n / 3), "b".repeat(n / 3), "c".repeat(n / 3 - 4));
+    assert!(codes(&t(498), "threads").is_empty() && codes(&t(513), "threads").contains(&"too_long"));
+}
+
+#[test]
+fn wp_02_no_dashes_including_the_documents_own_failures() {
+    assert!(codes("It wasn't timing \u{2014} it was clarity.", "x").contains(&"em_dash"));
+    assert!(codes("Push is chasing \u{2014} cold outreach.", "x").contains(&"em_dash"));
+    assert!(codes("Push \u{2013} pull.", "x").contains(&"em_dash"));
+    assert!(codes("\u{2014}", "x").contains(&"em_dash"));
+    assert!(codes("Cold-outreach is hard.", "x").is_empty(), "hyphens are allowed");
+}
+
+#[test]
+fn wp_03_all_six_banned_words_and_all_three_hedges() {
+    for w in ["passionate", "synergy", "bespoke", "leverage", "cutting-edge", "world-class"] {
+        assert!(codes(&format!("We are {w} about brands."), "x").contains(&"banned_word"), "{w}");
+        assert!(codes(&format!("{}.", w.to_uppercase()), "x").contains(&"banned_word"), "{w} upper-case");
+    }
+    for derived in ["Synergies matter.", "She spoke passionately.", "Leveraging data wins.", "A bespoke approach.", "It is cutting edge.", "Our world-class team."] {
+        assert!(codes(derived, "x").contains(&"banned_word"), "{derived}");
+    }
+    assert!(codes("Mighty brands win.", "x").is_empty(), "hedges are whole words");
+    for h in ["might", "perhaps", "sort of"] {
+        assert!(codes(&format!("This {h} work."), "x").contains(&"hedging"), "{h}");
+    }
+}
+
+#[test]
+fn wp_04_no_invented_statistics() {
+    for t in ["Revenue grew 40% fast.", "We saved $3 per lead.", "A 3x return.", "Brands see 10X results."] {
+        assert!(codes(t, "x").contains(&"unverified_number"), "{t}");
+    }
+    for t in ["Post at 5 pm.", "Five posts a day.", "24/7 presence wins.", "Version 2 ships."] {
+        assert!(!codes(t, "x").contains(&"unverified_number"), "{t}");
+    }
+}
+
+#[test]
+fn wp_05_platform_shapes() {
+    assert!(codes("One line.", "x").is_empty() && codes("One.\nTwo.", "x").is_empty());
+    assert!(codes("One.\nTwo.\nThree.", "x").contains(&"shape"));
+    assert!(codes(&threads_post(1), "threads").is_empty());
+    assert!(codes("Hook only.", "threads").contains(&"shape"));
+    assert!(codes(&format!("{}\n\nb\n\nc\n\nd\n\ne\n\nf", "hook"), "threads").contains(&"shape"), "more than a hook plus 4 paragraphs");
+    assert!(codes(&linkedin_post(1), "linkedin").is_empty());
+    assert!(codes("Strong line.\n\nPara one.\n\nPara two.", "linkedin").contains(&"hashtags"));
+    assert!(codes("Strong line.\n\nPara.\n\n#a #b #c #d #e #f", "linkedin").contains(&"hashtags"), "more than 5 tags");
+    assert!(codes("Strong line #x.\n\nPara.\n\n#a #b #c", "linkedin").contains(&"hashtags"), "tags only on the last line");
+}
+
+#[tokio::test]
+async fn wp_06_linkedin_each_in_its_own_message() {
+    let e = env_with(|_| {});
+    e.daemon.handle_text("give me posts for nine").await;
+    let li = e.said().into_iter().filter(|m| m.starts_with("LinkedIn")).count();
+    assert_eq!(li, 3);
+    assert!(e.said().iter().filter(|m| m.starts_with("X:") || m.starts_with("Threads:")).count() == 2);
+}
+
+#[tokio::test]
+async fn wp_07_recent_topics_are_passed_as_do_not_repeat_and_winners_fed_back() {
+    let (_d, reg) = bundled();
+    let skill = reg.get("nine-written-posts").unwrap().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
+    let today = day("2026-10-09");
+    let row = |id: &str, topic: &str, d: &str| Row { id: id.into(), date: d.into(), platform: "x".into(), topic: topic.into(), text: format!("text for {topic}"), likes: None, replies: None, reposts: None, leads: None };
+    log.append(&[row("a", "founder story angle", "2026-10-07"), row("b", "rebrand mistakes", "2026-10-08"), row("c", "ancient topic", "2026-09-01")]).unwrap();
+    log.set_metrics("b", "likes=20 replies=5").unwrap();
+    let llm = Scripted::new(vec![], &good_json());
+    posts::run_daily(&*llm, &skill, &rules(), &lessons, &log, today).await.unwrap();
+    let p = &llm.prompts()[0];
+    assert!(p.contains("founder story angle") && p.contains("rebrand mistakes"), "last week's topics must be in the don't-repeat list");
+    assert!(p.contains("did best") && p.contains("rebrand mistakes"), "winning angles are fed back");
+    assert!(!p.contains("ancient topic"), "topics older than a week are not listed");
+}
+
+#[test]
+fn wp_08_log_has_the_documents_columns_and_weekly_top3_per_platform() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = PostLog::new(dir.path());
+    let today = day("2026-10-09");
+    let mut rows = vec![];
+    for i in 1..=5 {
+        rows.push(Row { id: format!("20261009-x-{i}"), date: today.to_string(), platform: "x".into(), topic: format!("topic {i}"), text: format!("text of topic {i}"), likes: None, replies: None, reposts: None, leads: None });
+    }
+    log.append(&rows).unwrap();
+    for i in 1..=5 {
+        log.set_metrics(&format!("20261009-x-{i}"), &format!("likes={} replies={}", i * 10, i)).unwrap();
+    }
+    log.set_metrics("20261009-x-2", "leads=1").unwrap();
+    let raw = std::fs::read_to_string(dir.path().join("posts_log.jsonl")).unwrap();
+    for col in ["date", "platform", "topic", "text", "likes", "replies", "reposts", "leads"] {
+        assert!(raw.contains(&format!("\"{col}\"")), "log column {col}");
+    }
+    let rep = posts::weekly_report(&rules(), &log, today);
+    let top = rep.split("Led to a DM").next().unwrap();
+    let listed = (1..=5).filter(|i| top.contains(&format!("text of topic {i}"))).count();
+    assert_eq!(listed, 3, "top 3 per platform, got:\n{rep}");
+    assert!(top.contains("topic 5") && top.contains("topic 4") && top.contains("topic 3"));
+    assert!(rep.to_lowercase().contains("lead") || rep.contains("DM"), "posts that led to a lead are noted:\n{rep}");
+}
+
+#[tokio::test]
+async fn wp_09_more_for_one_platform_only() {
+    let e = env_with(|_| {});
+    e.daemon.handle_text("/skill nine-written-posts").await;
+    let before = PostLog::new(&e.skills_dir.join("nine-written-posts")).all().len();
+    // the scripted model keeps returning the same day, so use a fresh model that returns new LinkedIn posts
+    let more = serde_json::json!({"linkedin": (0..3).map(|i| serde_json::json!({"topic": format!("new li {i}"), "text": linkedin_post(100 + i)})).collect::<Vec<_>>()}).to_string();
+    let e2 = env_full(|_| {}, &[], Scripted::new(vec![more], "{}"));
+    e2.daemon.handle_text("/skill nine-written-posts more linkedin 3").await;
+    let all = PostLog::new(&e2.skills_dir.join("nine-written-posts")).all();
+    assert_eq!(all.len(), 3);
+    assert!(all.iter().all(|r| r.platform == "linkedin"));
+    assert!(before == 13);
+    e2.daemon.handle_text("/skill nine-written-posts more tiktok").await;
+    assert!(e2.last().contains("usage"));
+}
+
+#[test]
+fn wp_10_voice_and_rules_reach_the_model_in_every_prompt() {
+    let (_d, reg) = bundled();
+    let skill = reg.get("nine-written-posts").unwrap();
+    for w in ["Hormozi", "momentum", "founder-led", "phase next", "Weak brands chase customers"] {
+        assert!(skill.body.contains(w), "SKILL.md must carry the voice: {w}");
+    }
+    let msgs = posts::build_daily_prompt(skill, &rules(), &[], &[], &[]);
+    let all: String = msgs.iter().map(|m| m.content.clone()).collect();
+    for w in ["NO em dashes", "280", "500", "hashtags", "made-up statistics", "client results", "Never use", "might"] {
+        assert!(all.contains(w), "prompt missing {w}");
+    }
+}
+
+// ================= Statics & carousels =================
+
+fn brief() -> Brief {
+    Brief {
+        format_found: "static".into(),
+        idea: "Social should move people to a purchase".into(),
+        headline: "Social isn't just where people discover drinks.".into(),
+        subline: "It is where they buy.".into(),
+        sections: ["See", "Remember", "Search", "Compare", "Buy"].iter().map(|n| Section { name: n.to_string(), shows: format!("{n} step") }).collect(),
+        key_statement: "The content feed and the buying journey are no longer separate.".into(),
+        stat: Some(Stat { value: "+18.2% YoY".into(), label: "online beverage sales".into(), source: "NIQ".into() }),
+        slides: vec![],
+    }
+}
+fn carousel_brief() -> Brief {
+    Brief { slides: (1..=3).map(|i| Slide { headline: format!("Slide {i} headline"), points: "p".into(), look: "l".into(), audience_thought: "a".into(), meaning: "m".into() }).collect(), ..brief() }
+}
+
+#[test]
+fn sv_01_own_static_prompt_has_every_block_from_the_document() {
+    let p = visual::master_prompt(Kind::Static, Mode::Own, &brief(), "zoomed full-bleed cans, 3x3 grid", &Brand::from_params(&serde_json::json!({})));
+    for w in [
+        "Create an Instagram static post for nine", "use exactly this text, nothing else", "Headline: Social isn't just where people discover drinks., with one key word in Cyber Green", "Subline", "Points: 1. SEE", "5. BUY",
+        "Key statement", "Stat: +18.2% YoY", "source: NIQ", "zoomed full-bleed cans", "Clean, minimal, premium", "not AI-generated", "human silhouettes", "RULES", "#000000", "#FFFFFF", "#C5DA01",
+        "ONE secondary colour", "one large flat shape", "Cyber Green must appear", "Gabarito", "Aribau", "No serif or italic", "top-right", "inset from the edges", "1450 x 1450", "1:1", "every element has a meaning",
+    ] {
+        assert!(p.contains(w), "own static prompt missing '{w}':\n{p}");
+    }
+}
+
+#[test]
+fn sv_02_client_prompt_has_no_rules_block_and_no_nine_palette() {
+    let p = visual::master_prompt(Kind::Static, Mode::Client, &brief(), "", &Brand::from_params(&serde_json::json!({})));
+    assert!(!p.contains("RULES") && !p.contains("#C5DA01") && !p.contains("Gabarito") && !p.contains("Design System"), "{p}");
+    assert!(p.contains("CLIENT CONCEPT") && p.contains("must stay the same") && p.contains("references' style and colours"));
+    assert!(!p.contains("with one key word in Cyber Green"));
+}
+
+#[test]
+fn sv_03_carousel_prompt_additions() {
+    let own = visual::master_prompt(Kind::Carousel, Mode::Own, &carousel_brief(), "", &Brand::from_params(&serde_json::json!({})));
+    for w in ["Create all 3 slides", "as one set", "same style, colours, fonts and logo position", "Show the products", "stickers", "only black, white and Cyber Green", "for every slide", "Slide 3"] {
+        assert!(own.contains(w), "carousel prompt missing '{w}'");
+    }
+    let client = visual::master_prompt(Kind::Carousel, Mode::Client, &carousel_brief(), "", &Brand::from_params(&serde_json::json!({})));
+    assert!(!client.contains("only black, white and Cyber Green") && !client.contains("RULES"));
+}
+
+#[test]
+fn sv_04_every_revision_prompt_in_the_document_is_reachable_by_its_problem() {
+    for (q, expect) in [
+        ("it changed the shoe I wanted kept", "changed things"),
+        ("this looks messy and crowded", "messy"),
+        ("the layout feels plain", "plain"),
+        ("the grid needs rhythm", "rhythm"),
+        ("the content drifted", "drifted"),
+        ("off-brand colours", "Off-brand"),
+        ("wrong font feel, looks serif", "Wrong font"),
+        ("something is in the wrong place, the logo", "wrong place"),
+        ("the faces look AI-made", "Faces"),
+        ("the points are unclear", "unclear"),
+        ("the poster looks torn and off-white", "poster"),
+        ("slides look the same", "slides look the same"),
+        ("it looks busy, make it classy", "busy"),
+        ("lock the style", "lock"),
+        ("it turned into a menu", "menu"),
+    ] {
+        let r = visual::revise(q);
+        assert!(r.contains(expect), "'{q}' -> {r}");
+        assert!(r.contains("ONE thing per round"), "every answer repeats the one-change rule");
+    }
+}
+
+#[tokio::test]
+async fn sv_05_wrong_format_day_is_refused_and_nothing_is_saved() {
+    let (d, reg) = bundled();
+    let skill = reg.get("nine-visual-posts").unwrap().clone();
+    let video = serde_json::json!({"format_found":"video","idea":"i","headline":"H","slides":[]}).to_string();
+    let llm = Scripted::new(vec![], &video);
+    let roots = vec![];
+    let ctx = visual::Ctx { skill: &skill, llm: &*llm, today: day("2026-10-10"), roots: &roots };
+    match visual::run(&ctx, "brief carousel 2026-10-10 Oct 10 - motion video: something").await.unwrap() {
+        visual::Out::Messages(m) => assert!(m[0].contains("Cannot make a brief") && m[0].contains("video"), "{m:?}"),
+        _ => panic!(),
+    }
+    assert!(!d.path().join("nine-visual-posts/work").exists() || std::fs::read_dir(d.path().join("nine-visual-posts/work")).unwrap().count() == 0);
+}
+
+#[test]
+fn sv_06_brief_gates() {
+    assert!(visual::blocking_problems(Kind::Static, &brief()).is_empty());
+    let mut b = brief();
+    b.stat.as_mut().unwrap().source.clear();
+    assert!(visual::blocking_problems(Kind::Static, &b).iter().any(|p| p.contains("source")), "every stat needs its source");
+    let mut c = carousel_brief();
+    c.slides.truncate(1);
+    assert!(visual::blocking_problems(Kind::Carousel, &c).iter().any(|p| p.contains("slide count")));
+    let mut h = brief();
+    h.headline.clear();
+    assert!(!visual::blocking_problems(Kind::Static, &h).is_empty());
+}
+
+#[test]
+fn sv_07_invented_copy_is_flagged_against_the_calendar() {
+    let excerpt = "Oct 9 Static: Social isn't just where people discover drinks. The content feed and the buying journey are no longer separate. +18.2% YoY NIQ";
+    assert!(visual::grounding_warnings(&brief(), excerpt).is_empty());
+    let mut b = brief();
+    b.headline = "Drinks are great and you should buy ours".into();
+    b.stat.as_mut().unwrap().source = "Gartner".into();
+    let w = visual::grounding_warnings(&b, excerpt);
+    assert!(w.iter().any(|x| x.contains("Headline")) && w.iter().any(|x| x.contains("source")), "{w:?}");
+}
+
+#[test]
+fn sv_08_final_checklists_cover_the_documents_items() {
+    let s = visual::manual_checklist(Kind::Static);
+    for w in ["100% zoom", "spelled", "stat and its source", "Gabarito", "Cyber Green", "secondary colour", "top-right", "inset", "warped hands", "silhouettes", "Canva/Figma"] {
+        assert!(s.contains(w), "static checklist missing '{w}'");
+    }
+    assert!(!s.contains("swipe"));
+    let c = visual::manual_checklist(Kind::Carousel);
+    for w in ["same poster shape", "no slide in a different style", "sources shown", "swipe through all slides"] {
+        assert!(c.contains(w), "carousel checklist missing '{w}'");
+    }
+}
+
+#[test]
+fn sv_09_size_count_naming() {
+    let d = tempfile::tempdir().unwrap();
+    png(&d.path().join("2026-10-09_social-to-purchase.png"), 1450, 1450);
+    let r = visual::check_dir(d.path(), Kind::Static, None, 1450).unwrap();
+    assert!(r.ok && !r.lines.iter().any(|l| l.contains("name it")));
+    std::fs::rename(d.path().join("2026-10-09_social-to-purchase.png"), d.path().join("final.png")).unwrap();
+    let r = visual::check_dir(d.path(), Kind::Static, None, 1450).unwrap();
+    assert!(r.lines.iter().any(|l| l.contains("name it like")), "date_topic naming is suggested");
+    let c = tempfile::tempdir().unwrap();
+    for i in 1..=3 {
+        png(&c.path().join(format!("slide{i}.png")), 1450, 1450);
+    }
+    assert!(visual::check_dir(c.path(), Kind::Carousel, Some(3), 1450).unwrap().ok);
+    assert!(!visual::check_dir(c.path(), Kind::Carousel, Some(4), 1450).unwrap().ok, "slide count must match the approved plan");
+    png(&c.path().join("slide2.png"), 1450, 1080);
+    let r = visual::check_dir(c.path(), Kind::Carousel, Some(3), 1450).unwrap();
+    assert!(!r.ok && r.lines.iter().any(|l| l.contains("slide2.png") && l.contains("1450x1080")), "every slide is checked: {:?}", r.lines);
+}
+
+#[tokio::test]
+async fn sv_10_approval_comes_before_images() {
+    let e = env_full(|_| {}, &[], Scripted::new(vec![], &serde_json::json!({"format_found":"static","headline":"Reply fast","idea":"i"}).to_string()));
+    e.daemon.handle_text("/skill nine-visual-posts brief static 2026-10-09 Oct 9 Static: Reply fast").await;
+    e.daemon.handle_text("/skill nine-visual-posts prompt 2026-10-09 static own").await;
+    assert!(e.last().contains("approve the brief text first"), "{}", e.last());
+}
+
+// ================= MRA playbook =================
+
+#[test]
+fn mra_01_schedule_table_matches_the_playbook() {
+    let (_d, reg) = bundled();
+    for (name, kind, time, days) in [("mra-website-manager", "laptop", "15:00", "daily"), ("mra-property-scout", "claude", "16:04", "daily"), ("mra-chrome-helper", "laptop", "17:45", "daily"), ("mra-weekly-manager", "claude", "20:28", "fri")] {
+        let s = reg.get(name).unwrap();
+        let sc = s.meta.schedule.as_ref().unwrap();
+        assert_eq!((s.meta.kind.as_str(), sc.time.as_str(), sc.days.as_str(), sc.tz_offset_minutes), (kind, time, days, 360), "{name}");
+        assert_eq!(sc.not_before.as_deref(), Some("15:00"), "{name}: nothing before 3 PM");
+    }
+}
+
+#[test]
+fn mra_02_nothing_ever_fires_before_3pm_dhaka_and_each_fires_at_its_minute() {
+    let (_d, reg) = bundled();
+    // 2026-12-04 is a Friday. Dhaka = UTC+6.
+    for name in ["mra-website-manager", "mra-property-scout", "mra-chrome-helper", "mra-weekly-manager"] {
+        let sc = reg.get(name).unwrap().meta.schedule.clone().unwrap();
+        let mut fired = vec![];
+        for m in 0..1440 {
+            let now = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, 4, 0, 0, 0).unwrap() + chrono::Duration::minutes(m);
+            if sc.is_due(now, None) {
+                fired.push(sc.local(now).format("%H:%M").to_string());
+            }
+        }
+        assert!(!fired.is_empty(), "{name} never due on a Friday");
+        assert!(fired.iter().all(|t| t.as_str() >= "15:00"), "{name} fired before 3 PM Dhaka: {fired:?}");
+        assert_eq!(fired[0], sc.time, "{name} first fires at its own minute");
+        assert!(fired.len() <= 31, "{name} stays inside its catch-up window");
+    }
+}
+
+#[test]
+fn mra_03_weekly_manager_only_on_fridays() {
+    let (_d, reg) = bundled();
+    let sc = reg.get("mra-weekly-manager").unwrap().meta.schedule.clone().unwrap();
+    let at = |d: u32| chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 12, d, 14, 28, 0).unwrap(); // 20:28 Dhaka
+    for d in 1..=7u32 {
+        assert_eq!(sc.is_due(at(d), None), d == 4, "2026-12-0{d}");
+    }
+}
+
+#[test]
+fn mra_04_shared_rules_cover_every_playbook_rule() {
+    let (_d, reg) = bundled();
+    let r = &reg.shared_rules;
+    for w in ["Never contact a seller", "fixed internal recipients", "Never create an account", "owner signs up himself", "GitHub repo is public", "associates.json", "CRM sheet", "nothing is moved or deleted", "one finding", "one lesson", "yesterday's lesson"] {
+        assert!(r.contains(w), "shared rules missing '{w}'");
+    }
+}
+
+#[tokio::test]
+async fn mra_05_scout_and_weekly_queue_in_the_mra_workspace_with_the_rules_attached_and_never_twice() {
+    // One test owns MRA_WORKSPACE (process-wide env var), so nothing races it.
+    let e = env_full(|_| {}, &[], Scripted::new(vec![], "{}"));
+    std::env::set_var("MRA_WORKSPACE", e.ws.display().to_string());
+    e.daemon.handle_text("run the scout").await;
+    let t = e.tasks();
+    assert_eq!(t.len(), 1, "{:?}", e.said());
+    assert!(t[0].1.contains("Use the mra-property-scout skill.") && t[0].1.contains("Never contact a seller"), "{}", t[0].1);
+    e.daemon.handle_text("/skill mra-property-scout").await;
+    assert_eq!(e.tasks().len(), 1, "the scout is never queued twice while the first is live");
+    assert!(e.last().contains("already queued"), "{}", e.last());
+    e.daemon.handle_text("/skill mra-weekly-manager").await;
+    assert_eq!(e.tasks().len(), 2);
+    assert!(e.tasks()[1].1.contains("Use the mra-weekly-manager skill."));
+}
+
+#[tokio::test]
+async fn mra_07_laptop_jobs_only_remind_with_the_documents_setup_prompt() {
+    let e = env_with(|_| {});
+    e.daemon.handle_text("reveal today's numbers").await;
+    assert!(e.last().contains("Use the mra-chrome-helper skill") && e.last().contains("30 to 45 minutes") && e.last().contains("awake"));
+    e.daemon.handle_text("/skill mra-website-manager").await;
+    assert!(e.last().contains("Use the mra-website-manager skill") && e.last().contains("midnight"));
+    assert!(e.tasks().is_empty(), "zerobrain cannot drive Claude desktop or Chrome, so it must not queue anything");
+}
+
+#[tokio::test]
+async fn mra_08_owner_can_undo_a_lesson_by_number() {
+    let e = env_with(|_| {});
+    e.daemon.handle_text("/skill lesson mra-property-scout bench family 3 early").await;
+    e.daemon.handle_text("/skill lesson mra-property-scout keep 20% exploring").await;
+    e.daemon.handle_text("/skill drop mra-property-scout 1").await;
+    let l = Lessons::new(&e.skills_dir.join("mra-property-scout"));
+    let live: Vec<_> = l.recent_lessons(10, 1000).into_iter().map(|n| n.text).collect();
+    assert_eq!(live, vec!["keep 20% exploring".to_string()]);
+}
+
+#[test]
+fn mra_09_by_hand_phrases_from_the_playbook() {
+    let (_d, reg) = bundled();
+    assert_eq!(reg.match_phrase("run the scout").unwrap().meta.name, "mra-property-scout");
+    assert_eq!(reg.match_phrase("reveal today's numbers").unwrap().meta.name, "mra-chrome-helper");
+    assert!(reg.match_phrase("today's posts were bad").is_none() && reg.match_phrase("todays posts were bad, rewrite them").is_none());
+    assert!(reg.match_phrase("please give me posts for nine now").is_some() && reg.match_phrase("today's posts").is_some());
+    assert!(reg.match_phrase("what did the property scout find about Gulshan prices?").is_none(), "a question that merely mentions it is not a command");
+    let _: Option<NaiveDate> = None;
+    let _ = Arc::new(0);
+}

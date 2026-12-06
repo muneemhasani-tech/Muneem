@@ -31,6 +31,11 @@ pub struct Daemon {
     pub ledger: Arc<Ledger>,
     pub skills: Mutex<crate::skills::Registry>,
     pub skill_state: Mutex<crate::skills::schedule::SkillState>,
+    /// Skills with a run in flight (one at a time per skill) and the last Claude task queued per skill.
+    pub skill_running: Mutex<std::collections::HashSet<String>>,
+    pub skill_tasks: Mutex<std::collections::HashMap<String, String>>,
+    /// Scheduled-run retries: skill -> (attempts, not before).
+    pub skill_retry: Mutex<std::collections::HashMap<String, (u32, chrono::DateTime<Utc>)>>,
     /// Day (local) we last told the owner that the heavy budget deferred work.
     deferred_notice: Mutex<Option<chrono::NaiveDate>>,
     /// Message waiting for the owner's /here or /claude.
@@ -66,7 +71,7 @@ impl Daemon {
             eprintln!("skills: {w}");
         }
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()) })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()) })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
