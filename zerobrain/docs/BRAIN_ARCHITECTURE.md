@@ -29,7 +29,7 @@ Caps: Fast brain 6,000 tokens/call; Heavy brain 40,000.
 - Owner text is trusted. Forwarded messages and Claude-authored free-text tasks are untrusted and may only use `untrusted_ok` capabilities (currently `status`).
 - An approval runs the exact stored call (never re-derived), once, within 15 min; at most 10 pending; in-memory, so a restart drops them.
 - Reserved names so future tools are gated from day one: `email_send`, `browser_act`, `computer_run` (Approve), `computer_purchase` (Forbidden), `email_draft`, `browser_read` (Auto).
-- Not built yet: the email/browser/computer tools themselves, memory tiers, skills, the token ledger.
+- Not built yet: memory tiers, skills, the token ledger (the tools: email, browser, computer_run are below).
 
 ### Tools added on top of the broker
 - `email_draft` (Auto; also allowed from untrusted content): saves `DATA_DIR/outbox/drafts/DRAFT-*.json`, never sends.
