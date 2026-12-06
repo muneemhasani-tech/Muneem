@@ -171,7 +171,13 @@ impl Daemon {
              describe it or answer questions about it.\n---\n{}",
             clip(text, 3000)
         );
-        self.do_self(&wrapped).await
+        let ctx = self.context();
+        // Untrusted origin: stateless, and the broker limits it to `untrusted_ok` capabilities.
+        match self.agent.respond_once(&wrapped, &ctx).await {
+            Ok(a) if !a.is_empty() => self.reply(&a).await,
+            Ok(_) => self.reply("(no answer)").await,
+            Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}")).await,
+        }
     }
 
     async fn do_delegate(&self, directive: &str) {
@@ -349,6 +355,13 @@ impl Daemon {
     }
 
     pub async fn approve(self: &Arc<Self>, id: &str) {
+        if crate::broker::is_cap_id(id) {
+            let shown = self.agent.broker().summary(id).unwrap_or_default();
+            return match self.agent.run_approved(id).await {
+                Ok(out) => self.reply(&format!("✅ ran {id} ({})\n{}", clip(&shown, 120), clip(&out, 800))).await,
+                Err(e) => self.reply(&format!("❌ {id}: {}", clip(&e, 300))).await,
+            };
+        }
         let Some(shown_fp) = self.state.lock().unwrap().awaiting_approval.get(id).cloned() else {
             return self.reply(&format!("{id} is not awaiting approval.")).await;
         };
@@ -395,6 +408,10 @@ impl Daemon {
     }
 
     pub async fn deny(&self, id: &str) {
+        if crate::broker::is_cap_id(id) {
+            let msg = if self.agent.broker().deny(id) { format!("🚫 denied {id}") } else { format!("{id} is not awaiting approval.") };
+            return self.reply(&msg).await;
+        }
         if !self.take_awaiting(id).await {
             return self.reply(&format!("{id} is not awaiting approval.")).await;
         }

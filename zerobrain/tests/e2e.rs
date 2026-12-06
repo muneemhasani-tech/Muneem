@@ -526,3 +526,12 @@ async fn half_written_terminal_block_is_not_notified_until_complete() {
     let _ = id;
     assert!(e.notes.all().iter().any(|m| m.contains("✅")), "notified once the file settles");
 }
+
+#[tokio::test]
+async fn approving_or_denying_an_unknown_capability_call_runs_nothing() {
+    let e = setup(false, "exit 0", 30);
+    e.daemon.handle_text("/approve CAP-9").await;
+    e.daemon.handle_text("/deny CAP-9").await;
+    let all = e.notes.all();
+    assert_eq!(all.iter().filter(|m| m.contains("CAP-9 is not awaiting approval")).count(), 2, "{all:?}");
+}

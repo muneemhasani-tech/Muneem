@@ -22,3 +22,11 @@ Caps: Fast brain 6,000 tokens/call; Heavy brain 40,000.
 - Broker: every action is auto / approve / forbidden. Approvals bind to sha256 of exact payload. Untrusted content (email, web, agent output) may only yield drafts/notes.
 - Skills: teach → propose (skills/_proposed) → policy lint → held-out eval → owner approve → version bump + CHANGELOG; prior version in skills/_archive for rollback.
 - Secrets live outside brain/ and are never in any context section; the daemon (not the model) holds credentials.
+
+## Implemented in the daemon: `src/broker.rs`
+- Every Fast Brain tool call goes through `Broker::check` before it runs (`src/agent.rs`).
+- Tiers: Auto runs · Approve is parked and the owner gets `/approve CAP-n` | `/deny CAP-n` · Forbidden never runs. Unknown tool = denied.
+- Owner text is trusted. Forwarded messages and Claude-authored free-text tasks are untrusted and may only use `untrusted_ok` capabilities (currently `status`).
+- An approval runs the exact stored call (never re-derived), once, within 15 min; at most 10 pending; in-memory, so a restart drops them.
+- Reserved names so future tools are gated from day one: `email_send`, `browser_act`, `computer_run` (Approve), `computer_purchase` (Forbidden), `email_draft`, `browser_read` (Auto).
+- Not built yet: the email/browser/computer tools themselves, memory tiers, skills, the token ledger.
