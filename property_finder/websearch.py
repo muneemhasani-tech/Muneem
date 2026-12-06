@@ -26,6 +26,16 @@ WANTED = re.compile(r"\bwant(?:ed)?\b|looking (?:for|to buy|to purchase)|need (?
                     r"\b(?:want|wish|planning) to (?:buy|purchase)|\bbuyer (?:needed|wanted)|\brequire(?:d|ment)?\b|"
                     r"কিনতে চাই|কিনতে আগ্রহী|কিনবো|কিনব\b|কিনতে|খুঁজছি|খুজছি|লাগবে|প্রয়োজন|প্রয়োজন|চাই|"
                     r"(?:মিডিয়া|এজেন্ট|লোক) দরকার|কারণ কী|কারন কী|করতে চান\s*\?", re.I)  # buyers' and other non-listing posts; "টাকার দরকার" stays
+# "Share" flats and plots (a part of a building or plot, sold to many buyers) are never listed (owner note 6 Dec). Facebook's own
+# "Like · Share" buttons and "শেয়ার করুন" are not posts about shares, so a bare "share" does not count.
+SHARE = re.compile(r"(?:land|plot|flat|apartment|জমি|প্লট|ফ্ল্যাট)\s*[-–]?\s*share(?!\s*[-:–=]?\s*\d)|share\s*[-–]?\s*(?:flat|apartment|plot|land|basis|sale|বিক্রি)|"
+                   r"on\s+share|shares?\s+of\s+(?:a|the|\d)|শেয়ার(?!\s*কর)|শেয়ার(?!\s*কর)|শেয়ারে|অংশীদারি|অংশ\s*বিক্রি", re.I)
+# In these areas a flat this small is almost always a mis-lead (owner note 6 Dec: Gulshan under 2500 sqft). Unknown size passes.
+MIN_FLAT_SQFT = {"gulshan": 2500}
+# The least a whole listing can cost in an area (one katha of land, or one flat), in taka. A total price below it means the
+# post is really somewhere cheaper (a 10.5 lakh plot under Dhanmondi). It holds whether the seller quotes per katha or in total.
+MIN_PRICE = {"land": {"gulshan": 3e7, "baridhara": 3e7, "banani": 2e7, "dhanmondi": 1.5e7, "bashundhara": 5e6, "uttara": 3e6},
+             "apartment": {"gulshan": 1.5e7, "baridhara": 1.5e7, "banani": 1e7, "dhanmondi": 6e6}}
 RENT = re.compile(r"\brent\b|to-let|to let|ভাড়া|ভাড়া|sublet|bachelor", re.I)
 
 
@@ -255,6 +265,15 @@ def to_listing(hit: dict, spec: dict, query: str, area_hint: str) -> dict | None
     if dev and not re.search(r"plot|land|katha|কাঠা", hit["title"] + hit["url"], re.I):
         ptype = "commercial" if re.search(r"commercial|office", hit["title"] + hit["url"], re.I) else "apartment"
     size = f["size_sqft"] or (float(katha.group(1)) * 720 if katha else None)
+    if SHARE.search(hit["title"] + " " + hit["snippet"]):
+        return None
+    if ptype == "apartment" and f["size_sqft"] and f["size_sqft"] < MIN_FLAT_SQFT.get(area, 0):
+        return None
+    if f.get("price") and f["price"] < MIN_PRICE.get(ptype, {}).get(area, 0):
+        from .scrape import AREA_RX
+        if not re.search(AREA_RX[area], GROUP_NAME.sub(" ", hit["title"].lower())):
+            return None  # the area came only from the snippet and the price fits somewhere cheaper: a mixed-up post
+        f["price"] = None  # the area is sure, so the price was misread ("1 corer 55 lac", "20,000 per sqft"): leave it blank
     # No value is dropped for looking odd: sellers hide details on purpose. store.data_flags marks them to clear.
     return {**f, "title": re.sub(r"\s*[|\-–]\s*Facebook\s*$", "", hit["title"])[:200], "url": hit["url"],
             "source": spec["id"], "area": area, "purpose": "rent" if RENT.search(hit["title"]) else "sale",

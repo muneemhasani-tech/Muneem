@@ -178,7 +178,7 @@ def test_web_search_results_become_listings(tmp_path, monkeypatch):
     monkeypatch.setenv("SERPER_API_KEY", "test-key")
     hits = [
         {"title": "3 bed flat for sale in Gulshan 2 | Facebook", "url": "https://www.facebook.com/groups/1/posts/2",
-         "snippet": "1850 sqft, south facing, price 3.2 crore. Call 01711-223344", "date": ""},
+         "snippet": "2850 sqft, south facing, price 3.2 crore. Call 01711-223344", "date": ""},
         {"title": "Need a flat in Gulshan", "url": "https://www.facebook.com/groups/1/posts/3", "snippet": "Looking for 3 bed, sale", "date": ""},
         {"title": "Flat for sale in Mirpur", "url": "https://www.facebook.com/groups/1/posts/4", "snippet": "1200 sqft", "date": ""},
     ]
@@ -189,7 +189,7 @@ def test_web_search_results_become_listings(tmp_path, monkeypatch):
     assert calls == ['site:facebook.com/groups "Gulshan" flat sale'] and res[0]["new"] == 1
     r = store.query(store.connect())[0]
     assert r["title"] == "3 bed flat for sale in Gulshan 2" and r["price"] == 3.2e7 and r["phone"] == "01711223344"
-    assert r["found_via"].startswith("Google (Serper): site:facebook.com/groups") and "1850 sqft" in r["snippet"]
+    assert r["found_via"].startswith("Google (Serper): site:facebook.com/groups") and "2850 sqft" in r["snippet"]
     assert websearch.search_web(["gulshan"])[0]["new"] == 0 and len(calls) == 1  # same query not repeated within 20h
     monkeypatch.delenv("SERPER_API_KEY")
     assert "API key" in websearch.search_web(["gulshan"])[0]["error"]
@@ -217,8 +217,8 @@ def test_search_result_filter():
 def test_web_hit_filters():
     from property_finder import websearch as w
     fb = {"id": "fb_groups", "host": r"(^|\.)facebook\.com$", "engine_label": "x"}
-    hit = {"title": "Flat for sale in Gulshan 2", "url": "https://www.facebook.com/groups/1/posts/2", "snippet": "3 bed 2456 sqft, price 3 crore"}
-    assert w.to_listing(hit, fb, "q", "gulshan")["size_sqft"] == 2456
+    hit = {"title": "Flat for sale in Gulshan 2", "url": "https://www.facebook.com/groups/1/posts/2", "snippet": "3 bed 2856 sqft, price 3 crore"}
+    assert w.to_listing(hit, fb, "q", "gulshan")["size_sqft"] == 2856
     assert w.to_listing({**hit, "url": "https://bikroy.com/x"}, fb, "q", "gulshan") is None  # wrong host
     assert w.to_listing({**hit, "title": "Flat for sale in Gulshan e Iqbal"}, fb, "q", "gulshan") is None
     dev = {"id": "dev_rangs", "host": r"rangsproperties\.com$", "engine_label": "x"}
@@ -595,8 +595,8 @@ def test_scout_balances_facebook_with_portals_and_next_pages(tmp_path, monkeypat
     def fake(p, k, q, tbs="", page=1):
         calls.append((q, page))
         if q.startswith("site:facebook.com"):  # Facebook gives 6 new listings
-            return 200, [{"title": f"Gulshan {1000 + i} sqft flat sale", "url": f"https://www.facebook.com/groups/1/posts/{i}{len(calls)}/",
-                          "snippet": f"Ready flat for sale at Gulshan 2, {1000 + i} sft"} for i in range(3)] if "Gulshan" in q else []
+            return 200, [{"title": f"Gulshan {3000 + i} sqft flat sale", "url": f"https://www.facebook.com/groups/1/posts/{i}{len(calls)}/",
+                          "snippet": f"Ready flat for sale at Gulshan 2, {3000 + i} sft"} for i in range(3)] if "Gulshan" in q else []
         if q.startswith("site:bdhousing.com"):  # bdHousing: 10 results a page, 2 of them new sales, different on every page
             return 200, [{"title": f"{1200 + page * 10 + i} sqft Ready Flat for {'sale' if i < 2 else 'rent'} at Bashundhara R/A",
                           "url": f"https://www.bdhousing.com/details/{page}{i}/flat-sale-bashundhara",
@@ -780,3 +780,46 @@ def test_post_link_uses_real_post_address_when_complete():
     assert mailer.post_link({**base, "via_url": "https://www.facebook.com/groups/12345/posts/67890"})[0].startswith("https://www.facebook.com/groups/12345/posts/")
     assert "google.com/search" in mailer.post_link({**base, "via_url": "https://www.facebook.com/groups"})[0]
     assert "google.com/search" in mailer.post_link(base)[0]
+
+
+def test_owner_note_6_dec_wrong_area_share_and_small_gulshan():
+    """Owner note 6 Dec: a Purbachal plot under Dhanmondi, a Mirpur flat under Gulshan, Gulshan flats under 2500 sqft,
+    and 'share' plots/flats must never reach a digest."""
+    from property_finder import websearch
+    spec = {"id": "Facebook groups", "engine_label": "Google", "portals_ok": True}
+    go = lambda t, s: websearch.to_listing({"title": t, "snippet": s, "url": "https://www.facebook.com/groups/1/posts/2/"}, spec, "q", "x")
+    # another place mixed into the post
+    assert go("গুলশানে প্লট বিক্রয় 12 নং রোডে", "1300 SFT Brand New Flat বিক্রয়! লোকেশন: 60 ফিট, মিরপুর, ঢাকা") is None
+    assert go("5 katha plot sale, 35 crore", "Dhanmondi group ... Rajuk Purbachal sector 4 plot, 35 crore, call 01700000000") is None
+    assert go("1663 SFT Used Flat Sale at Aftabnagar Main Road", "North Gulshan, Dhaka. View Details") is None
+    assert go("1525 Sq Ft Apartment for Sale in Lalmatia, Mohammadpur", "Ready Apartment ... Dhanmondi, Dhaka-1209") is None
+    # a price-index page whose area menu lists every area
+    assert go("Flat Price in Dhaka 2026", "Used Flat for Sale at Block A, Bashundhara R/A ... Banani Banasree Basundhara Cantonment") is None
+    # share
+    assert go("Land share for sale at Uttara sector 17", "Land share, price 32 lakh") is None
+    assert go("Flat share sale in Bashundhara", "শেয়ারে ফ্ল্যাট বিক্রি") is None
+    # small Gulshan flat dropped; a big one kept
+    assert go("2250 Sqft Ready Flat Sale at Gulshan, Dhaka", "Gulshan 2, BDT 3,50,00,000") is None
+    assert go("3100 sqft flat sale at Gulshan 2", "Gulshan 2, Road 66, price 6 crore")["area"] == "gulshan"
+    # 3 katha for 10.5 lakh cannot be in Dhanmondi; the area came from a mixed-in snippet
+    assert go("মাত্র সাড়ে দশ লাখ টাকায় 3 কাঠা প্লট বিক্রি করা হবে", "LUXURY RESIDENCE FOR SALE | DHANMONDI, DHAKA") is None
+
+
+def test_place_check_keeps_real_listings():
+    from property_finder import websearch
+    spec = {"id": "Facebook groups", "engine_label": "Google", "portals_ok": True}
+    go = lambda t, s: websearch.to_listing({"title": t, "snippet": s, "url": "https://www.facebook.com/groups/1/posts/2/"}, spec, "q", "x")
+    # a road, an agency office or a neighbouring area named in passing is not where the property is
+    assert go("6 katha, Ready Residential Plot for sale at Dhanmondi", "Sobhanbagh, Dhanmondi, close to New Market-Mirpur main road, 40 crore")["area"] == "dhanmondi"
+    assert go("10 Katha Plot for Sale in Bashundhara C block", "next to Purbachal 300 feet road, 10 crore")["area"] == "bashundhara"
+    assert go("20 Katha Land SALE with Duplex House in Gulshan", "Office: House 20, Sector 12, Uttara, Dhaka")["area"] == "gulshan"
+    assert go("5000 Sq Ft Office Space For Sale On Gulshan Avenue", "near Baridhara Diplomatic Zone, 20 crore")["area"] == "gulshan"
+    # 'Land Share - 1.02 katha' is a normal flat's spec line, not a share sale
+    assert go("2580 sqft Flat Sell Gulshan 1", "Selling Floor 3rd North Facing Land Share - 1.02 katha, 3 cr 30 lakh")["area"] == "gulshan"
+    # Facebook's own 'Like · Share' buttons don't count
+    assert go("Sector 15 Rajuk Purbachal 3 Katha Plot Sell", "ResidentialSale. Like. Share On. 2 crore")["area"] == "purbachal"
+    # a group name in the title is not the area: the post itself is in Uttara
+    assert go("2 Flat, Land Buy & Sale (গুলশানে ফ্ল্যাট/ জমি ক্রয়-বিক্রয়)", "লোকেশন : সেক্টর -10 , উত্তরা, ঢাকা। 5 কাঠা")["area"] == "uttara"
+    # a misread low price on a sure area is blanked, not dropped
+    r = go("Ready Flat Sale @ Dhanmondi 32 (1575sft)", "Dhanmondi 32, 1 corer 55 lac taka total price")
+    assert r["area"] == "dhanmondi"

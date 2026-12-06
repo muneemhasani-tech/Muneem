@@ -17,10 +17,24 @@ MULT = {"core": 1e7, "koti": 1e7, "কটি": 1e7, "crore": 1e7, "cr": 1e7, "la
 BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 
+# Bangla number words, read only right before লাখ/লক্ষ/কোটি ("সাড়ে দশ লাখ" = 10.5 lakh, "এক কোটি" = 1 crore)
+BN_WORDS = {"এক": 1, "দুই": 2, "তিন": 3, "চার": 4, "পাঁচ": 5, "ছয়": 6, "ছয়": 6, "সাত": 7, "আট": 8, "নয়": 9, "নয়": 9, "দশ": 10,
+            "এগারো": 11, "বারো": 12, "তেরো": 13, "চৌদ্দ": 14, "পনেরো": 15, "ষোল": 16, "সতেরো": 17, "আঠারো": 18, "উনিশ": 19, "বিশ": 20}
+BN_HALF = {"দেড়": 1.5, "দেড়": 1.5, "আড়াই": 2.5, "আড়াই": 2.5}
+_BN_UNIT = r"(?=\s*(?:লাখ|লক্ষ|কোটি|কটি))"
+
+
+def _bn_words(t: str) -> str:
+    t = re.sub(rf"(?:{'|'.join(BN_HALF)}){_BN_UNIT}", lambda m: str(BN_HALF[m.group(0)]), t)
+    words = "|".join(sorted(BN_WORDS, key=len, reverse=True))
+    return re.sub(rf"(সা(?:ড়|ড়)ে\s*)?({words}|\d+){_BN_UNIT}",
+                  lambda m: f"{(BN_WORDS.get(m.group(2)) or int(m.group(2))) + (0.5 if m.group(1) else 0):g}", t)
+
+
 def norm(text: str) -> str:
     """Facebook 'bold' letters (𝟐𝟒𝟐𝟎 𝐒𝐅𝐓) and Bangla digits (২৪২০) become plain 2420 SFT; "1. 85 cr" (a stray space after
     the decimal point) becomes 1.85 cr."""
-    t = unicodedata.normalize("NFKC", text or "").translate(BN_DIGITS)
+    t = _bn_words(unicodedata.normalize("NFKC", text or "").translate(BN_DIGITS))
     return re.sub(r"(?<![\d.])(\d{1,3})\.\s+(\d{1,2})(?=\s*(?:crore|core|koti|cr\b|কোটি|কটি|lakh|lac|লাখ|লক্ষ))", r"\1.\2", t, flags=re.I)
 
 
