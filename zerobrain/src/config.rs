@@ -28,8 +28,16 @@ pub struct Config {
     pub email: Option<EmailConfig>,
     /// IMAP identity for `email_read`; `None` = the tool is not installed.
     pub imap: Option<ImapConfig>,
+    /// `computer_run` settings; `None` = the tool is not installed.
+    pub computer_run: Option<ComputerRunConfig>,
     /// Domains `browser_read` may fetch (exact or subdomain). Empty = the tool is not installed.
     pub browser_domains: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct ComputerRunConfig {
+    pub allow_shell: bool,
+    pub max_per_hour: usize,
 }
 
 #[derive(Clone)]
@@ -108,6 +116,17 @@ impl Config {
                 }
             }
         };
+        let flag = |k: &str| opt(k, "false").eq_ignore_ascii_case("true");
+        let computer_run = if flag("COMPUTER_RUN_ENABLED") {
+            if !flag("COMPUTER_RUN_ACK_SAME_USER") {
+                return Err(anyhow!(
+                    "COMPUTER_RUN_ENABLED needs COMPUTER_RUN_ACK_SAME_USER=true: approved commands run as the same user as this daemon and can read its secrets"
+                ));
+            }
+            Some(ComputerRunConfig { allow_shell: flag("COMPUTER_RUN_ALLOW_SHELL"), max_per_hour: num("COMPUTER_RUN_MAX_PER_HOUR", "10")? as usize })
+        } else {
+            None
+        };
         let browser_domains = opt("BROWSER_ALLOWED_DOMAINS", "")
             .split(',')
             .map(|d| d.trim().trim_start_matches('.').to_lowercase())
@@ -135,6 +154,7 @@ impl Config {
             archive_after_days: num("ARCHIVE_AFTER_DAYS", "14")?,
             email,
             imap,
+            computer_run,
             browser_domains,
         })
     }
@@ -374,6 +394,17 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn computer_run_needs_explicit_opt_in_and_ack() {
+        let mut m = base_map();
+        assert!(Config::from_map(&m).unwrap().computer_run.is_none());
+        m.insert("COMPUTER_RUN_ENABLED".into(), "true".into());
+        assert!(Config::from_map(&m).unwrap_err().to_string().contains("COMPUTER_RUN_ACK_SAME_USER"));
+        m.insert("COMPUTER_RUN_ACK_SAME_USER".into(), "true".into());
+        let c = Config::from_map(&m).unwrap().computer_run.unwrap();
+        assert!(!c.allow_shell && c.max_per_hour == 10);
     }
 
     #[test]

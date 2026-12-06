@@ -51,6 +51,13 @@ async fn main() -> Result<()> {
         let mailer = Arc::new(zerobrain::tools::email::SmtpMailer::new(e.clone()));
         tools.push(Arc::new(zerobrain::tools::email::EmailSendTool::new(mailer, e.from.clone(), e.daily_limit)));
     }
+    if let Some(c) = &cfg.computer_run {
+        let mut roots = cfg.workspace_allowlist.clone();
+        roots.push(cfg.default_workspace.clone());
+        tools.push(Arc::new(zerobrain::tools::computer::ComputerRunTool::new(
+            roots, cfg.default_workspace.clone(), cfg.data_dir.clone(), cfg.secrets(), c.allow_shell, c.max_per_hour,
+        )));
+    }
     if let Some(i) = &cfg.imap {
         let source = Arc::new(zerobrain::tools::email_read::ImapSource::new(i.clone()));
         tools.push(Arc::new(zerobrain::tools::email_read::EmailReadTool { source }));

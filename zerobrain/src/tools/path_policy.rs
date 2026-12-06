@@ -22,14 +22,19 @@ impl PathPolicy {
         if !self.roots.iter().any(|r| canon.starts_with(r)) {
             return Err(anyhow!("'{p}' is outside the allowed roots"));
         }
-        let name = canon.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let ext = canon.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let bad_comp = canon.components().any(|c| DENY_COMPONENTS.contains(&c.as_os_str().to_string_lossy().as_ref()));
-        if name.starts_with(".env") || DENY_NAMES.contains(&name.as_str()) || DENY_EXTS.contains(&ext.as_str()) || bad_comp {
+        if looks_secret(&canon) {
             return Err(anyhow!("'{p}' looks like a secret file; refusing"));
         }
         Ok(canon)
     }
+}
+
+/// Lexical check: does this path name a credential/secret file (.env*, ssh/cloud dirs, key files)?
+pub fn looks_secret(p: &Path) -> bool {
+    let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let bad_comp = p.components().any(|c| DENY_COMPONENTS.contains(&c.as_os_str().to_string_lossy().as_ref()));
+    name.starts_with(".env") || DENY_NAMES.contains(&name.as_str()) || DENY_EXTS.contains(&ext.as_str()) || bad_comp
 }
 
 #[cfg(test)]

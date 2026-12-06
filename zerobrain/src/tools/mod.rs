@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod computer;
 pub mod email;
 pub mod email_read;
 pub mod path_policy;
