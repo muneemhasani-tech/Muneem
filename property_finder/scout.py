@@ -227,6 +227,7 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
     bal = [sp for _, sp in sorted(zip(grp, bal), key=lambda x: (x[0], rank[x[1][0]["label"]]))]
     bench, explore_left = learn.benched(pb), max(1, round(budget * learn.EXPLORE))
     weak: dict[str, int] = {}
+    searched: set[tuple[str, int]] = set()
     for spec, page in bal:
         if done >= budget or len(new) - fb() >= fb():
             break
@@ -238,7 +239,30 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
             explore_left -= 1
         before = len(new)
         n = take(spec, page)
+        searched.add((spec["q"], page))
         done += 1
+        if n < 8:
+            ended.add(spec["q"])
+        weak[spec["label"]] = weak.get(spec["label"], 0) + 1 if n > 0 and (len(new) - before) < 0.2 * n else 0
+    # phone pass: balance alone left the phone share near 10% (2-6 Dec). Only bdHousing and open-web pages may be read
+    # for a seller's number (5 numbers from 5 bdHousing pages on 6 Dec), so keep searching those families, bdHousing
+    # first, until leads that have or can get a number reach the target, within a small extra budget.
+    from . import contacts as _c
+    reachable = lambda: sum(1 for r in new if r.get("phone") or _c.readable(r))
+    target, extra = CONF["balance"].get("phone_target", 0.18), CONF["balance"].get("phone_searches", 8)
+    phone_fams = CONF["balance"].get("phone_families", ["bdHousing", "Directory", "Open web"])
+    fam_rank = lambda lab: next((i for i, f in enumerate(phone_fams) if lab.startswith(f)), len(phone_fams))
+    pass2 = sorted([(sp, pg) for sp, pg in bal if fam_rank(sp["label"]) < len(phone_fams)], key=lambda x: (fam_rank(x[0]["label"]), x[1]))
+    phone_searches = 0
+    for spec, page in pass2:
+        if phone_searches >= extra or not new or reachable() >= target * len(new):
+            break
+        if spec["q"] in ended or weak.get(spec["label"], 0) >= 2 or (spec["q"], page) in searched:
+            continue
+        before = len(new)
+        n = take(spec, page)
+        searched.add((spec["q"], page))
+        phone_searches += 1
         if n < 8:
             ended.add(spec["q"])
         weak[spec["label"]] = weak.get(spec["label"], 0) + 1 if n > 0 and (len(new) - before) < 0.2 * n else 0
@@ -265,7 +289,7 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
     paths["stats"].write_text(json.dumps({
         "date": str(day), "new": len(new), "repeats_skipped": dups, "searches": len(log),
         "with_phone": sum(1 for r in new if r["phone"]), "with_price": sum(1 for r in new if plausible_price(r)),
-        "by_site": by_site, "memory_used": bool(seen), "contact_pages": cstats["pages_read"], "contact_phones": cstats["phones_found"],
+        "by_site": by_site, "memory_used": bool(seen), "contact_pages": cstats["pages_read"], "phone_searches": phone_searches, "contact_phones": cstats["phones_found"],
         "facebook": fb(), "other": len(new) - fb(), "balance_searches": done, "balanced": len(new) - fb() >= fb(),
         "zero_result_searches": [q for _, q, code, n, _ in log[:daily_log] if code == 200 and n == 0],  # balance pages often end empty by design
         "errored_searches": [q for _, q, code, _, _ in log if code != 200]}, ensure_ascii=False), encoding="utf-8")

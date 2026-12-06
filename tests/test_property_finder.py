@@ -823,3 +823,34 @@ def test_place_check_keeps_real_listings():
     # a misread low price on a sure area is blanked, not dropped
     r = go("Ready Flat Sale @ Dhanmondi 32 (1575sft)", "Dhanmondi 32, 1 corer 55 lac taka total price")
     assert r["area"] == "dhanmondi"
+
+
+def test_phone_pass_searches_readable_sites_after_balance(tmp_path, monkeypatch):
+    """Balance is met by Facebook + Bikroy alone, but almost none of those leads can get a number; the phone pass then
+    searches bdHousing (whose pages the contact tool may read) until enough leads can get one, within its budget."""
+    import datetime as dt
+    import json as _j
+    from property_finder import scout, websearch as w, contacts
+    calls = []
+
+    def fake(p, k, q, tbs="", page=1):
+        calls.append((q, page))
+        if q.startswith("site:facebook.com") and "Gulshan" in q:
+            return 200, [{"title": f"Gulshan {3000 + i} sqft flat sale", "url": f"https://www.facebook.com/groups/1/posts/{i}{len(calls)}/",
+                          "snippet": f"Ready flat for sale at Gulshan 2, {3000 + i} sft"} for i in range(5)]
+        if q.startswith("site:bikroy.com"):
+            return 200, [{"title": f"{3100 + page * 10 + i} sqft flat for sale in Gulshan 2", "url": f"https://bikroy.com/en/ad/x-{len(calls)}-{i}",
+                          "snippet": "Flat for sale, Gulshan 2"} for i in range(10)]
+        if q.startswith("site:bdhousing.com"):
+            kind = "rent" if page == 1 else "sale"  # page 1 holds only rentals, so only the next pages add readable leads
+            return 200, [{"title": f"{3200 + page * 10 + i} sqft Ready Flat for {kind} at Banani", "url": f"https://www.bdhousing.com/details/{len(calls)}{i}/flat-{kind}-banani",
+                          "snippet": f"Ready flat at Banani for {kind}"} for i in range(10)]
+        return 200, []
+    monkeypatch.setenv("SERPER_API_KEY", "k")
+    monkeypatch.setattr(w, "run_query", fake)
+    monkeypatch.setattr(scout, "fill_from_page", lambda r: None)
+    monkeypatch.setattr(contacts, "read", lambda r: {})
+    r = scout.run(None, out=str(tmp_path), extra=0, day=dt.date(2026, 11, 18), enrich_top=0)
+    st = _j.loads(open(r["stats"]).read())
+    assert 0 < st["phone_searches"] <= scout.CONF["balance"]["phone_searches"]
+    assert sum(q.startswith("site:bdhousing.com") for q, _ in calls) >= 3  # the daily one plus phone-pass searches
