@@ -18,6 +18,8 @@ pub enum Action {
     Notify { id: String, text: String, key: String },
     /// Passive mode: task unclaimed (or abandoned) for too long.
     StalePing { id: String, text: String, key: String },
+    /// Too many approval prompts for this task / globally: fail it instead of nagging the owner.
+    RejectTask { id: String, reason: String, key: String },
     /// The memory file has a block we had to ignore (malformed / duplicate id).
     Warn { text: String, key: String },
 }
@@ -30,19 +32,24 @@ impl Action {
             | Action::RunDaemonTask { key, .. }
             | Action::Notify { key, .. }
             | Action::StalePing { key, .. }
+            | Action::RejectTask { key, .. }
             | Action::Warn { key, .. } => key,
         }
     }
 }
 
-/// Stable (FNV-1a 64) fingerprint of everything an approval must be bound to.
+/// Exact content an approval is bound to (no hash: a 64-bit hash can be collided offline).
+/// Bounded in practice: only blocks <= MAX_REVIEW_CHARS are approvable, owner messages <= 4096.
 pub fn fingerprint(directive: &str, workspace: &str, action: &str, args: &str) -> String {
+    [directive, workspace, action, args].join("\u{1f}")
+}
+
+/// Short non-security digest (FNV-1a 64), only for de-duplicating notification keys.
+pub fn short(text: &str) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
-    for part in [directive, workspace, action, args] {
-        for b in part.as_bytes().iter().chain(std::iter::once(&0x1f)) {
-            h ^= *b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
+    for b in text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
     }
     format!("{h:016x}")
 }
@@ -51,19 +58,31 @@ pub fn task_fp(t: &Task) -> String {
     fingerprint(&t.directive, t.workspace_path(), t.action.as_deref().unwrap_or(""), t.args.as_deref().unwrap_or(""))
 }
 
+/// Make invisible/bidi characters visible so what the owner reads is what will run.
+pub fn escape_invisible(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}' => format!("<U+{:04X}>", c as u32),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 /// Max size of a block we are willing to ask the owner to approve (they must be able to read all of it).
 pub const MAX_REVIEW_CHARS: usize = 3500;
+pub const MAX_PROMPTS_PER_TASK: u32 = 3;
+pub const MAX_PROMPTS_PER_HOUR: usize = 10;
 
 /// What the owner sees before approving: the *whole* block, never a truncated preview.
 /// Returns (message, approvable).
 pub fn review_text(t: &Task, why: &str) -> (String, bool) {
-    let body = format!(
+    let body = escape_invisible(&format!(
         "Workspace: {}\nAction: {}\nArgs: {}\nDirective:\n{}",
         t.workspace_path(),
         t.action.as_deref().unwrap_or("(none)"),
         t.args.as_deref().unwrap_or("(none)"),
         t.directive
-    );
+    ));
     if body.chars().count() > MAX_REVIEW_CHARS {
         return (format!("🔐 {why} ({}) is too long to review safely ({} chars). Not approvable: /deny {} and re-send a shorter one.", t.id, body.chars().count(), t.id), false);
     }
@@ -116,7 +135,7 @@ pub fn dispatch(
 ) -> Vec<Action> {
     let mut out = Vec::new();
     for w in &doc.warnings {
-        let k = format!("warn|{}", crate::dispatch::fingerprint(w, "", "", ""));
+        let k = format!("warn|{}", short(w));
         if state.claim(&k) {
             out.push(Action::Warn { text: format!("⚠️ memory file: {w}"), key: k });
         }
@@ -133,8 +152,18 @@ pub fn dispatch(
                     }
                 } else if state.awaiting_approval.get(&t.id) != Some(&fp) {
                     // Not created by us, or edited since we created it/asked: the owner must see it.
-                    let k = key(t, &format!("hold:{fp}"));
-                    if state.claim(&k) {
+                    let k = key(t, &format!("hold:{}", short(&fp)));
+                    let asked = state.hold_counts.get(&t.id).copied().unwrap_or(0);
+                    state.hold_times.retain(|ts| now.timestamp() - *ts < 3600);
+                    if (asked >= MAX_PROMPTS_PER_TASK || state.hold_times.len() >= MAX_PROMPTS_PER_HOUR) && state.claim(&k) {
+                        out.push(Action::RejectTask {
+                            id: t.id.clone(),
+                            reason: "too many approval requests (block edited repeatedly, or too many pending approvals); re-send it from Telegram".into(),
+                            key: k,
+                        });
+                    } else if state.claim(&k) {
+                        *state.hold_counts.entry(t.id.clone()).or_insert(0) += 1;
+                        state.hold_times.push(now.timestamp());
                         let why = if state.created.contains_key(&t.id) {
                             "A task you sent was EDITED in the memory file after you sent it"
                         } else {
@@ -435,5 +464,57 @@ mod tests {
         }
         assert!(!s.allow_spawn(1001, 3));
         assert!(s.allow_spawn(1000 + 3601, 3));
+    }
+
+    /// R3-2: binding is exact content, so near-identical blocks can never share a fingerprint.
+    #[test]
+    fn approval_binding_is_exact_content_not_weak_hash() {
+        let a = fingerprint("fix typo", "/w", "", "");
+        assert_ne!(a, fingerprint("fix typo ", "/w", "", ""));
+        assert_ne!(a, fingerprint("fix typo", "/w2", "", ""));
+        assert_ne!(fingerprint("a", "bc", "", ""), fingerprint("ab", "c", "", ""), "field boundaries matter");
+        assert!(a.contains("fix typo"), "exact content, not a digest");
+    }
+
+    /// R3-4: endless edits can't spam the owner; after 3 prompts the task is failed.
+    #[test]
+    fn hold_prompts_capped_per_task() {
+        let mut state = State::in_memory();
+        let mut doc = doc_with(Status::PendingClaude, Author::ClaudeCode);
+        let mut prompts = 0;
+        let mut rejected = false;
+        for i in 0..10 {
+            doc.get_mut(ID).unwrap().directive = format!("variant {i}");
+            for a in run(&doc, &mut state, true) {
+                match a {
+                    Action::HoldForApproval { .. } => prompts += 1,
+                    Action::RejectTask { .. } => rejected = true,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(prompts, MAX_PROMPTS_PER_TASK as usize);
+        assert!(rejected);
+    }
+
+    #[test]
+    fn hold_prompts_capped_globally() {
+        let mut state = State::in_memory();
+        let mut prompts = 0;
+        for n in 0..30 {
+            let mut d = Document::parse("## Resonance Order Queue\n\n").unwrap();
+            d.append_task(Task::new(format!("TASK-20260101-0000{n:02}"), Status::PendingClaude, Author::ClaudeCode, "/w", "x"));
+            prompts += run(&d, &mut state, true).iter().filter(|a| matches!(a, Action::HoldForApproval { .. })).count();
+        }
+        assert_eq!(prompts, MAX_PROMPTS_PER_HOUR);
+    }
+
+    #[test]
+    fn review_text_makes_invisible_characters_visible() {
+        let mut doc = doc_with(Status::PendingClaude, Author::ClaudeCode);
+        doc.get_mut(ID).unwrap().directive = "safe\u{202E}evil\u{200B}".into();
+        let (text, _) = review_text(doc.get(ID).unwrap(), "x");
+        assert!(text.contains("<U+202E>") && text.contains("<U+200B>"));
+        assert!(!text.contains('\u{202E}'));
     }
 }

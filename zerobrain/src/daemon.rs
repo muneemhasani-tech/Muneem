@@ -26,6 +26,8 @@ pub struct Daemon {
     pub executor: Arc<Executor>,
     /// Message waiting for the owner's /here or /claude.
     pub pending_ask: Mutex<Option<String>>,
+    /// Fired shortly after a pass was skipped because a block looked half-written.
+    pub rearm: Arc<tokio::sync::Notify>,
 }
 
 const HELP: &str = "Fast Brain commands:\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
@@ -45,7 +47,7 @@ impl Daemon {
         state: Arc<Mutex<State>>,
     ) -> Arc<Daemon> {
         let executor = Arc::new(Executor::new(cfg.clone(), bridge.clone(), state.clone()));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, pending_ask: Mutex::new(None) })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()) })
     }
 
     fn context(&self) -> String {
@@ -204,6 +206,12 @@ impl Daemon {
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|e| e < std::time::Duration::from_secs(2));
         if fresh && doc.tasks().any(|t| t.missing_result) {
+            // The watcher already consumed this wake-up: look again once the write has settled.
+            let n = self.rearm.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+                n.notify_one();
+            });
             return Ok(());
         }
         let actions = {
@@ -222,6 +230,11 @@ impl Daemon {
                         st.awaiting_approval.remove(&id);
                         st.unclaim(&key);
                     }
+                }
+                Action::RejectTask { id, reason, key } => {
+                    let _ = self.finish(&id, Status::Failed, &reason).await;
+                    self.state.lock().unwrap().unclaim(&key);
+                    self.state.lock().unwrap().handled.insert(key);
                 }
                 Action::Warn { text, key } => {
                     if self.notifier.send(&redact(&text, &self.cfg.secrets())).await.is_err() {
@@ -369,10 +382,7 @@ impl Daemon {
             }
             return;
         }
-        let directive = match load_retry(&*self.bridge).await.ok().and_then(|d| d.get(id).map(|t| t.directive.clone())) {
-            Some(d) => d,
-            None => return self.reply("task not found").await,
-        };
+        let directive = task.directive.clone(); // from the snapshot whose fingerprint was just verified
         let ctx = self.context();
         let (st, text) = match self.agent.respond_once(&directive, &ctx).await {
             Ok(a) => (Status::Completed, a),

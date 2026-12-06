@@ -50,8 +50,8 @@ async fn main() -> Result<()> {
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());
 
-    if cfg.headless && cfg.allowed_tools.split(',').any(|t| t.trim() == "Bash") {
-        eprintln!("WARNING: headless Claude has unrestricted Bash and can read this daemon's secrets (acknowledged in .env)");
+    if cfg.headless && std::env::var("CLAUDE_RUNS_AS_OTHER_USER").map_or(true, |v| !v.eq_ignore_ascii_case("true")) {
+        eprintln!("WARNING: headless Claude runs as the same user as this daemon and can read its secrets (acknowledged via CLAUDE_CAN_READ_DAEMON_SECRETS)");
     }
     daemon.boot().await?;
     eprintln!("zerobrain up: memory={} headless={}", cfg.memory_path.display(), cfg.headless);
@@ -64,7 +64,8 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             let mut retry = tokio::time::interval(Duration::from_secs(60)); // re-attempt failed notifications
             loop {
-                tokio::select! { _ = wake_rx.recv() => {}, _ = retry.tick() => {} }
+                let rearm = d.rearm.clone();
+                tokio::select! { _ = wake_rx.recv() => {}, _ = retry.tick() => {}, _ = rearm.notified() => {} }
                 if let Err(e) = d.process().await {
                     eprintln!("process: {e}");
                 }

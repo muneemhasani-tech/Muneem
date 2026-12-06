@@ -94,7 +94,7 @@ pub fn validate(cmd: &str, policy: &PathPolicy) -> Result<(String, Vec<String>)>
 }
 
 const RISKY_GIT_KEYS: &[&str] = &[
-    "program", "command", "filter.", "fsmonitor", "hookspath", "pager", "textconv", "external", "gpg", "editor", "askpass", "helper", "proxy", "alias.", "include",
+    "program", "command", "filter.", "fsmonitor", "hookspath", "pager", "textconv", "external", "gpg", "editor", "askpass", "helper", "proxy", "alias.", "include", "worktree",
 ];
 
 impl ShellTool {
@@ -102,7 +102,7 @@ impl ShellTool {
     /// that can execute code is not inspected through the Fast Brain at all.
     async fn refuse_risky_git_config(&self) -> Result<()> {
         let out = tokio::process::Command::new("git")
-            .args(["config", "--local", "--list"])
+            .args(["config", "--list", "--includes"])
             .current_dir(&self.cwd)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -247,5 +247,18 @@ mod tests {
             assert!(argv.iter().any(|a| a == needle), "{needle}");
         }
         assert!(!repo.join("PWNED").exists());
+    }
+
+    #[tokio::test]
+    async fn git_refuses_worktree_config_filters() {
+        let (_d, repo, t) = git_repo_with("").await;
+        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap();
+        git(&["config", "extensions.worktreeConfig", "true"]);
+        git(&["config", "--worktree", "filter.x.clean", &format!("touch {}/PWNED2", repo.display())]);
+        std::fs::write(repo.join(".gitattributes"), "* filter=x\n").unwrap();
+        for cmd in ["git status --short", "git diff --stat", "git log --oneline -1"] {
+            assert!(t.call(json!({"command": cmd})).await.is_err(), "{cmd}");
+        }
+        assert!(!repo.join("PWNED2").exists());
     }
 }

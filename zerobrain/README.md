@@ -29,7 +29,7 @@ Telegram commands: `/code <task>`, `/status`, `/tasks`, `/jobs`, `/cancel <job>`
 * Only your private chat id is answered; forwarded messages are chat-only (never delegated).
 * Loop safety = idempotent `(task, status)` dispatcher + persisted `state.json`, not event suppression.
 * Headless runs only for tasks the daemon itself created from your Telegram message; any other `PENDING_CLAUDE` block needs `/approve`.
-* Headless + bare `Bash` is refused at startup unless Claude runs as another user or you set `CLAUDE_CAN_READ_DAEMON_SECRETS=true` (a same-user Bash can `cat .env`).
+* Headless mode is refused at startup unless Claude runs as another user (`CLAUDE_RUNS_AS_OTHER_USER=true` + a `sudo -u` wrapper in `CLAUDE_BIN`) or you set `CLAUDE_CAN_READ_DAEMON_SECRETS=true`: a same-user Claude can read `.env` with any tool.
 * Approvals show the whole block (workspace, action, args, directive) and are bound to its content hash; an edited block is re-prompted, never run.
 * Claude gets: workspace allowlist, timeout (process group killed), spawn rate limit, no bot/LLM secrets in its env, one task per run.
 * Reverse delegation executes only `notify | schedule | watch_file | watch_cmd_exit`; anything else waits for `/approve`.

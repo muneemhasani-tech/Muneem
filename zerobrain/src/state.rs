@@ -23,6 +23,11 @@ pub struct State {
     /// process) must be /approve'd. Author fields are self-declared and prove nothing.
     #[serde(default)]
     pub created: BTreeMap<String, String>,
+    /// How many approval prompts each task id has caused (capped), and recent prompt times (global cap).
+    #[serde(default)]
+    pub hold_counts: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub hold_times: Vec<i64>,
     /// Unix timestamps of recent headless spawns (rate limit).
     #[serde(default)]
     pub spawn_times: Vec<i64>,
@@ -88,6 +93,7 @@ impl State {
             let prefix = format!("{id}|");
             self.handled.retain(|k| !k.starts_with(&prefix));
             self.created.remove(id);
+            self.hold_counts.remove(id);
             self.spawned.remove(id);
             self.awaiting_approval.remove(id);
         }

@@ -153,18 +153,16 @@ fn validate_headless(
     if v.get("DEFAULT_WORKSPACE").is_none_or(|s| s.is_empty()) || !default_ws.is_absolute() {
         return Err(anyhow!("headless mode needs an explicit absolute DEFAULT_WORKSPACE"));
     }
-    // Unrestricted `Bash` runs as this same Unix user, so `--add-dir`/workspace confinement does not
-    // stop `cat /abs/path/.env`. Refuse unless Claude runs as a different user (CLAUDE_BIN wrapper) or
-    // the owner loudly accepts the risk. `Bash(git:*)`-style patterns are fine.
-    let tools = v.get("CLAUDE_ALLOWED_TOOLS").filter(|s| !s.is_empty()).map_or("Edit,Write,Bash,Read", |s| s.as_str());
-    let bare_bash = tools.split(',').any(|t| t.trim() == "Bash");
+    // Whatever tools are allowed (Bash, but also Read, `Bash(git:*)`, cargo/npm scripts...), a Claude
+    // running as the SAME Unix user can read the daemon's `.env` (your bot token) by absolute path, and
+    // tool-list parsing/patterns cannot be made airtight. Only running Claude as a different user truly
+    // protects it, so headless mode always needs one explicit choice.
     let truthy = |k: &str| v.get(k).is_some_and(|s| s.eq_ignore_ascii_case("true"));
-    if bare_bash && !truthy("CLAUDE_RUNS_AS_OTHER_USER") && !truthy("CLAUDE_CAN_READ_DAEMON_SECRETS") {
+    if !truthy("CLAUDE_RUNS_AS_OTHER_USER") && !truthy("CLAUDE_CAN_READ_DAEMON_SECRETS") {
         return Err(anyhow!(
-            "headless mode with unrestricted `Bash`: Claude runs as the same user and can read .env (your bot token). \
-             Either run it as another user (set CLAUDE_BIN to a wrapper such as `sudo -u claude-runner claude \"$@\"` and \
-             CLAUDE_RUNS_AS_OTHER_USER=true), restrict CLAUDE_ALLOWED_TOOLS to patterns like `Bash(git:*)`, \
-             or knowingly accept the risk with CLAUDE_CAN_READ_DAEMON_SECRETS=true"
+            "headless mode: Claude would run as the same user as this daemon and could read .env (your bot token). \
+             Recommended: set CLAUDE_BIN to a wrapper that runs claude as another user (e.g. `sudo -u claude-runner claude \"$@\"`) \
+             and CLAUDE_RUNS_AS_OTHER_USER=true. Otherwise knowingly accept the risk with CLAUDE_CAN_READ_DAEMON_SECRETS=true"
         ));
     }
     let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -283,22 +281,26 @@ mod tests {
     }
 
     #[test]
-    fn headless_bash_refused_without_uid_separation_or_ack() {
+    fn headless_always_needs_uid_separation_or_ack_whatever_the_tool_syntax() {
         let (_d, mut m) = headless_ok_base();
-        assert!(Config::from_map(&m).is_err(), "default tools include bare Bash");
+        for tools in [
+            "Edit,Write,Bash,Read",
+            "Edit Write Bash Read",
+            "Edit,Write, Bash(*) ,Read",
+            "Edit,Bash(:*)",
+            "Edit,Bash(sh:*)",
+            "Edit,Write,Read,Bash(git:*),Bash(cargo:*)",
+            "Read", // the Read tool alone can read /abs/.env
+            "bash",
+        ] {
+            m.insert("CLAUDE_ALLOWED_TOOLS".into(), tools.into());
+            assert!(Config::from_map(&m).is_err(), "`{tools}` must need an explicit choice");
+        }
         m.insert("CLAUDE_ALLOWED_TOOLS".into(), "Edit,Write,Bash,Read".into());
-        assert!(Config::from_map(&m).is_err());
         m.insert("CLAUDE_CAN_READ_DAEMON_SECRETS".into(), "true".into());
         assert!(Config::from_map(&m).is_ok(), "explicit loud opt-in");
         m.remove("CLAUDE_CAN_READ_DAEMON_SECRETS");
         m.insert("CLAUDE_RUNS_AS_OTHER_USER".into(), "true".into());
         assert!(Config::from_map(&m).is_ok(), "wrapper running as another uid");
-    }
-
-    #[test]
-    fn headless_bash_pattern_tools_allowed() {
-        let (_d, mut m) = headless_ok_base();
-        m.insert("CLAUDE_ALLOWED_TOOLS".into(), "Edit,Write,Read,Bash(git:*),Bash(cargo:*)".into());
-        assert!(Config::from_map(&m).is_ok());
     }
 }
