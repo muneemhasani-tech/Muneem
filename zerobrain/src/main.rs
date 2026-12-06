@@ -1,0 +1,121 @@
+use anyhow::{anyhow, Context, Result};
+use fs2::FileExt;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use zerobrain::agent::Agent;
+use zerobrain::config::Config;
+use zerobrain::daemon::Daemon;
+use zerobrain::llm::openai_compat::OpenAiCompat;
+use zerobrain::memory::fs_bridge::FsBridge;
+use zerobrain::memory::MemoryBridge;
+use zerobrain::notify::Notifier;
+use zerobrain::scheduler::Scheduler;
+use zerobrain::state::State;
+use zerobrain::telegram::{extract, Telegram};
+use zerobrain::tools::{path_policy::PathPolicy, read_file::ReadFileTool, schedule_job::ScheduleJobTool, shell::ShellTool, status::StatusTool, Tool};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    dotenvy::dotenv().ok();
+    let cfg = Arc::new(Config::from_env().context("configuration (see .env.example)")?);
+    // The secrets now live only in `cfg`; keep them out of the process environment (child
+    // processes, /proc/<pid>/environ).
+    for k in ["TELEGRAM_BOT_TOKEN", "LLM_API_KEY"] {
+        std::env::remove_var(k);
+    }
+
+    // Single instance: a second daemon would double-send and double-spawn.
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(cfg.data_dir.join(".zerobrain.lock"))?;
+    lock.try_lock_exclusive().map_err(|_| anyhow!("another zerobrain is already running for {}", cfg.data_dir.display()))?;
+
+    let bridge: Arc<dyn MemoryBridge> = Arc::new(FsBridge::new(&cfg.memory_path)?);
+    let scheduler = Arc::new(Scheduler::load(&cfg.data_dir, cfg.tz_offset_minutes, cfg.catchup_minutes)?);
+    let state = Arc::new(Mutex::new(State::load(&cfg.data_dir)));
+    let http = reqwest::Client::new(); // one TLS config + pool shared by Telegram and the LLM
+    let tg = Arc::new(Telegram::new(http.clone(), &cfg.bot_token, cfg.user_id)?);
+    let llm = Arc::new(OpenAiCompat::new(http, &cfg.llm_base_url, &cfg.llm_api_key, &cfg.llm_model)?);
+
+    let mut roots = cfg.workspace_allowlist.clone();
+    roots.push(cfg.default_workspace.clone());
+    roots.push(cfg.data_dir.clone());
+    let policy = PathPolicy::new(roots);
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(ShellTool { policy: policy.clone(), cwd: cfg.default_workspace.clone(), secrets: cfg.secrets() }),
+        Arc::new(ReadFileTool { policy }),
+        Arc::new(StatusTool { bridge: bridge.clone(), scheduler: scheduler.clone() }),
+        Arc::new(ScheduleJobTool { scheduler: scheduler.clone() }),
+    ];
+    let agent = Arc::new(Agent::new(llm.clone(), tools, cfg.secrets()));
+    let notifier: Arc<dyn Notifier> = tg.clone();
+    let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());
+
+    daemon.boot().await?;
+    eprintln!("zerobrain up: memory={} headless={}", cfg.memory_path.display(), cfg.headless);
+
+    // Memory-file wake-ups (+ 5s poll fallback inside the watcher).
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _guard = zerobrain::watcher::spawn(&cfg.memory_path, wake_tx)?;
+    {
+        let d = daemon.clone();
+        tokio::spawn(async move {
+            let mut retry = tokio::time::interval(Duration::from_secs(60)); // re-attempt failed notifications
+            loop {
+                tokio::select! { _ = wake_rx.recv() => {}, _ = retry.tick() => {} }
+                if let Err(e) = d.process().await {
+                    eprintln!("process: {e}");
+                }
+            }
+        });
+    }
+    {
+        let d = daemon.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(Duration::from_secs(15));
+            let mut day = tokio::time::interval(Duration::from_secs(24 * 3600));
+            loop {
+                tokio::select! {
+                    _ = t.tick() => d.tick_scheduler().await,
+                    _ = day.tick() => { let _ = d.archive(); }
+                }
+            }
+        });
+    }
+
+    // Telegram long-poll loop (owner only).
+    let user = cfg.user_id;
+    let mut backoff = 1u64;
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
+    loop {
+        let offset = state.lock().unwrap().update_offset;
+        tokio::select! {
+            _ = &mut shutdown => { eprintln!("shutting down"); return Ok(()); }
+            res = tg.get_updates(offset) => match res {
+                Ok(updates) => {
+                    backoff = 1;
+                    for u in updates {
+                        let id = u["update_id"].as_i64().unwrap_or(0);
+                        {
+                            let mut s = state.lock().unwrap();
+                            s.update_offset = s.update_offset.max(id + 1);
+                            s.save().ok();
+                        }
+                        if let Some(m) = extract(&u, user) {
+                            if m.forwarded {
+                                daemon.handle_forwarded(&m.text).await;
+                            } else {
+                                daemon.handle_text(&m.text).await;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    tokio::time::sleep(Duration::from_secs(backoff)).await;
+                    backoff = (backoff * 2).min(60);
+                }
+            }
+        }
+    }
+}

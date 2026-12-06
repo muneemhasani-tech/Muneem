@@ -1,0 +1,7 @@
+target/
+.env
+schedules.json
+state.json
+.AGENT_MEMORY.md.tmp
+.AGENT_MEMORY.lock
+AGENT_MEMORY.archive.md

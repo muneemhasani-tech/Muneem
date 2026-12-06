@@ -1,0 +1,353 @@
+//! The pure heart of loop prevention. Given a parsed document and the set of already-handled
+//! `(task, status)` keys, decide what the daemon must do *now*. Echoes of the daemon's own
+//! writes produce no new keys, so the system reaches a fixed point after one pass.
+
+use crate::memory::markdown::{Author, Document, Status, Task};
+use crate::state::State;
+use chrono::{DateTime, Duration, Utc};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    /// Headless mode: run Claude for this daemon-created PENDING_CLAUDE task.
+    SpawnClaude { id: String, key: String },
+    /// A PENDING_CLAUDE block the daemon did not create: ask the owner first.
+    HoldForApproval { id: String, text: String, key: String },
+    /// Execute a PENDING_DAEMON task.
+    RunDaemonTask { id: String, key: String },
+    /// Send the outcome of a terminal task to Telegram.
+    Notify { id: String, text: String, key: String },
+    /// Passive mode: task unclaimed (or abandoned) for too long.
+    StalePing { id: String, text: String, key: String },
+    /// The memory file has a block we had to ignore (malformed / duplicate id).
+    Warn { text: String, key: String },
+}
+
+impl Action {
+    pub fn key(&self) -> &str {
+        match self {
+            Action::SpawnClaude { key, .. }
+            | Action::HoldForApproval { key, .. }
+            | Action::RunDaemonTask { key, .. }
+            | Action::Notify { key, .. }
+            | Action::StalePing { key, .. }
+            | Action::Warn { key, .. } => key,
+        }
+    }
+}
+
+pub fn key(task: &Task, suffix: &str) -> String {
+    format!("{}|{}|{}", task.id, task.status.as_str(), suffix)
+}
+
+pub const MAX_NOTIFY_CHARS: usize = 1500;
+
+pub fn summarize(t: &Task, owner_task: bool) -> String {
+    let icon = if t.status == Status::Completed { "✅" } else { "❌" };
+    let mut r = t.result.trim().to_string();
+    if r.is_empty() || r == "-" {
+        r = "(no summary)".into();
+    }
+    let r: String = r.chars().take(MAX_NOTIFY_CHARS).collect();
+    // Anything not created from the owner's own message is labelled, so a forged block
+    // cannot masquerade as the owner's finished task.
+    let label = if owner_task { "" } else { "[from Claude, not one of your requests] " };
+    format!("{icon} {label}{} {}\n{}", t.id, t.status.as_str(), r)
+}
+
+/// Would the dispatcher ever notify about this (terminal) task? Used so archiving never
+/// removes a task whose notification is still owed.
+pub fn would_notify(t: &Task, created: &std::collections::BTreeSet<String>) -> bool {
+    let _ = created;
+    t.status.is_terminal() && (t.author == Author::TelegramUser || t.status == Status::Failed)
+}
+
+/// First pass after install: don't spam about pre-existing finished tasks.
+pub fn baseline(doc: &Document, state: &mut State) {
+    if state.baselined {
+        return;
+    }
+    for t in doc.tasks().filter(|t| t.status.is_terminal()) {
+        state.handled.insert(key(t, "notify"));
+    }
+    state.baselined = true;
+}
+
+pub fn dispatch(
+    doc: &Document,
+    state: &mut State,
+    headless: bool,
+    stale_after: Duration,
+    now: DateTime<Utc>,
+) -> Vec<Action> {
+    let mut out = Vec::new();
+    for w in &doc.warnings {
+        let k = format!("warn|{w}");
+        if state.claim(&k) {
+            out.push(Action::Warn { text: format!("⚠️ memory file: {w}"), key: k });
+        }
+    }
+    for t in doc.tasks() {
+        let age_ok = |mult: i32| t.created_at().is_some_and(|c| now - c >= stale_after * mult);
+        match t.status {
+            Status::PendingClaude if headless => {
+                if state.created.contains(&t.id) {
+                    let k = key(t, "spawn");
+                    if state.claim(&k) {
+                        out.push(Action::SpawnClaude { id: t.id.clone(), key: k });
+                    }
+                } else if !state.awaiting_approval.contains(&t.id) {
+                    let k = key(t, "hold");
+                    if state.claim(&k) {
+                        out.push(Action::HoldForApproval {
+                            id: t.id.clone(),
+                            text: format!(
+                                "🔐 A PENDING_CLAUDE task appeared that you did not send from Telegram ({}):\n{}\n/approve {} to run it headless, or /deny {}.",
+                                t.id,
+                                t.directive.chars().take(300).collect::<String>(),
+                                t.id,
+                                t.id
+                            ),
+                            key: k,
+                        });
+                    }
+                }
+            }
+            Status::PendingClaude => {
+                let k = key(t, "stale");
+                if age_ok(1) && state.claim(&k) {
+                    out.push(Action::StalePing {
+                        id: t.id.clone(),
+                        text: format!(
+                            "⏳ {} is still waiting for Claude Code. Open a Claude Code session in the daemon directory, or set ENABLE_HEADLESS_CLAUDE=true.",
+                            t.id
+                        ),
+                        key: k,
+                    });
+                }
+            }
+            Status::InProgress if !headless => {
+                // An interactive session may have died mid-task; nudge once after a long time.
+                let k = key(t, "stale");
+                if age_ok(4) && state.claim(&k) {
+                    out.push(Action::StalePing {
+                        id: t.id.clone(),
+                        text: format!("⏳ {} has been IN_PROGRESS for a long time. Is the Claude session still alive?", t.id),
+                        key: k,
+                    });
+                }
+            }
+            Status::InProgress => {}
+            Status::PendingDaemon => {
+                let k = key(t, "run");
+                if !state.awaiting_approval.contains(&t.id) && state.claim(&k) {
+                    out.push(Action::RunDaemonTask { id: t.id.clone(), key: k });
+                }
+            }
+            Status::Completed | Status::Failed => {
+                if would_notify(t, &state.created) {
+                    let k = key(t, "notify");
+                    if state.claim(&k) {
+                        let owner = state.created.contains(&t.id);
+                        out.push(Action::Notify { id: t.id.clone(), text: summarize(t, owner), key: k });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::markdown::Task;
+
+    const ID: &str = "TASK-20260101-120000";
+
+    fn doc_with(status: Status, author: Author) -> Document {
+        let mut d = Document::parse("## Resonance Order Queue\n\n").unwrap();
+        d.append_task(Task::new(ID.into(), status, author, "/w", "do it"));
+        d
+    }
+
+    fn st_owned() -> State {
+        let mut s = State::in_memory();
+        s.created.insert(ID.into());
+        s
+    }
+
+    fn run(d: &Document, s: &mut State, headless: bool) -> Vec<Action> {
+        dispatch(d, s, headless, Duration::minutes(30), Utc::now())
+    }
+
+    /// Simulates the full daemon<->Claude life of a task, re-dispatching after *every* write
+    /// (as the file watcher would) and 50 duplicate events. Must reach a fixed point.
+    #[test]
+    fn no_infinite_loop_over_full_lifecycle() {
+        let mut state = st_owned();
+        let mut doc = doc_with(Status::PendingClaude, Author::TelegramUser);
+        let a = run(&doc, &mut state, true);
+        assert!(matches!(a.as_slice(), [Action::SpawnClaude { .. }]));
+        doc.transition(ID, Status::InProgress, Author::ZeroclawDaemon, None).unwrap();
+        for _ in 0..50 {
+            assert!(run(&doc, &mut state, true).is_empty(), "echo of daemon write must be a no-op");
+        }
+        doc.transition(ID, Status::Completed, Author::ClaudeCode, Some("done")).unwrap();
+        let a = run(&doc, &mut state, true);
+        assert!(matches!(a.as_slice(), [Action::Notify { .. }]));
+        for _ in 0..50 {
+            assert!(run(&doc, &mut state, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn spawn_is_at_most_once() {
+        let mut state = st_owned();
+        let doc = doc_with(Status::PendingClaude, Author::TelegramUser);
+        assert_eq!(run(&doc, &mut state, true).len(), 1);
+        assert_eq!(run(&doc, &mut state, true).len(), 0);
+    }
+
+    /// A1: a PENDING_CLAUDE block the daemon didn't create (any Author value) is never spawned.
+    #[test]
+    fn foreign_pending_claude_is_not_spawned_and_waits_for_approve() {
+        for author in [Author::TelegramUser, Author::ClaudeCode, Author::ZeroclawDaemon] {
+            let mut state = State::in_memory();
+            let doc = doc_with(Status::PendingClaude, author);
+            let a = run(&doc, &mut state, true);
+            assert!(matches!(a.as_slice(), [Action::HoldForApproval { .. }]), "{author:?}: {a:?}");
+            assert!(run(&doc, &mut state, true).is_empty(), "asked once");
+            // owner approves: daemon records it as created -> now it spawns
+            state.awaiting_approval.remove(ID);
+            state.created.insert(ID.into());
+            assert!(matches!(run(&doc, &mut state, true).as_slice(), [Action::SpawnClaude { .. }]));
+        }
+    }
+
+    #[test]
+    fn passive_mode_never_spawns_pings_once() {
+        let mut state = st_owned();
+        let doc = doc_with(Status::PendingClaude, Author::TelegramUser);
+        let a = run(&doc, &mut state, false);
+        assert!(matches!(a.as_slice(), [Action::StalePing { .. }]));
+        assert!(run(&doc, &mut state, false).is_empty());
+    }
+
+    #[test]
+    fn stale_in_progress_pings_once_in_passive_mode_only() {
+        let mut state = st_owned();
+        let doc = doc_with(Status::InProgress, Author::TelegramUser); // 2026-01-01 => ancient
+        assert!(run(&doc, &mut state, true).is_empty());
+        assert!(matches!(run(&doc, &mut state, false).as_slice(), [Action::StalePing { .. }]));
+        assert!(run(&doc, &mut state, false).is_empty());
+    }
+
+    #[test]
+    fn daemon_task_runs_once_and_claude_authored_completion_is_silent() {
+        let mut state = State::in_memory();
+        let mut doc = doc_with(Status::PendingDaemon, Author::ClaudeCode);
+        assert!(matches!(run(&doc, &mut state, false).as_slice(), [Action::RunDaemonTask { .. }]));
+        doc.transition(ID, Status::Completed, Author::ZeroclawDaemon, Some("ok")).unwrap();
+        assert!(run(&doc, &mut state, false).is_empty(), "no Telegram spam for Claude's own bookkeeping");
+    }
+
+    #[test]
+    fn failures_always_notify_and_baseline_suppresses_history() {
+        let mut state = State::in_memory();
+        let doc = doc_with(Status::Failed, Author::ClaudeCode);
+        baseline(&doc, &mut state);
+        assert!(run(&doc, &mut state, false).is_empty());
+        let mut s2 = State::in_memory();
+        assert_eq!(run(&doc, &mut s2, false).len(), 1);
+    }
+
+    #[test]
+    fn awaiting_approval_is_held() {
+        let mut state = State::in_memory();
+        state.awaiting_approval.insert(ID.into());
+        let doc = doc_with(Status::PendingDaemon, Author::ClaudeCode);
+        assert!(run(&doc, &mut state, false).is_empty());
+    }
+
+    /// A13: a forged COMPLETED|TELEGRAM_USER block is labelled, text capped.
+    #[test]
+    fn forged_terminal_block_is_labelled_and_text_capped() {
+        let mut state = State::in_memory(); // id NOT in created
+        let mut doc = doc_with(Status::Completed, Author::TelegramUser);
+        doc.get_mut(ID).unwrap().result = "x".repeat(10_000);
+        match run(&doc, &mut state, false).as_slice() {
+            [Action::Notify { text, .. }] => {
+                assert!(text.contains("[from Claude"));
+                assert!(text.chars().count() < MAX_NOTIFY_CHARS + 200);
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut owned = st_owned();
+        match run(&doc, &mut owned, false).as_slice() {
+            [Action::Notify { text, .. }] => assert!(!text.contains("[from Claude")),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A4: claimed-then-crashed spawn/run keys are released at boot; notify is retried when unclaimed.
+    #[test]
+    fn crash_between_claim_and_transition_retries_on_boot() {
+        let mut state = st_owned();
+        let doc = doc_with(Status::PendingClaude, Author::TelegramUser);
+        assert_eq!(run(&doc, &mut state, true).len(), 1); // claimed, then "crash"
+        assert!(run(&doc, &mut state, true).is_empty());
+        state.release_stale(&doc); // boot
+        assert!(matches!(run(&doc, &mut state, true).as_slice(), [Action::SpawnClaude { .. }]));
+        // same for daemon tasks
+        let mut s2 = State::in_memory();
+        let d2 = doc_with(Status::PendingDaemon, Author::ClaudeCode);
+        assert_eq!(run(&d2, &mut s2, false).len(), 1);
+        s2.release_stale(&d2);
+        assert_eq!(run(&d2, &mut s2, false).len(), 1);
+        // keys for tasks awaiting approval are NOT released
+        let mut s3 = State::in_memory();
+        s3.awaiting_approval.insert(ID.into());
+        s3.handled.insert(format!("{ID}|PENDING_DAEMON|run"));
+        s3.release_stale(&d2);
+        assert!(s3.handled.contains(&format!("{ID}|PENDING_DAEMON|run")));
+    }
+
+    #[test]
+    fn failed_notify_is_retried_via_unclaim() {
+        let mut state = st_owned();
+        let doc = doc_with(Status::Completed, Author::TelegramUser);
+        let a = run(&doc, &mut state, false);
+        assert_eq!(a.len(), 1);
+        state.unclaim(a[0].key());
+        assert_eq!(run(&doc, &mut state, false).len(), 1);
+    }
+
+    #[test]
+    fn duplicate_or_malformed_blocks_warn_once() {
+        let text = "## Resonance Order Queue\n\n### [TASK-20260101-000001] | Status: PENDING_DAEMON | Author: CLAUDE_CODE\n- **Action:** notify\n\n";
+        let doc = Document::parse(text).unwrap();
+        let mut state = State::in_memory();
+        assert!(matches!(run(&doc, &mut state, false).as_slice(), [Action::Warn { .. }]));
+        assert!(run(&doc, &mut state, false).is_empty());
+    }
+
+    #[test]
+    fn prune_forgets_archived_ids() {
+        let mut s = st_owned();
+        s.handled.insert(format!("{ID}|COMPLETED|notify"));
+        s.handled.insert("TASK-20260102-000000|COMPLETED|notify".into());
+        s.prune(&[ID.to_string()]);
+        assert_eq!(s.handled.len(), 1);
+        assert!(s.created.is_empty());
+    }
+
+    #[test]
+    fn spawn_rate_limit() {
+        let mut s = State::in_memory();
+        for _ in 0..3 {
+            assert!(s.allow_spawn(1000, 3));
+        }
+        assert!(!s.allow_spawn(1001, 3));
+        assert!(s.allow_spawn(1000 + 3601, 3));
+    }
+}
