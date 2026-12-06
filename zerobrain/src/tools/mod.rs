@@ -1,3 +1,5 @@
+pub mod browser;
+pub mod email;
 pub mod path_policy;
 pub mod read_file;
 pub mod schedule_job;

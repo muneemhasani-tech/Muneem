@@ -24,6 +24,20 @@ pub struct Config {
     pub tz_offset_minutes: i32,
     pub catchup_minutes: i64,
     pub archive_after_days: i64,
+    /// SMTP identity for `email_send`; `None` = the email tools are not installed.
+    pub email: Option<EmailConfig>,
+    /// Domains `browser_read` may fetch (exact or subdomain). Empty = the tool is not installed.
+    pub browser_domains: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct EmailConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
+    pub from: String,
+    pub daily_limit: usize,
 }
 
 impl Config {
@@ -58,6 +72,25 @@ impl Config {
         if headless {
             validate_headless(v, &memory_path, &data_dir, &default_workspace, &allow)?;
         }
+        let smtp_keys = ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_FROM"];
+        let set: Vec<&str> = smtp_keys.iter().copied().filter(|k| v.get(*k).is_some_and(|s| !s.is_empty())).collect();
+        let email = match set.len() {
+            0 => None,
+            4 => Some(EmailConfig {
+                host: opt("SMTP_HOST", ""),
+                port: num("SMTP_PORT", "587")? as u16,
+                user: opt("SMTP_USER", ""),
+                password: opt("SMTP_PASSWORD", ""),
+                from: opt("EMAIL_FROM", ""),
+                daily_limit: num("EMAIL_DAILY_LIMIT", "20")? as usize,
+            }),
+            _ => return Err(anyhow!("email needs all of {} (got only {})", smtp_keys.join(", "), set.join(", "))),
+        };
+        let browser_domains = opt("BROWSER_ALLOWED_DOMAINS", "")
+            .split(',')
+            .map(|d| d.trim().trim_start_matches('.').to_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
         Ok(Config {
             bot_token: req("TELEGRAM_BOT_TOKEN")?,
             user_id: req("TELEGRAM_USER_ID")?.parse().context("TELEGRAM_USER_ID must be numeric")?,
@@ -78,12 +111,18 @@ impl Config {
             tz_offset_minutes: num("TZ_OFFSET_MINUTES", "0")? as i32,
             catchup_minutes: num("CATCHUP_MINUTES", "10")?,
             archive_after_days: num("ARCHIVE_AFTER_DAYS", "14")?,
+            email,
+            browser_domains,
         })
     }
 
     /// Secret values that must never reach the LLM, Telegram or logs.
     pub fn secrets(&self) -> Vec<String> {
-        [&self.bot_token, &self.llm_api_key].into_iter().filter(|s| s.len() >= 8).cloned().collect()
+        let mut v: Vec<&String> = vec![&self.bot_token, &self.llm_api_key];
+        if let Some(e) = &self.email {
+            v.push(&e.password);
+        }
+        v.into_iter().filter(|s| s.len() >= 8).cloned().collect()
     }
 }
 
@@ -302,5 +341,28 @@ mod tests {
         m.remove("CLAUDE_CAN_READ_DAEMON_SECRETS");
         m.insert("CLAUDE_RUNS_AS_OTHER_USER".into(), "true".into());
         assert!(Config::from_map(&m).is_ok(), "wrapper running as another uid");
+    }
+
+    fn base_map() -> HashMap<String, String> {
+        [("TELEGRAM_BOT_TOKEN", "1234567890:TOKEN-SECRET"), ("TELEGRAM_USER_ID", "42"), ("LLM_BASE_URL", "http://x"), ("LLM_MODEL", "m")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn email_and_browser_config() {
+        let mut m = base_map();
+        assert!(Config::from_map(&m).unwrap().email.is_none() && Config::from_map(&m).unwrap().browser_domains.is_empty());
+        m.insert("SMTP_HOST".into(), "smtp.x.co".into());
+        assert!(Config::from_map(&m).unwrap_err().to_string().contains("email needs all of"), "partial config must fail loudly");
+        for (k, v) in [("SMTP_USER", "u@x.co"), ("SMTP_PASSWORD", "app-password-123"), ("EMAIL_FROM", "u@x.co")] {
+            m.insert(k.into(), v.into());
+        }
+        m.insert("BROWSER_ALLOWED_DOMAINS".into(), " Example.com, .docs.rs ,".into());
+        let c = Config::from_map(&m).unwrap();
+        assert_eq!(c.email.as_ref().unwrap().port, 587);
+        assert_eq!(c.browser_domains, vec!["example.com", "docs.rs"]);
+        assert!(c.secrets().contains(&"app-password-123".to_string()));
     }
 }

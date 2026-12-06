@@ -40,12 +40,20 @@ async fn main() -> Result<()> {
     roots.push(cfg.default_workspace.clone());
     roots.push(cfg.data_dir.clone());
     let policy = PathPolicy::new(roots);
-    let tools: Vec<Arc<dyn Tool>> = vec![
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(ShellTool { policy: policy.clone(), cwd: cfg.default_workspace.clone(), secrets: cfg.secrets() }),
         Arc::new(ReadFileTool { policy }),
         Arc::new(StatusTool { bridge: bridge.clone(), scheduler: scheduler.clone() }),
         Arc::new(ScheduleJobTool { scheduler: scheduler.clone() }),
     ];
+    tools.push(Arc::new(zerobrain::tools::email::EmailDraftTool { dir: cfg.data_dir.join("outbox").join("drafts") }));
+    if let Some(e) = &cfg.email {
+        let mailer = Arc::new(zerobrain::tools::email::SmtpMailer::new(e.clone()));
+        tools.push(Arc::new(zerobrain::tools::email::EmailSendTool::new(mailer, e.from.clone(), e.daily_limit)));
+    }
+    if !cfg.browser_domains.is_empty() {
+        tools.push(Arc::new(zerobrain::tools::browser::BrowserReadTool::new(cfg.browser_domains.clone())));
+    }
     let agent = Arc::new(Agent::new(llm.clone(), tools, cfg.secrets()));
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());

@@ -48,7 +48,8 @@ struct Pending {
 
 pub const MAX_PENDING: usize = 10;
 pub const APPROVAL_TTL: Duration = Duration::from_secs(15 * 60);
-const SUMMARY_CHARS: usize = 600;
+/// Everything the owner approves must fit in the prompt; bigger calls are refused rather than truncated.
+pub const SUMMARY_CHARS: usize = 1800;
 
 pub struct Broker {
     rules: HashMap<String, Rule>,
@@ -113,6 +114,10 @@ impl Broker {
         if rule.tier == Tier::Auto {
             return Verdict::Allow;
         }
+        let shown = escape_invisible(&args.to_string());
+        if shown.chars().count() > SUMMARY_CHARS {
+            return Verdict::Deny(format!("'{tool}' call is too large for you to review in full ({} chars, max {SUMMARY_CHARS}); shorten it", shown.chars().count()));
+        }
         let mut g = self.pending.lock().unwrap();
         self.expire(&mut g.1);
         if g.1.len() >= MAX_PENDING {
@@ -120,8 +125,6 @@ impl Broker {
         }
         g.0 += 1;
         let id = format!("CAP-{}", g.0);
-        let shown = escape_invisible(&args.to_string());
-        let shown: String = shown.chars().take(SUMMARY_CHARS).collect();
         let summary = format!("{tool} {shown}");
         g.1.insert(id.clone(), Pending { tool: tool.to_string(), args: args.clone(), summary: summary.clone(), at: Instant::now() });
         Verdict::NeedsApproval { id, summary }
@@ -205,6 +208,14 @@ mod tests {
             assert!(matches!(b.check("computer_run", &json!({"i":i}), Origin::Owner), Verdict::NeedsApproval { .. }));
         }
         assert!(matches!(b.check("computer_run", &json!({}), Origin::Owner), Verdict::Deny(_)));
+    }
+
+    #[test]
+    fn calls_too_big_to_review_in_full_are_refused_not_truncated() {
+        let b = Broker::standard();
+        let big = json!({"body": "x".repeat(SUMMARY_CHARS + 1)});
+        assert!(matches!(b.check("email_send", &big, Origin::Owner), Verdict::Deny(_)));
+        assert_eq!(b.pending_count(), 0);
     }
 
     #[test]

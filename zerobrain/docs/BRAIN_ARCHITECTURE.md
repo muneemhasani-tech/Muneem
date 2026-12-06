@@ -30,3 +30,9 @@ Caps: Fast brain 6,000 tokens/call; Heavy brain 40,000.
 - An approval runs the exact stored call (never re-derived), once, within 15 min; at most 10 pending; in-memory, so a restart drops them.
 - Reserved names so future tools are gated from day one: `email_send`, `browser_act`, `computer_run` (Approve), `computer_purchase` (Forbidden), `email_draft`, `browser_read` (Auto).
 - Not built yet: the email/browser/computer tools themselves, memory tiers, skills, the token ledger.
+
+### Tools added on top of the broker
+- `email_draft` (Auto; also allowed from untrusted content): saves `DATA_DIR/outbox/drafts/DRAFT-*.json`, never sends.
+- `email_send` (Approve): SMTP via `lettre`; installed only when `SMTP_*` + `EMAIL_FROM` are all set. Recipients ≤5, single-line subject, body ≤1200 chars so the whole message fits in the approval prompt (the broker refuses, rather than truncates, anything it cannot show in full). Daily cap `EMAIL_DAILY_LIMIT` (in-memory, resets on restart).
+- `browser_read` (Auto, owner only): https-only text fetch for `BROWSER_ALLOWED_DOMAINS`; redirects re-checked, private/LAN addresses refused with the resolved IP pinned, 512 KB / 15 s / 3-redirect caps, output labelled untrusted.
+- Not built: `browser_act` (needs a real browser engine; stays Approve-tier and uninstalled), inbound email reading, `computer_run`.
