@@ -71,10 +71,12 @@ impl Broker {
             ("read_file", Tier::Auto, false),
             ("shell", Tier::Auto, false), // already an argv allowlist inside the tool
             ("schedule_job", Tier::Auto, false),
-            // reserved for future tools
+            // browser_read / email_read return attacker-controlled text; the agent taints the turn after they run
+            // reserved or not-yet-installed tools
             ("email_draft", Tier::Auto, true),
             ("memory_write", Tier::Auto, true),
             ("browser_read", Tier::Auto, false),
+            ("email_read", Tier::Auto, false),
             ("agent_status_read", Tier::Auto, false),
             ("email_send", Tier::Approve, false),
             ("browser_act", Tier::Approve, false),

@@ -116,6 +116,9 @@ impl Tool for BrowserReadTool {
             parameters: json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}),
         }
     }
+    fn returns_untrusted(&self) -> bool {
+        true
+    }
     async fn call(&self, args: Value) -> Result<String> {
         self.fetch(args["url"].as_str().ok_or_else(|| anyhow!("url required"))?).await
     }

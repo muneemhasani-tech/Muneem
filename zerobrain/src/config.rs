@@ -26,8 +26,18 @@ pub struct Config {
     pub archive_after_days: i64,
     /// SMTP identity for `email_send`; `None` = the email tools are not installed.
     pub email: Option<EmailConfig>,
+    /// IMAP identity for `email_read`; `None` = the tool is not installed.
+    pub imap: Option<ImapConfig>,
     /// Domains `browser_read` may fetch (exact or subdomain). Empty = the tool is not installed.
     pub browser_domains: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct ImapConfig {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub password: String,
 }
 
 #[derive(Clone)]
@@ -86,6 +96,18 @@ impl Config {
             }),
             _ => return Err(anyhow!("email needs all of {} (got only {})", smtp_keys.join(", "), set.join(", "))),
         };
+        let imap = match v.get("IMAP_HOST").filter(|s| !s.is_empty()) {
+            None => None,
+            Some(host) => {
+                // Same mailbox usually means the same app password; allow reuse of the SMTP identity.
+                let user = Some(opt("IMAP_USER", "")).filter(|s| !s.is_empty()).or_else(|| email.as_ref().map(|e| e.user.clone()));
+                let password = Some(opt("IMAP_PASSWORD", "")).filter(|s| !s.is_empty()).or_else(|| email.as_ref().map(|e| e.password.clone()));
+                match (user, password) {
+                    (Some(user), Some(password)) => Some(ImapConfig { host: host.clone(), port: num("IMAP_PORT", "993")? as u16, user, password }),
+                    _ => return Err(anyhow!("IMAP_HOST is set but there is no IMAP_USER/IMAP_PASSWORD (or SMTP_USER/SMTP_PASSWORD to reuse)")),
+                }
+            }
+        };
         let browser_domains = opt("BROWSER_ALLOWED_DOMAINS", "")
             .split(',')
             .map(|d| d.trim().trim_start_matches('.').to_lowercase())
@@ -112,6 +134,7 @@ impl Config {
             catchup_minutes: num("CATCHUP_MINUTES", "10")?,
             archive_after_days: num("ARCHIVE_AFTER_DAYS", "14")?,
             email,
+            imap,
             browser_domains,
         })
     }
@@ -121,6 +144,9 @@ impl Config {
         let mut v: Vec<&String> = vec![&self.bot_token, &self.llm_api_key];
         if let Some(e) = &self.email {
             v.push(&e.password);
+        }
+        if let Some(i) = &self.imap {
+            v.push(&i.password);
         }
         v.into_iter().filter(|s| s.len() >= 8).cloned().collect()
     }
@@ -364,5 +390,14 @@ mod tests {
         assert_eq!(c.email.as_ref().unwrap().port, 587);
         assert_eq!(c.browser_domains, vec!["example.com", "docs.rs"]);
         assert!(c.secrets().contains(&"app-password-123".to_string()));
+        assert!(c.imap.is_none());
+        m.insert("IMAP_HOST".into(), "imap.x.co".into());
+        let i = Config::from_map(&m).unwrap().imap.unwrap();
+        assert_eq!((i.port, i.user.as_str(), i.password.as_str()), (993, "u@x.co", "app-password-123"), "falls back to the SMTP identity");
+        m.remove("SMTP_HOST");
+        for k in ["SMTP_USER", "SMTP_PASSWORD", "EMAIL_FROM"] {
+            m.remove(k);
+        }
+        assert!(Config::from_map(&m).unwrap_err().to_string().contains("IMAP_HOST is set"));
     }
 }

@@ -1,5 +1,6 @@
 pub mod browser;
 pub mod email;
+pub mod email_read;
 pub mod path_policy;
 pub mod read_file;
 pub mod schedule_job;
@@ -16,6 +17,11 @@ use serde_json::Value;
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
     async fn call(&self, args: Value) -> Result<String>;
+    /// True if the output carries attacker-controlled text (web pages, email). After such a tool runs, the rest
+    /// of the turn is treated as untrusted by the broker, so injected instructions cannot reach owner-level tools.
+    fn returns_untrusted(&self) -> bool {
+        false
+    }
 }
 
 pub const MAX_OUTPUT: usize = 8 * 1024;
