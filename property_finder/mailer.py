@@ -161,6 +161,11 @@ def post_link(r: dict) -> tuple[str, str]:
     """Google's redirect links (google.com/goto) are tied to one search session and can open a different post later,
     so for those we link a search for this exact post instead."""
     if "google.com/goto" in r["url"]:
+        real = r.get("via_url") or ""
+        # the real post address Google showed under the result, when it is complete enough to open a single post
+        if re.search(r"facebook\.com/(groups/[\w.]+/(posts|permalink)/\d+|[\w.]+/posts/[\w]+|permalink\.php|marketplace/item/\d+)"
+                     r"|bdhousing\.com/details/\d+|bikroy\.com/\w\w/ad/|bproperty\.com/[\w-]*\d|bdstall\.com/details/", real):
+            return real, "See post →"
         site = r.get("via") or ("facebook.com" if r["site"].startswith("Facebook") else {"Bikroy": "bikroy.com"}.get(r["site"], ""))
         q = f'"{" ".join(clean_title(r["title"], 70).replace(" …", "").split()[:9])}"' + (f" site:{site}" if site else "")
         return "https://www.google.com/search?q=" + urllib.parse.quote(q), "Find post →"

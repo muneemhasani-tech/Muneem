@@ -121,14 +121,23 @@ def read_seen(path: str | None, day: dt.date) -> tuple[set[str], dict[str, str]]
     keep = {}
     if path and Path(path).exists():
         for line in Path(path).read_text(encoding="utf-8").splitlines():
-            k, _, d = line.partition("\t")
-            if k and d and (day - dt.date.fromisoformat(d)).days <= SEEN_DAYS:
-                keep[k] = d
+            if line.startswith("@"):  # compact format: "@DATE hash hash hash ..." (one line per day)
+                d, *ks = line[1:].split()
+            else:  # older format: "hash<TAB>DATE" per line
+                k, _, d = line.partition("\t")
+                ks = [k] if k else []
+            if d and (day - dt.date.fromisoformat(d)).days <= SEEN_DAYS:
+                for k in ks:
+                    keep[k] = max(d, keep.get(k, d))
     return set(keep), keep
 
 
 def write_seen(path: Path, keep: dict[str, str]) -> None:
-    path.write_text("".join(f"{k}\t{d}\n" for k, d in sorted(keep.items())), encoding="utf-8")
+    """One line per day ("@DATE h1 h2 ..."): no repeated dates, about 9 bytes per hash instead of 20."""
+    by: dict[str, list[str]] = {}
+    for k, d in keep.items():
+        by.setdefault(d, []).append(k)
+    path.write_text("".join(f"@{d} {' '.join(sorted(ks))}\n" for d, ks in sorted(by.items())), encoding="utf-8")
 
 
 def read_master(path: str | None) -> tuple[list[dict], set[str], set[str]]:
@@ -179,7 +188,7 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
             seen_fps.update(fps)
             seen_h.update(hs)
             # the memory now lives privately in Drive; it holds only short one-way hashes, never a phone number itself
-            seen_keep.update({_h(f): day.isoformat() for f in ["u" + r["url"]] + [fp for fp in fps if not fp.startswith("p:")]})
+            seen_keep.update({_h(f): day.isoformat() for f in ([] if "google.com/goto" in r["url"] else ["u" + r["url"]]) + [fp for fp in fps if not fp.startswith("p:")]})
             if seller:
                 seen_keep[seller] = day.isoformat()
             p = roi.project(r, roi.DEFAULTS, {})

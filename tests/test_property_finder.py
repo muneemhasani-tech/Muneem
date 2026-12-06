@@ -327,7 +327,7 @@ def test_scout_seen_file_holds_no_phone_derived_hash(tmp_path, monkeypatch):
     monkeypatch.setenv("SERPER_API_KEY", "k")
     monkeypatch.setattr(w, "run_query", lambda p, k, q, tbs="": (200, [hit]))
     r = scout.run(None, out=str(tmp_path), extra=0, day=dt.date(2026, 11, 18), seen=None)
-    keys = {line.split("\t")[0] for line in open(r["seen"]).read().splitlines()}
+    keys = {k for line in open(r["seen"]).read().splitlines() for k in line.split()[1:]}
     assert scout._h("u" + hit["url"]) in keys and len(keys) >= 2
     phone_fp = scout._h("p:01711000004:gulshan:2650")
     assert phone_fp not in keys
@@ -758,3 +758,25 @@ def test_playbook_learns_benches_and_guards():
     assert len(learn.summary(pb).splitlines()) <= 10
     n = next(i for i, l in enumerate(pb["lessons"], 1) if l["setting"] == "bench")
     assert learn.drop(pb, n) and "Bad" not in learn.benched(pb)
+
+
+def test_seen_file_compact_and_reads_old_format(tmp_path):
+    import datetime as dt
+    from property_finder import scout
+    old = tmp_path / "old.tsv"
+    old.write_text("aaaa1111\t2026-12-01\nbbbb2222\t2026-11-01\n", encoding="utf-8")
+    hs, keep = scout.read_seen(str(old), dt.date(2026, 12, 6))
+    assert hs == {"aaaa1111"}  # the 1 Nov entry is older than 14 days
+    keep.update({"cccc3333": "2026-12-06", "dddd4444": "2026-12-06"})
+    new = tmp_path / "new.tsv"
+    scout.write_seen(new, keep)
+    assert new.read_text().splitlines() == ["@2026-12-01 aaaa1111", "@2026-12-06 cccc3333 dddd4444"]
+    assert scout.read_seen(str(new), dt.date(2026, 12, 6))[0] == {"aaaa1111", "cccc3333", "dddd4444"}
+
+
+def test_post_link_uses_real_post_address_when_complete():
+    from property_finder import mailer
+    base = {"url": "https://www.google.com/goto?url=x", "site": "Facebook groups", "title": "Flat sale Gulshan"}
+    assert mailer.post_link({**base, "via_url": "https://www.facebook.com/groups/12345/posts/67890"})[0].startswith("https://www.facebook.com/groups/12345/posts/")
+    assert "google.com/search" in mailer.post_link({**base, "via_url": "https://www.facebook.com/groups"})[0]
+    assert "google.com/search" in mailer.post_link(base)[0]
