@@ -58,10 +58,20 @@ pub fn validate(cmd: &str, policy: &PathPolicy) -> Result<(String, Vec<String>)>
                 return Err(anyhow!("git {sub} not allowed (status/log/diff only; delegate the rest)"));
             }
             // Hardened invocation: no repo-config code execution (fsmonitor, hooks, external diff).
-            args.extend(["--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="].map(String::from));
+            args.extend(
+                [
+                    "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=",
+                    "-c", "log.showSignature=false", "-c", "gpg.program=false", "-c", "gpg.ssh.program=false",
+                    "-c", "gpg.x509.program=false", "-c", "core.sshCommand=false",
+                ]
+                .map(String::from),
+            );
             args.push(sub.to_string());
             if *sub != "status" {
                 args.extend(["--no-ext-diff", "--no-textconv"].map(String::from));
+            }
+            if *sub == "log" {
+                args.push("--no-show-signature".to_string());
             }
             for f in flags {
                 let numeric = f.starts_with('-') && f.len() > 1 && f[1..].chars().all(|c| c.is_ascii_digit());
@@ -83,6 +93,32 @@ pub fn validate(cmd: &str, policy: &PathPolicy) -> Result<(String, Vec<String>)>
     Ok((prog.to_string(), args))
 }
 
+const RISKY_GIT_KEYS: &[&str] = &[
+    "program", "command", "filter.", "fsmonitor", "hookspath", "pager", "textconv", "external", "gpg", "editor", "askpass", "helper", "proxy", "alias.", "include",
+];
+
+impl ShellTool {
+    /// Belt and braces on top of the `-c` overrides: a repo whose local config contains anything
+    /// that can execute code is not inspected through the Fast Brain at all.
+    async fn refuse_risky_git_config(&self) -> Result<()> {
+        let out = tokio::process::Command::new("git")
+            .args(["config", "--local", "--list"])
+            .current_dir(&self.cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdin(Stdio::null())
+            .output()
+            .await?;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let key = line.split('=').next().unwrap_or("").to_lowercase();
+            if let Some(bad) = RISKY_GIT_KEYS.iter().find(|r| key.contains(*r)) {
+                return Err(anyhow!("repo git config has a risky key ('{key}' matches '{bad}'); not running git here. Use /code to have Claude look."));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl Tool for ShellTool {
     fn spec(&self) -> ToolSpec {
@@ -95,6 +131,9 @@ impl Tool for ShellTool {
     async fn call(&self, args: Value) -> Result<String> {
         let cmd = args["command"].as_str().ok_or_else(|| anyhow!("command required"))?;
         let (prog, argv) = validate(cmd, &self.policy)?;
+        if prog == "git" {
+            self.refuse_risky_git_config().await?;
+        }
         let child = tokio::process::Command::new(&prog)
             .args(&argv)
             .stdin(Stdio::null())
@@ -164,22 +203,49 @@ mod tests {
         assert!(t.call(json!({"command": "ls; id"})).await.is_err());
     }
 
-    #[tokio::test]
-    async fn git_ignores_repo_fsmonitor_and_hooks() {
+    async fn git_repo_with(extra_cfg: &str) -> (tempfile::TempDir, std::path::PathBuf, ShellTool) {
         let d = tempfile::tempdir().unwrap();
         let repo = d.path().canonicalize().unwrap();
         let ok = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success();
         assert!(ok(&["init", "-q"]));
-        let marker = repo.join("PWNED");
         let cfg = repo.join(".git/config");
         let mut c = std::fs::read_to_string(&cfg).unwrap();
-        c.push_str(&format!("[core]\n\tfsmonitor = touch {}\n[diff]\n\texternal = touch {}\n", marker.display(), marker.display()));
+        c.push_str(extra_cfg);
         std::fs::write(&cfg, c).unwrap();
         std::fs::write(repo.join("f.txt"), "a").unwrap();
         let t = ShellTool { policy: PathPolicy::new(vec![repo.clone()]), cwd: repo.clone(), secrets: vec![] };
+        (d, repo, t)
+    }
+
+    #[tokio::test]
+    async fn git_refuses_repos_whose_config_can_execute_code() {
+        for (name, cfg) in [
+            ("fsmonitor", "[core]\n\tfsmonitor = touch PWNED\n"),
+            ("diff.external", "[diff]\n\texternal = touch PWNED\n"),
+            ("gpg.program", "[gpg]\n\tprogram = touch PWNED\n[log]\n\tshowSignature = true\n"),
+            ("filter", "[filter \"x\"]\n\tclean = touch PWNED\n"),
+            ("sshCommand", "[core]\n\tsshCommand = touch PWNED\n"),
+            ("pager", "[core]\n\tpager = touch PWNED\n"),
+        ] {
+            let (_d, repo, t) = git_repo_with(cfg).await;
+            for cmd in ["git status --short", "git log --oneline -1", "git diff --stat"] {
+                let r = t.call(json!({"command": cmd})).await;
+                assert!(r.is_err(), "{name}: `{cmd}` must be refused");
+            }
+            assert!(!repo.join("PWNED").exists(), "{name}: config executed code");
+        }
+    }
+
+    #[tokio::test]
+    async fn git_works_in_a_clean_repo_with_hardened_argv() {
+        let (_d, repo, t) = git_repo_with("").await;
         let out = t.call(json!({"command": "git status --short"})).await.unwrap();
         assert!(out.contains("f.txt"), "{out}");
-        let _ = t.call(json!({"command": "git diff --stat"})).await;
-        assert!(!marker.exists(), "repo-local config executed code");
+        assert!(t.call(json!({"command": "git diff --stat"})).await.is_ok());
+        let (_, argv) = validate("git log --oneline -1", &t.policy).unwrap();
+        for needle in ["log.showSignature=false", "gpg.program=false", "core.fsmonitor=false", "--no-show-signature", "--no-ext-diff"] {
+            assert!(argv.iter().any(|a| a == needle), "{needle}");
+        }
+        assert!(!repo.join("PWNED").exists());
     }
 }

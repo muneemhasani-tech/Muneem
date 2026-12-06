@@ -64,17 +64,22 @@ impl Daemon {
     pub async fn delegate(&self, directive: &str) -> Result<String> {
         let ws = self.cfg.default_workspace.display().to_string();
         let mut new_id = String::new();
-        let state = self.state.clone();
         update_retry(&*self.bridge, &mut |d| {
             new_id = d.new_id(Utc::now());
-            // Recorded in the same critical section as the append: only ids we created from the
-            // owner's own message are ever auto-spawned.
-            state.lock().unwrap().created.insert(new_id.clone());
             d.append_task(Task::new(new_id.clone(), Status::PendingClaude, Author::TelegramUser, &ws, directive));
             Ok(())
         })
         .await?;
-        self.state.lock().unwrap().save().ok();
+        // Only ids we created from the owner's own message are auto-spawned, and only while their
+        // content still matches this fingerprint (recorded after the write succeeded, from what is
+        // actually stored in the file).
+        let stored = load_retry(&*self.bridge).await?;
+        let fp = stored.get(&new_id).map(dispatch::task_fp).ok_or_else(|| anyhow!("task vanished after append"))?;
+        {
+            let mut st = self.state.lock().unwrap();
+            st.created.insert(new_id.clone(), fp);
+            st.save().ok();
+        }
         Ok(new_id)
     }
 
@@ -191,6 +196,16 @@ impl Daemon {
     /// Idempotent: safe to call on every wake-up, poll tick and own-write echo.
     pub async fn process(self: &Arc<Self>) -> Result<()> {
         let doc = load_retry(&*self.bridge).await?;
+        // Half-written blocks (no Result yet) in a file modified moments ago: skip this pass;
+        // the next wake-up / poll / 60s tick will see the finished write.
+        let fresh = std::fs::metadata(&self.cfg.memory_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|e| e < std::time::Duration::from_secs(2));
+        if fresh && doc.tasks().any(|t| t.missing_result) {
+            return Ok(());
+        }
         let actions = {
             let mut st = self.state.lock().unwrap();
             dispatch::baseline(&doc, &mut st);
@@ -198,14 +213,14 @@ impl Daemon {
         };
         for a in actions {
             match a {
-                Action::HoldForApproval { id, text, key } => {
-                    {
-                        let mut st = self.state.lock().unwrap();
-                        st.awaiting_approval.insert(id.clone());
+                Action::HoldForApproval { id, fp, approvable, text, key } => {
+                    if approvable {
+                        self.state.lock().unwrap().awaiting_approval.insert(id.clone(), fp);
                     }
                     if self.notifier.send(&redact(&text, &self.cfg.secrets())).await.is_err() {
-                        self.state.lock().unwrap().awaiting_approval.remove(&id);
-                        self.state.lock().unwrap().unclaim(&key);
+                        let mut st = self.state.lock().unwrap();
+                        st.awaiting_approval.remove(&id);
+                        st.unclaim(&key);
                     }
                 }
                 Action::Warn { text, key } => {
@@ -300,17 +315,13 @@ impl Daemon {
         match outcome {
             Ok(Some(r)) => self.finish(id, Status::Completed, &r).await,
             Ok(None) => {
-                {
+                let (text, approvable) = dispatch::review_text(&t, "Claude asked the daemon for something outside its closed action set");
+                if approvable {
                     let mut s = self.state.lock().unwrap();
-                    s.awaiting_approval.insert(id.to_string());
+                    s.awaiting_approval.insert(id.to_string(), dispatch::task_fp(&t));
                     s.save().ok();
                 }
-                self.reply(&format!(
-                    "🔐 Claude asked the daemon to: {}\n(action: {})\n/approve {id} to let the Fast Brain handle it with its restricted tools, or /deny {id}.",
-                    clip(&t.directive, 300),
-                    t.action.as_deref().unwrap_or("none")
-                ))
-                .await;
+                self.reply(&text).await;
                 Ok(())
             }
             Err(e) => self.finish(id, Status::Failed, &format!("action failed: {e}")).await,
@@ -319,20 +330,37 @@ impl Daemon {
 
     async fn take_awaiting(&self, id: &str) -> bool {
         let mut s = self.state.lock().unwrap();
-        let had = s.awaiting_approval.remove(id);
+        let had = s.awaiting_approval.remove(id).is_some();
         s.save().ok();
         had
     }
 
     pub async fn approve(self: &Arc<Self>, id: &str) {
-        if !self.take_awaiting(id).await {
+        let Some(shown_fp) = self.state.lock().unwrap().awaiting_approval.get(id).cloned() else {
             return self.reply(&format!("{id} is not awaiting approval.")).await;
-        }
-        // A foreign PENDING_CLAUDE block: the owner vouches for it -> treat as daemon-created.
-        if load_retry(&*self.bridge).await.ok().and_then(|d| d.get(id).map(|t| t.status)) == Some(Status::PendingClaude) {
+        };
+        let task = load_retry(&*self.bridge).await.ok().and_then(|d| d.get(id).cloned());
+        let Some(task) = task else { return self.reply("task not found").await };
+        // Approval is bound to exactly what the owner was shown. If the block changed since, re-ask.
+        if dispatch::task_fp(&task) != shown_fp {
             {
                 let mut s = self.state.lock().unwrap();
-                s.created.insert(id.to_string());
+                s.awaiting_approval.remove(id);
+                s.unclaim_task_gates(id);
+                s.save().ok();
+            }
+            self.reply(&format!("⚠️ {id} changed since I showed it to you. Nothing was run; it will be shown again for approval.")).await;
+            if let Err(e) = self.process().await {
+                eprintln!("process after changed block: {e}");
+            }
+            return;
+        }
+        self.take_awaiting(id).await;
+        // A foreign PENDING_CLAUDE block: the owner vouches for exactly this content.
+        if task.status == Status::PendingClaude {
+            {
+                let mut s = self.state.lock().unwrap();
+                s.created.insert(id.to_string(), shown_fp);
                 s.save().ok();
             }
             self.reply(&format!("✅ approved {id}")).await;

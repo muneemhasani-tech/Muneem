@@ -153,6 +153,20 @@ fn validate_headless(
     if v.get("DEFAULT_WORKSPACE").is_none_or(|s| s.is_empty()) || !default_ws.is_absolute() {
         return Err(anyhow!("headless mode needs an explicit absolute DEFAULT_WORKSPACE"));
     }
+    // Unrestricted `Bash` runs as this same Unix user, so `--add-dir`/workspace confinement does not
+    // stop `cat /abs/path/.env`. Refuse unless Claude runs as a different user (CLAUDE_BIN wrapper) or
+    // the owner loudly accepts the risk. `Bash(git:*)`-style patterns are fine.
+    let tools = v.get("CLAUDE_ALLOWED_TOOLS").filter(|s| !s.is_empty()).map_or("Edit,Write,Bash,Read", |s| s.as_str());
+    let bare_bash = tools.split(',').any(|t| t.trim() == "Bash");
+    let truthy = |k: &str| v.get(k).is_some_and(|s| s.eq_ignore_ascii_case("true"));
+    if bare_bash && !truthy("CLAUDE_RUNS_AS_OTHER_USER") && !truthy("CLAUDE_CAN_READ_DAEMON_SECRETS") {
+        return Err(anyhow!(
+            "headless mode with unrestricted `Bash`: Claude runs as the same user and can read .env (your bot token). \
+             Either run it as another user (set CLAUDE_BIN to a wrapper such as `sudo -u claude-runner claude \"$@\"` and \
+             CLAUDE_RUNS_AS_OTHER_USER=true), restrict CLAUDE_ALLOWED_TOOLS to patterns like `Bash(git:*)`, \
+             or knowingly accept the risk with CLAUDE_CAN_READ_DAEMON_SECRETS=true"
+        ));
+    }
     let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let mem_dir = canon(memory_path.parent().unwrap_or(std::path::Path::new(".")));
     let data = canon(data_dir);
@@ -225,6 +239,7 @@ mod tests {
         m.insert("DEFAULT_WORKSPACE".into(), ws.display().to_string());
         assert!(Config::from_map(&m).is_err(), "DATA_DIR defaults to memory dir");
         m.insert("DATA_DIR".into(), data.display().to_string());
+        m.insert("CLAUDE_CAN_READ_DAEMON_SECRETS".into(), "true".into()); // bare Bash needs the ack (tested separately)
         assert!(Config::from_map(&m).is_ok());
         // allowlist containing the data dir is rejected
         m.insert("CLAUDE_WORKSPACE_ALLOWLIST".into(), d.path().display().to_string());
@@ -252,5 +267,38 @@ mod tests {
             assert!(!r.contains(leak), "{leak} leaked: {r}");
         }
         assert!(r.contains("normal text sk-short"));
+    }
+
+    fn headless_ok_base() -> (tempfile::TempDir, HashMap<String, String>) {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = base();
+        for sub in ["ws", "mem", "data"] {
+            std::fs::create_dir_all(d.path().join(sub)).unwrap();
+        }
+        m.insert("ENABLE_HEADLESS_CLAUDE".into(), "true".into());
+        m.insert("AGENT_MEMORY_PATH".into(), d.path().join("mem/AGENT_MEMORY.md").display().to_string());
+        m.insert("DATA_DIR".into(), d.path().join("data").display().to_string());
+        m.insert("DEFAULT_WORKSPACE".into(), d.path().join("ws").display().to_string());
+        (d, m)
+    }
+
+    #[test]
+    fn headless_bash_refused_without_uid_separation_or_ack() {
+        let (_d, mut m) = headless_ok_base();
+        assert!(Config::from_map(&m).is_err(), "default tools include bare Bash");
+        m.insert("CLAUDE_ALLOWED_TOOLS".into(), "Edit,Write,Bash,Read".into());
+        assert!(Config::from_map(&m).is_err());
+        m.insert("CLAUDE_CAN_READ_DAEMON_SECRETS".into(), "true".into());
+        assert!(Config::from_map(&m).is_ok(), "explicit loud opt-in");
+        m.remove("CLAUDE_CAN_READ_DAEMON_SECRETS");
+        m.insert("CLAUDE_RUNS_AS_OTHER_USER".into(), "true".into());
+        assert!(Config::from_map(&m).is_ok(), "wrapper running as another uid");
+    }
+
+    #[test]
+    fn headless_bash_pattern_tools_allowed() {
+        let (_d, mut m) = headless_ok_base();
+        m.insert("CLAUDE_ALLOWED_TOOLS".into(), "Edit,Write,Read,Bash(git:*),Bash(cargo:*)".into());
+        assert!(Config::from_map(&m).is_ok());
     }
 }

@@ -101,6 +101,13 @@ impl Executor {
             return self.fail(id, &format!("workspace '{}' is not under CLAUDE_WORKSPACE_ALLOWLIST (or does not exist)", ws.display())).await;
         }
 
+        // Only run content the owner created or approved, exactly as it is now.
+        let fp_ok = self.state.lock().unwrap().created.get(id) == Some(&crate::dispatch::task_fp(&task));
+        if !fp_ok {
+            return self.fail(id, "task content is not what was created/approved (edited or unknown); re-send it from Telegram").await;
+        }
+        let ws = ws.canonicalize()?; // run in the path that was checked (no symlink swap)
+
         // Claim it: PENDING_CLAUDE -> IN_PROGRESS (daemon). Remember we own the run.
         let claimed = update_retry(&*self.bridge, &mut |d| {
             if d.get(id).map(|t| t.status) == Some(Status::PendingClaude) {
@@ -148,17 +155,40 @@ impl Executor {
 
         let outcome = match cmd.spawn() {
             Err(e) => Err(format!("could not start '{}': {e}", self.cfg.claude_bin)),
-            Ok(child) => {
+            Ok(mut child) => {
                 let pid = child.id().unwrap_or(0);
-                match tokio::time::timeout(Duration::from_secs(self.cfg.claude_timeout_secs), child.wait_with_output()).await {
-                    Err(_) => {
-                        if pid != 0 {
-                            kill_group(pid);
-                        }
-                        Err(format!("timed out after {}s (process group killed)", self.cfg.claude_timeout_secs))
+                // Read the pipes in tasks and wait for the *process* (not pipe EOF): a background
+                // child that inherited stdout would otherwise hold us until it exits.
+                let mut so = child.stdout.take();
+                let mut se = child.stderr.take();
+                let out_task = tokio::spawn(async move {
+                    let mut b = Vec::new();
+                    if let Some(h) = so.as_mut() {
+                        let _ = tokio::io::AsyncReadExt::read_to_end(h, &mut b).await;
                     }
+                    b
+                });
+                let err_task = tokio::spawn(async move {
+                    let mut b = Vec::new();
+                    if let Some(h) = se.as_mut() {
+                        let _ = tokio::io::AsyncReadExt::read_to_end(h, &mut b).await;
+                    }
+                    b
+                });
+                let waited = tokio::time::timeout(Duration::from_secs(self.cfg.claude_timeout_secs), child.wait()).await;
+                // Whatever happened, nothing in Claude's process group may outlive the task.
+                if pid != 0 {
+                    kill_group(pid);
+                }
+                match waited {
+                    Err(_) => Err(format!("timed out after {}s (process group killed)", self.cfg.claude_timeout_secs)),
                     Ok(Err(e)) => Err(format!("wait failed: {e}")),
-                    Ok(Ok(out)) => Ok(out),
+                    Ok(Ok(status)) => {
+                        let grab = |t: tokio::task::JoinHandle<Vec<u8>>| async move {
+                            tokio::time::timeout(Duration::from_secs(2), t).await.ok().and_then(|r| r.ok()).unwrap_or_default()
+                        };
+                        Ok(std::process::Output { status, stdout: grab(out_task).await, stderr: grab(err_task).await })
+                    }
                 }
             }
         };

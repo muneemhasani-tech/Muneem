@@ -76,6 +76,11 @@ impl FsBridge {
 impl MemoryBridge for FsBridge {
     fn load(&self) -> Result<Document> {
         let text = fs::read_to_string(&self.path)?;
+        // A fresh file that doesn't end in a newline is almost certainly mid-write: retry later.
+        // (A stale one is just an editor that omits the final newline: accept it.)
+        if !text.ends_with('\n') && self.stat()?.1.elapsed().map_or(true, |e| e < StdDuration::from_secs(1)) {
+            return Err(ParseError::Incomplete("memory file may be mid-write".into()).into());
+        }
         Ok(Document::parse(&text)?)
     }
 

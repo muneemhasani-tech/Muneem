@@ -50,6 +50,9 @@ async fn main() -> Result<()> {
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());
 
+    if cfg.headless && cfg.allowed_tools.split(',').any(|t| t.trim() == "Bash") {
+        eprintln!("WARNING: headless Claude has unrestricted Bash and can read this daemon's secrets (acknowledged in .env)");
+    }
     daemon.boot().await?;
     eprintln!("zerobrain up: memory={} headless={}", cfg.memory_path.display(), cfg.headless);
 

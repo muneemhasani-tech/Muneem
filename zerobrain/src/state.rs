@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -15,14 +15,14 @@ pub struct State {
     /// Tasks the daemon spawned headless Claude for (to fail them if we crash mid-run).
     #[serde(default)]
     pub spawned: BTreeSet<String>,
-    /// PENDING_DAEMON tasks waiting for the owner's /approve.
+    /// Tasks waiting for the owner's /approve, with the content fingerprint the owner was shown.
     #[serde(default)]
-    pub awaiting_approval: BTreeSet<String>,
-    /// Task ids the daemon itself created from the owner's Telegram messages. Only these are
+    pub awaiting_approval: BTreeMap<String, String>,
+    /// Task ids (with a fingerprint of their directive+workspace) the daemon itself created from the owner's Telegram messages. Only these are
     /// auto-spawned headless; any other PENDING_CLAUDE block (written by Claude, a file, another
     /// process) must be /approve'd. Author fields are self-declared and prove nothing.
     #[serde(default)]
-    pub created: BTreeSet<String>,
+    pub created: BTreeMap<String, String>,
     /// Unix timestamps of recent headless spawns (rate limit).
     #[serde(default)]
     pub spawn_times: Vec<i64>,
@@ -66,6 +66,12 @@ impl State {
         self.handled.remove(key);
     }
 
+    /// Forget hold/run claims for a task so the dispatcher re-evaluates it (e.g. block edited after prompt).
+    pub fn unclaim_task_gates(&mut self, id: &str) {
+        let p = format!("{id}|");
+        self.handled.retain(|k| !(k.starts_with(&p) && (k.contains("|hold:") || k.ends_with("|run") || k.ends_with("|spawn"))));
+    }
+
     /// Rate limit for headless runs: at most `max` per rolling hour.
     pub fn allow_spawn(&mut self, now_ts: i64, max: usize) -> bool {
         self.spawn_times.retain(|t| now_ts - *t < 3600);
@@ -97,8 +103,15 @@ impl State {
             .filter(|k| {
                 let mut p = k.splitn(3, '|');
                 let (id, st, kind) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().unwrap_or(""));
+                // A task that already finished once (a COMPLETED/FAILED key exists) and was flipped
+                // back to pending by a file writer must NOT be silently re-run at boot.
+                let finished_before = self
+                    .handled
+                    .iter()
+                    .any(|h| h.starts_with(&format!("{id}|COMPLETED|")) || h.starts_with(&format!("{id}|FAILED|")));
                 (kind == "spawn" || kind == "run")
-                    && !self.awaiting_approval.contains(id)
+                    && !self.awaiting_approval.contains_key(id)
+                    && !finished_before
                     && doc.get(id).is_some_and(|t| t.status.as_str() == st)
             })
             .cloned()
@@ -106,5 +119,23 @@ impl State {
         for k in stale {
             self.handled.remove(&k);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::markdown::{Author, Document, Status, Task};
+
+    #[test]
+    fn release_stale_never_reopens_finished_task() {
+        let id = "TASK-20260101-000001";
+        let mut d = Document::parse("## Resonance Order Queue\n\n").unwrap();
+        d.append_task(Task::new(id.into(), Status::PendingClaude, Author::TelegramUser, "/w", "x"));
+        let mut s = State::in_memory();
+        s.handled.insert(format!("{id}|PENDING_CLAUDE|spawn"));
+        s.handled.insert(format!("{id}|COMPLETED|notify")); // it finished earlier; a writer flipped it back
+        s.release_stale(&d);
+        assert!(s.handled.contains(&format!("{id}|PENDING_CLAUDE|spawn")), "must stay claimed");
     }
 }

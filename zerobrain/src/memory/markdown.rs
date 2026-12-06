@@ -385,7 +385,7 @@ impl Document {
                 if looks_like_header(line) {
                     match parse_header(line) {
                         Some(h) => starts.push((i, h)),
-                        None => warnings.push(format!("line {}: malformed task header", i + 1)),
+                        None => warnings.push(format!("malformed task header: {}", line.chars().take(80).collect::<String>())),
                     }
                 } else if line.starts_with("## ") || line.starts_with("# ") {
                     boundaries.push(i);
@@ -407,7 +407,7 @@ impl Document {
                         starts.push((i, h));
                         in_block = true;
                     }
-                    None => warnings.push(format!("line {}: malformed task header", i + 1)),
+                    None => warnings.push(format!("malformed task header: {}", line.chars().take(80).collect::<String>())),
                 }
             }
         }
