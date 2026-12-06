@@ -29,6 +29,8 @@ pub struct Daemon {
     pub executor: Arc<Executor>,
     pub store: Arc<MemoryStore>,
     pub ledger: Arc<Ledger>,
+    pub skills: Mutex<crate::skills::Registry>,
+    pub skill_state: Mutex<crate::skills::schedule::SkillState>,
     /// Day (local) we last told the owner that the heavy budget deferred work.
     deferred_notice: Mutex<Option<chrono::NaiveDate>>,
     /// Message waiting for the owner's /here or /claude.
@@ -37,7 +39,7 @@ pub struct Daemon {
     pub rearm: Arc<tokio::sync::Notify>,
 }
 
-const HELP: &str = "Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/usage – tokens, budget, memory\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str = "Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -56,13 +58,27 @@ impl Daemon {
         let ledger = Arc::new(Ledger::open(&cfg.data_dir, cfg.tz_offset_minutes));
         let store = Arc::new(MemoryStore::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
         let executor = Arc::new(Executor::new(cfg.clone(), bridge.clone(), state.clone(), ledger.clone()));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()) })
+        if let Err(e) = crate::skills::install_bundled(&cfg.skills_dir) {
+            eprintln!("skills: could not install bundled skills: {e}");
+        }
+        let skills = crate::skills::Registry::load(&cfg.skills_dir);
+        for w in &skills.warnings {
+            eprintln!("skills: {w}");
+        }
+        let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()) })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
     /// each under its own token budget (see `brain::context`).
     pub fn context_for(&self, query: &str) -> String {
-        assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &Budgets::default()).text
+        let mut text = assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &Budgets::default()).text;
+        let idx = self.skills.lock().unwrap().index_text(250);
+        if !idx.is_empty() {
+            text.push_str("\n\n## Skills you can point the owner to\n");
+            text.push_str(&idx);
+        }
+        text
     }
 
     fn persistent_context(&self) -> String {
@@ -79,7 +95,13 @@ impl Daemon {
 
     /// Queue a PENDING_CLAUDE order with the owner's verbatim text.
     pub async fn delegate(&self, directive: &str) -> Result<String> {
-        let ws = self.cfg.default_workspace.display().to_string();
+        let ws = self.cfg.default_workspace.clone();
+        self.delegate_in(directive, &ws).await
+    }
+
+    /// Same, in a specific workspace (the executor still enforces the allowlist before running anything).
+    pub async fn delegate_in(&self, directive: &str, workspace: &std::path::Path) -> Result<String> {
+        let ws = workspace.display().to_string();
         let mut new_id = String::new();
         update_retry(&*self.bridge, &mut |d| {
             new_id = d.new_id(Utc::now());
@@ -99,6 +121,14 @@ impl Daemon {
         }
         self.store.log("delegated", MemOrigin::Owner, &format!("{new_id}: {directive}"), true);
         Ok(new_id)
+    }
+
+    pub async fn reply_pub(&self, text: &str) {
+        self.reply(text).await
+    }
+
+    pub async fn queued_msg_pub(&self, id: &str) -> String {
+        self.queued_msg(id).await
     }
 
     async fn reply(&self, text: &str) {
@@ -182,6 +212,7 @@ impl Daemon {
                 };
                 return self.reply(&s).await;
             }
+            "/skills" | "/skill" => return self.skill_command(arg).await,
             "/usage" => return self.reply(&self.usage_report()).await,
             "/approve" => return self.approve(arg).await,
             "/deny" => return self.deny(arg).await,
@@ -193,6 +224,10 @@ impl Daemon {
             _ => {}
         }
         self.store.log("owner_msg", MemOrigin::Owner, text, false);
+        let hit = self.skills.lock().unwrap().match_phrase(text).map(|s| s.meta.name.clone());
+        if let Some(name) = hit {
+            return self.run_skill_and_reply(&name, text, true).await;
+        }
         match triage::triage(&*self.llm, text).await {
             Route::Delegate(d) => self.do_delegate(&d).await,
             Route::SelfHandle => self.do_self(text).await,

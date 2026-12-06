@@ -1,0 +1,10 @@
+{
+  "name": "mra-weekly-manager",
+  "version": 1,
+  "desc": "MRA Friday review: scores the scout's week, writes manager notes, sends the associates' one-pager. Runs in Claude Code.",
+  "kind": "claude",
+  "phrases": ["weekly manager", "run the weekly review"],
+  "directive": "Use the mra-weekly-manager skill.",
+  "workspace_env": "MRA_WORKSPACE",
+  "schedule": { "days": "fri", "time": "20:28", "tz_offset_minutes": 360, "not_before": "15:00", "catchup_minutes": 30 }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "mra-chrome-helper",
+  "version": 1,
+  "desc": "MRA seller numbers via the owner's own logged-in Chrome (Bikroy, Bproperty, Bdstall). Laptop only: zerobrain reminds.",
+  "kind": "laptop",
+  "phrases": ["chrome helper", "reveal today's numbers"],
+  "directive": "Time for the Chrome helper. On your laptop, in Claude desktop, run: \"Use the mra-chrome-helper skill.\" It takes 30 to 45 minutes; keep the computer awake.",
+  "schedule": { "days": "daily", "time": "17:45", "tz_offset_minutes": 360, "not_before": "15:00", "catchup_minutes": 30 }
+}

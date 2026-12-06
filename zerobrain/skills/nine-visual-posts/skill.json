@@ -1,0 +1,16 @@
+{
+  "name": "nine-visual-posts",
+  "version": 1,
+  "desc": "Nine's Instagram statics and carousels: calendar entry to approved brief, master prompt, revision prompts, final image checks.",
+  "kind": "native:visual",
+  "phrases": ["nine static", "nine carousel", "static brief", "carousel brief"],
+  "params": {
+    "size": 1450,
+    "calendar_path": null,
+    "colors": "Abyss #000000, White #FFFFFF and Cyber Green #C5DA01",
+    "secondary_example": "Purple Blue #6109E6",
+    "headline_font": "Gabarito (Bold/Black)",
+    "body_font": "Aribau",
+    "logo": "\"nine.\" in the top-right corner with clear space around it; black or white text, lime dot; never recoloured"
+  }
+}

@@ -102,7 +102,7 @@ async fn main() -> Result<()> {
             let mut day = tokio::time::interval(Duration::from_secs(24 * 3600));
             loop {
                 tokio::select! {
-                    _ = t.tick() => d.tick_scheduler().await,
+                    _ = t.tick() => { d.tick_scheduler().await; d.tick_skills().await }
                     _ = day.tick() => { let _ = d.archive(); d.maintain(); }
                 }
             }

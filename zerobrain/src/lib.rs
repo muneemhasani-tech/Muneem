@@ -9,6 +9,8 @@ pub mod llm;
 pub mod memory;
 pub mod notify;
 pub mod scheduler;
+pub mod skillrun;
+pub mod skills;
 pub mod state;
 pub mod telegram;
 pub mod tools;

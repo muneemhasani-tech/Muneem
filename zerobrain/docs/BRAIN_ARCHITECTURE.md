@@ -49,3 +49,24 @@ Caps: Fast brain 6,000 tokens/call; Heavy brain 40,000.
 - **Ledger:** every Fast Brain call is recorded (ESTIMATED: chars/4, since the provider's real usage isn't exposed); every headless run is recorded from Claude's JSON usage/cost. `/usage` shows today's numbers, budget and memory stats.
 - **Heavy budget:** `HEAVY_DAILY_TOKEN_BUDGET` (default 500k, 0 = unlimited) and optional `HEAVY_DAILY_USD_BUDGET`. When reached, new tasks stay `PENDING_CLAUDE`, the owner is told once per day, and they start automatically after the local-midnight reset. A single run can overshoot; `CLAUDE_MAX_BUDGET_USD` and the timeout bound it.
 - Differences from the simulation: summaries are rule-based rather than model-written; the owner's per-section budgets are fixed constants; there is no skills tier yet.
+
+## Skills: `src/skills/`, `src/skillrun.rs`, `skills/`
+
+A skill is a folder: `skill.json` (name, kind, phrases, optional schedule, params), `SKILL.md` (the instructions), and
+`lessons.jsonl` (what the skill has learned). Bundled skills are copied into `SKILLS_DIR` once and never overwritten.
+
+| kind | what runs | who enforces the rules |
+|---|---|---|
+| `native:posts` | Fast Brain drafts X / Threads / LinkedIn posts, no tools | code: dashes, length, banned words, hedges, invented numbers, per-platform shape, repeats; failing drafts are replaced (max 2 rounds), shortfalls are reported |
+| `native:visual` | brief → approve → master prompt → revision prompts → image checks | code: brief format and grounding, approve-before-prompt, 1450x1450, slide count, folder inside workspace roots |
+| `claude` | queued as a normal Claude Code task in `$workspace_env`, shared MRA rules appended | the executor (allowlist, budget, timeout) |
+| `laptop` | a Telegram reminder only | n/a |
+
+Commands: `/skills`, `/skill <name> [args]`, `/skill show|enable|disable <name>`, `/skill lessons|lesson|drop <name> …`,
+`/skill nine-written-posts log <id> likes=N replies=N …` and `weekly`. Phrase triggers run before triage; slash commands never
+phrase-match. Schedules carry their own UTC offset, a `not_before` floor and a catch-up window, fire once per local day (the day
+is marked before the run), and are opt-in. Each native run records one finding (what went wrong) and one lesson (what to do
+differently) that feed the next run's prompt; the owner can add or drop lessons by number.
+
+Not exercised against real services: the live model's draft quality, ChatGPT image generation (done by hand), and Claude Code
+reviewing real images.

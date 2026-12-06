@@ -35,6 +35,8 @@ pub struct Config {
     pub computer_run: Option<ComputerRunConfig>,
     /// Domains `browser_read` may fetch (exact or subdomain). Empty = the tool is not installed.
     pub browser_domains: Vec<String>,
+    /// Where skill folders live (default `<data dir>/skills`).
+    pub skills_dir: PathBuf,
 }
 
 #[derive(Clone)]
@@ -135,6 +137,7 @@ impl Config {
             .map(|d| d.trim().trim_start_matches('.').to_lowercase())
             .filter(|d| !d.is_empty())
             .collect();
+        let skills_dir = v.get("SKILLS_DIR").filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.join("skills"));
         Ok(Config {
             bot_token: req("TELEGRAM_BOT_TOKEN")?,
             user_id: req("TELEGRAM_USER_ID")?.parse().context("TELEGRAM_USER_ID must be numeric")?,
@@ -147,6 +150,7 @@ impl Config {
             claude_bin: opt("CLAUDE_BIN", "claude"),
             default_workspace,
             workspace_allowlist: allow,
+            skills_dir,
             allowed_tools: opt("CLAUDE_ALLOWED_TOOLS", "Edit,Write,Bash,Read"),
             claude_timeout_secs: num("CLAUDE_TIMEOUT_SECS", "1800")? as u64,
             claude_max_budget_usd: Some(opt("CLAUDE_MAX_BUDGET_USD", "")).filter(|s| !s.is_empty()),
