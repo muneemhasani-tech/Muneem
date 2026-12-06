@@ -29,7 +29,7 @@ Caps: Fast brain 6,000 tokens/call; Heavy brain 40,000.
 - Owner text is trusted. Forwarded messages and Claude-authored free-text tasks are untrusted and may only use `untrusted_ok` capabilities (currently `status`).
 - An approval runs the exact stored call (never re-derived), once, within 15 min; at most 10 pending; in-memory, so a restart drops them.
 - Reserved names so future tools are gated from day one: `email_send`, `browser_act`, `computer_run` (Approve), `computer_purchase` (Forbidden), `email_draft`, `browser_read` (Auto).
-- Not built yet: memory tiers, skills, the token ledger (the tools: email, browser, computer_run are below).
+- Not built yet: skills (teach → propose → eval → approve), venture-agent registry/digests, LLM-written summaries.
 
 ### Tools added on top of the broker
 - `email_draft` (Auto; also allowed from untrusted content): saves `DATA_DIR/outbox/drafts/DRAFT-*.json`, never sends.
@@ -40,3 +40,12 @@ Caps: Fast brain 6,000 tokens/call; Heavy brain 40,000.
 - `computer_run` (Approve): one program, `argv` array run directly (no shell/expansion), cwd must be in the workspace allowlist, env cleared to PATH/HOME/LANG, 1–600 s timeout that kills the process group, 8 KB output, ≤10 runs/hour, one at a time. Shells/`sudo`/`su` refused unless `COMPUTER_RUN_ALLOW_SHELL`. Arguments naming secret files or the daemon's data dir are refused (best effort). Installed only with `COMPUTER_RUN_ENABLED=true` **and** `COMPUTER_RUN_ACK_SAME_USER=true`. Its output is untrusted and taints the turn.
 - Limit: the approved program runs as the daemon's user; the argument guard cannot stop it reading secrets (e.g. via an interpreter). The approval prompt is the control, so read the command.
 - Not built: `browser_act` (needs a real browser engine; stays Approve-tier and uninstalled), replying in-thread, attachments.
+
+### Memory tiers, context budgets and token ledger (`src/brain/`)
+- Layout under `DATA_DIR`: `memory/semantic/*.md` (owner facts), `memory/episodic/YYYY/MM/DD.jsonl`, `memory/summaries/{daily,weekly}/`, `memory/archive/` (raw days, never loaded), `ledger/tokens/<day>.jsonl`.
+- **Owner-only writes:** `/remember [name:] <fact>`, `/forget`, `/memory`, and the `memory_write` tool (denied after untrusted content was read). Forwarded/untrusted messages are logged by size only, task results by id only, so no attacker text is ever persisted into prompts.
+- **Context assembly** (`context_for(query)` → system prompt): persistent context (800 tok) → retrieved facts + important past events (800) → last 3 daily summaries (300) → recent activity (400), total cap 2500; stable sections first, later ones clipped or dropped. Retrieval is keyword/tag overlap (no embeddings).
+- **Compaction** (boot + daily, deterministic, idempotent, no LLM): past day → daily summary (counts + important events) and raw file archived; past ISO weeks → weekly summary; dailies pruned after 28 days. Verified over a simulated 30 days: context stays flat while naive replay grows >10×, and a "needle" fact stays retrievable.
+- **Ledger:** every Fast Brain call is recorded (ESTIMATED: chars/4, since the provider's real usage isn't exposed); every headless run is recorded from Claude's JSON usage/cost. `/usage` shows today's numbers, budget and memory stats.
+- **Heavy budget:** `HEAVY_DAILY_TOKEN_BUDGET` (default 500k, 0 = unlimited) and optional `HEAVY_DAILY_USD_BUDGET`. When reached, new tasks stay `PENDING_CLAUDE`, the owner is told once per day, and they start automatically after the local-midnight reset. A single run can overshoot; `CLAUDE_MAX_BUDGET_USD` and the timeout bound it.
+- Differences from the simulation: summaries are rule-based rather than model-written; the owner's per-section budgets are fixed constants; there is no skills tier yet.

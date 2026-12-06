@@ -535,3 +535,68 @@ async fn approving_or_denying_an_unknown_capability_call_runs_nothing() {
     let all = e.notes.all();
     assert_eq!(all.iter().filter(|m| m.contains("CAP-9 is not awaiting approval")).count(), 2, "{all:?}");
 }
+
+const COMPLETE_WITH_USAGE: &str = r#"sed -i 's/Status: IN_PROGRESS/Status: COMPLETED/; s/^- \*\*Result:\*\* .*/- **Result:** stub done/' "$AGENT_MEMORY_PATH"; echo '{"result":"ok","total_cost_usd":0.5,"usage":{"input_tokens":1200,"output_tokens":300,"cache_creation_input_tokens":0,"cache_read_input_tokens":99999}}'"#;
+
+#[tokio::test]
+async fn headless_run_is_charged_to_the_ledger_from_claudes_reported_usage() {
+    let e = setup(true, COMPLETE_WITH_USAGE, 30);
+    e.daemon.handle_text("/code add a feature").await;
+    let id = only_task_id(&e.bridge);
+    e.daemon.process().await.unwrap();
+    wait_terminal(&e.bridge, &id).await;
+    for _ in 0..40 {
+        if e.daemon.ledger.today().heavy_runs == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let t = e.daemon.ledger.today();
+    assert_eq!((t.heavy_runs, t.heavy_tokens), (1, 1500), "cache reads are not counted");
+    assert!((t.heavy_usd - 0.5).abs() < 1e-9);
+    assert!(e.daemon.usage_report().contains("1500 tokens") && e.daemon.usage_report().contains("$0.50"));
+}
+
+#[tokio::test]
+async fn exhausted_heavy_budget_defers_the_task_notifies_once_and_runs_when_budget_frees() {
+    let e = setup(true, COMPLETE, 30);
+    e.daemon.ledger.record(zerobrain::brain::tokens::BrainKind::Heavy, "headless", 600_000, 0, 0.0, false);
+    e.daemon.handle_text("/code add a feature").await;
+    let id = only_task_id(&e.bridge);
+    for _ in 0..5 {
+        e.daemon.process().await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status_of(&e.bridge, &id), Status::PendingClaude, "deferred, not failed and not run");
+    let waits: Vec<_> = e.notes.all().into_iter().filter(|m| m.contains("is waiting")).collect();
+    assert_eq!(waits.len(), 1, "told once per day: {:?}", e.notes.all());
+    assert!(waits[0].contains("600000 of 500000"));
+    // budget frees up (new day / owner raised it): the same task now runs without being re-sent
+    let ledger_dir = e._dir.path().join("data/ledger/tokens");
+    for f in std::fs::read_dir(&ledger_dir).unwrap().flatten() {
+        std::fs::remove_file(f.path()).unwrap();
+    }
+    e.daemon.process().await.unwrap();
+    wait_terminal(&e.bridge, &id).await;
+    assert_eq!(status_of(&e.bridge, &id), Status::Completed);
+}
+
+#[tokio::test]
+async fn remember_usage_and_context_flow_through_the_daemon() {
+    let e = setup(false, "exit 0", 30);
+    e.daemon.handle_text("/remember sam: Sam is the investor and prefers Tuesday calls").await;
+    assert!(e.notes.all().last().unwrap().contains("remembered as 'sam'"));
+    assert!(e.daemon.context_for("when should I call the investor").contains("- sam: Sam is the investor"));
+    assert!(!e.daemon.context_for("weather in paris").contains("- sam:"), "irrelevant facts are not injected");
+    e.daemon.handle_text("/memory").await;
+    assert!(e.notes.all().last().unwrap().contains("sam: Sam is the investor"));
+    e.daemon.handle_text("/usage").await;
+    let u = e.notes.all().last().unwrap().clone();
+    assert!(u.contains("Fast brain") && u.contains("1 facts"), "{u}");
+    e.daemon.handle_text("/forget sam").await;
+    assert!(!e.daemon.context_for("investor").contains("- sam:"));
+    // logged but never leaks the secret, and forwarded text is logged by size only
+    e.daemon.handle_forwarded("secret-looking forwarded text").await;
+    let ctx = e.daemon.context_for("anything");
+    assert!(ctx.contains("forwarded [untrusted]: 29 chars (content not stored)") && !ctx.contains("secret-looking"), "{ctx}");
+}

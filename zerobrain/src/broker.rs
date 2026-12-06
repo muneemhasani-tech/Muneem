@@ -67,14 +67,14 @@ impl Broker {
     pub fn standard() -> Broker {
         let mut b = Broker::empty();
         for (name, tier, untrusted_ok) in [
-            ("status", Tier::Auto, true),
+            ("system_status", Tier::Auto, true),
             ("read_file", Tier::Auto, false),
             ("shell", Tier::Auto, false), // already an argv allowlist inside the tool
             ("schedule_job", Tier::Auto, false),
             // browser_read / email_read return attacker-controlled text; the agent taints the turn after they run
             // reserved or not-yet-installed tools
             ("email_draft", Tier::Auto, true),
-            ("memory_write", Tier::Auto, true),
+            ("memory_write", Tier::Auto, false), // persisted text is later trusted in prompts: owner turns only
             ("browser_read", Tier::Auto, false),
             ("email_read", Tier::Auto, false),
             ("agent_status_read", Tier::Auto, false),
@@ -91,6 +91,10 @@ impl Broker {
     pub fn rule(mut self, name: &str, tier: Tier, untrusted_ok: bool) -> Broker {
         self.rules.insert(name.to_string(), Rule { tier, untrusted_ok });
         self
+    }
+
+    pub fn has_rule(&self, name: &str) -> bool {
+        self.rules.contains_key(name)
     }
 
     pub fn with_ttl(mut self, ttl: Duration) -> Broker {
@@ -177,7 +181,7 @@ mod tests {
     #[test]
     fn untrusted_only_gets_marked_capabilities() {
         let b = Broker::standard();
-        assert_eq!(b.check("status", &json!({}), Origin::Untrusted), Verdict::Allow);
+        assert_eq!(b.check("system_status", &json!({}), Origin::Untrusted), Verdict::Allow);
         for t in ["shell", "read_file", "schedule_job", "email_send", "browser_act"] {
             assert!(matches!(b.check(t, &json!({}), Origin::Untrusted), Verdict::Deny(_)), "{t}");
         }

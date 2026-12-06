@@ -34,7 +34,8 @@ async fn main() -> Result<()> {
     let state = Arc::new(Mutex::new(State::load(&cfg.data_dir)));
     let http = reqwest::Client::new(); // one TLS config + pool shared by Telegram and the LLM
     let tg = Arc::new(Telegram::new(http.clone(), &cfg.bot_token, cfg.user_id)?);
-    let llm = Arc::new(OpenAiCompat::new(http, &cfg.llm_base_url, &cfg.llm_api_key, &cfg.llm_model)?);
+    let ledger = Arc::new(zerobrain::brain::tokens::Ledger::open(&cfg.data_dir, cfg.tz_offset_minutes));
+    let llm = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(Arc::new(OpenAiCompat::new(http, &cfg.llm_base_url, &cfg.llm_api_key, &cfg.llm_model)?), ledger));
 
     let mut roots = cfg.workspace_allowlist.clone();
     roots.push(cfg.default_workspace.clone());
@@ -46,6 +47,9 @@ async fn main() -> Result<()> {
         Arc::new(StatusTool { bridge: bridge.clone(), scheduler: scheduler.clone() }),
         Arc::new(ScheduleJobTool { scheduler: scheduler.clone() }),
     ];
+    tools.push(Arc::new(zerobrain::tools::memory_write::MemoryWriteTool {
+        store: Arc::new(zerobrain::brain::store::MemoryStore::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets())),
+    }));
     tools.push(Arc::new(zerobrain::tools::email::EmailDraftTool { dir: cfg.data_dir.join("outbox").join("drafts") }));
     if let Some(e) = &cfg.email {
         let mailer = Arc::new(zerobrain::tools::email::SmtpMailer::new(e.clone()));
@@ -99,7 +103,7 @@ async fn main() -> Result<()> {
             loop {
                 tokio::select! {
                     _ = t.tick() => d.tick_scheduler().await,
-                    _ = day.tick() => { let _ = d.archive(); }
+                    _ = day.tick() => { let _ = d.archive(); d.maintain(); }
                 }
             }
         });

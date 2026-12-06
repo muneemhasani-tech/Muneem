@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod brain;
 pub mod broker;
 pub mod config;
 pub mod daemon;

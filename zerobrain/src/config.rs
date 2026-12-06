@@ -24,6 +24,9 @@ pub struct Config {
     pub tz_offset_minutes: i32,
     pub catchup_minutes: i64,
     pub archive_after_days: i64,
+    /// Heavy Brain daily limits (0 / unset = unlimited).
+    pub heavy_daily_token_budget: u64,
+    pub heavy_daily_usd_budget: Option<f64>,
     /// SMTP identity for `email_send`; `None` = the email tools are not installed.
     pub email: Option<EmailConfig>,
     /// IMAP identity for `email_read`; `None` = the tool is not installed.
@@ -152,6 +155,11 @@ impl Config {
             tz_offset_minutes: num("TZ_OFFSET_MINUTES", "0")? as i32,
             catchup_minutes: num("CATCHUP_MINUTES", "10")?,
             archive_after_days: num("ARCHIVE_AFTER_DAYS", "14")?,
+            heavy_daily_token_budget: num("HEAVY_DAILY_TOKEN_BUDGET", "500000")?.max(0) as u64,
+            heavy_daily_usd_budget: match opt("HEAVY_DAILY_USD_BUDGET", "").as_str() {
+                "" => None,
+                x => Some(x.parse::<f64>().ok().filter(|f| f.is_finite() && *f >= 0.0).ok_or_else(|| anyhow!("HEAVY_DAILY_USD_BUDGET must be a non-negative number"))?),
+            },
             email,
             imap,
             computer_run,

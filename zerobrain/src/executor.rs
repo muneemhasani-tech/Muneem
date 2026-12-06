@@ -2,6 +2,7 @@
 //! workspace allowlist, wall-clock timeout (kills the whole process group), secret-free
 //! environment, and FAILED-on-silence semantics.
 
+use crate::brain::tokens::Ledger;
 use crate::config::{redact, workspace_allowed, Config};
 use crate::memory::fs_bridge::is_retryable;
 use crate::memory::markdown::{Author, Document, Status};
@@ -50,6 +51,7 @@ pub struct Executor {
     pub cfg: Arc<Config>,
     pub bridge: Arc<dyn MemoryBridge>,
     pub state: Arc<Mutex<State>>,
+    pub ledger: Arc<Ledger>,
     /// Only one Claude job at a time (cost, file contention, predictability).
     pub gate: tokio::sync::Semaphore,
 }
@@ -65,8 +67,8 @@ fn tail(s: &str, n: usize) -> String {
 }
 
 impl Executor {
-    pub fn new(cfg: Arc<Config>, bridge: Arc<dyn MemoryBridge>, state: Arc<Mutex<State>>) -> Executor {
-        Executor { cfg, bridge, state, gate: tokio::sync::Semaphore::new(1) }
+    pub fn new(cfg: Arc<Config>, bridge: Arc<dyn MemoryBridge>, state: Arc<Mutex<State>>, ledger: Arc<Ledger>) -> Executor {
+        Executor { cfg, bridge, state, ledger, gate: tokio::sync::Semaphore::new(1) }
     }
 
     async fn fail(&self, id: &str, why: &str) -> Result<()> {
@@ -192,6 +194,12 @@ impl Executor {
                 }
             }
         };
+
+        // Every headless run is charged to the ledger (real usage if Claude reported it, a conservative estimate if not).
+        self.ledger.record_heavy_json(
+            "headless",
+            outcome.as_ref().ok().and_then(|o| serde_json::from_str::<Value>(String::from_utf8_lossy(&o.stdout).trim()).ok()).as_ref(),
+        );
 
         // Authoritative completion signal is process exit; the file says what Claude reported.
         let (why, stdout_result) = match &outcome {
