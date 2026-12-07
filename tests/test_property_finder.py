@@ -871,3 +871,27 @@ def test_owner_note_6_dec_second_note():
     r = go("3000 sqft flat for sale at Gulshan 2", "Gulshan 2, price 40 lakh")
     assert r["area"] == "gulshan" and not r["price"]
     assert go("Purbachal Plot Buy & Sale", "I Ext South Lake Face 3 Katha Plot Sale, 98 lac per katha")["area"] == "bashundhara"
+
+
+def test_price_benchmark_token_prices_and_per_katha():
+    """Owner note 7 Dec: benchmarks from our own prices; a number typed in only to post the ad is 'price on call'."""
+    from property_finder import benchmark as b
+    assert b.assess(5000, 3600, "land", "uttara", "5 katha plot")["status"] == "token"
+    assert b.assess(1550, 1550, "apartment", "bashundhara", "1550 sqft flat")["status"] == "token"  # size typed as price
+    assert b.assess(1e7, 1590, "apartment", "uttara", "1590 sqft ready flat")["status"] == "market"  # a round 1 crore is real
+    r = b.assess(1.2e7, 4320, "land", "bashundhara", "6 কাঠা প্লট 1.20 কোটি টাকা করে কাঠা")
+    assert r["price"] == 7.2e7 and r["status"] == "market"  # per katha × 6
+    r = b.assess(2.43e7, 6480, "land", "uttara", "9 katha plot · 27.00 Lac / katha")
+    assert r["price"] == 2.43e7 and r["status"] == "below"  # already the total; 27 lakh a katha is Turag, not Uttara
+    assert "private project" in b.assess(3.05e7, 7200, "land", "purbachal", "10 katha plot by Navana, 30.50 lakh per katha")["note"]
+    assert "Nadda" in b.assess(6.8e6, 1310, "apartment", "gulshan", "1310 sqft flat")["note"]
+    assert b.assess(6.5e8, 7200, "land", "gulshan", "10 katha corner plot")["status"] == "market"
+    assert b.assess(None, None, "land", "gulshan", "5 katha plot, call for price")["status"] == "on_call"
+
+
+def test_lead_grade_prefers_number_and_believable_price():
+    from property_finder import benchmark as b
+    base = {"area": "bashundhara", "type": "land", "title": "5 katha plot, N block, owner", "snippet": "", "size_sqft": "3600"}
+    a = b.grade({**base, "phone": "01700000000", "price_bdt": "45000000"})
+    c = b.grade({**base, "phone": "", "price_bdt": "5000"})
+    assert a[0] == "A" and a[1] > c[1] and c[2]["status"] == "token"

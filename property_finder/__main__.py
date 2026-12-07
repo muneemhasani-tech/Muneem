@@ -81,6 +81,9 @@ elif cmd == "desk":
     from . import desk
     opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
     print(json.dumps(desk.write([a for a in args[1:] if a.endswith(".csv")], opt("--routes"), opt("--out", "desk.json"))))
+elif cmd == "benchmark":
+    from . import benchmark
+    print(benchmark.report([a for a in args[1:] if a.endswith(".csv")]))
 elif cmd == "contacts":
     from . import contacts
     opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d

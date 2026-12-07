@@ -32,15 +32,6 @@ SHARE = re.compile(r"(?:land|plot|flat|apartment|জমি|প্লট|ফ্�
                    r"on\s+share|shares?\s+of\s+(?:a|the|\d)|শেয়ার(?!\s*কর)|শেয়ার(?!\s*কর)|শেয়ারে|অংশীদারি|অংশ\s*বিক্রি", re.I)
 # In these areas a flat this small is almost always a mis-lead (owner note 6 Dec: Gulshan under 2500 sqft). Unknown size passes.
 MIN_FLAT_SQFT = {"gulshan": 2500}
-# The least a whole listing can cost in an area (one katha of land, or one flat), in taka. A total price below it means the
-# post is really somewhere cheaper (a 10.5 lakh plot under Dhanmondi). It holds whether the seller quotes per katha or in total.
-MIN_PRICE = {"land": {"gulshan": 3e7, "baridhara": 3e7, "banani": 2e7, "dhanmondi": 1.5e7, "bashundhara": 5e6, "uttara": 3e6},
-             "apartment": {"gulshan": 1.5e7, "baridhara": 1.5e7, "banani": 1e7, "dhanmondi": 6e6}}
-# Price benchmark (owner note 6 Dec): the least a square foot sells for in each area, in taka. Land: one katha = 720 sqft.
-# A listing far below its area's floor is really somewhere cheaper (a Mirpur flat posted in a Gulshan group).
-MIN_PPSF = {"apartment": {"gulshan": 9000, "baridhara": 9000, "banani": 8000, "dhanmondi": 7000, "bashundhara": 4500, "uttara": 3500},
-            "land": {"gulshan": 40000, "baridhara": 40000, "banani": 27000, "dhanmondi": 20000, "bashundhara": 4000,
-                     "uttara": 3500, "purbachal": 1100}}
 RENT = re.compile(r"\brent\b|to-let|to let|ভাড়া|ভাড়া|sublet|bachelor", re.I)
 
 
@@ -274,13 +265,16 @@ def to_listing(hit: dict, spec: dict, query: str, area_hint: str) -> dict | None
         return None
     if ptype == "apartment" and f["size_sqft"] and f["size_sqft"] < MIN_FLAT_SQFT.get(area, 0):
         return None
-    ppsf_floor = MIN_PPSF.get(ptype, {}).get(area, 0)
-    too_cheap = f.get("price") and ((size and f["price"] / size < ppsf_floor) or f["price"] < MIN_PRICE.get(ptype, {}).get(area, 0))
-    if too_cheap:
+    from .benchmark import assess
+    stated = f.get("price") or 0
+    a = assess(f.get("price"), size, ptype, area, text)  # our own price benchmark (docs/PRICE_BENCHMARK.md)
+    f["price"] = a["price"]  # a per-katha or per-sqft rate becomes the total; a token number becomes "price on call"
+    if a["status"] == "below" or (a["status"] == "token" and stated >= 500_000):
         from .scrape import AREA_RX
         if not re.search(AREA_RX[area], GROUP_NAME.sub(" ", hit["title"].lower())):
             return None  # the area came only from the snippet and the price fits somewhere cheaper: a mixed-up post
-        f["price"] = None  # the area is sure, so the price was misread ("1 corer 55 lac", "20,000 per sqft") or per katha: blank it
+    elif a["status"] == "above":
+        f["price"] = None  # a misread price ("1. 85 cr" read as 85 crore)
     # No value is dropped for looking odd: sellers hide details on purpose. store.data_flags marks them to clear.
     return {**f, "title": re.sub(r"\s*[|\-–]\s*Facebook\s*$", "", hit["title"])[:200], "url": hit["url"],
             "source": spec["id"], "area": area, "purpose": "rent" if RENT.search(hit["title"]) else "sale",

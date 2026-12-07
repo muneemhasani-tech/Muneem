@@ -307,16 +307,20 @@ OWNER = re.compile(r"\bowner\b|direct|no broker|without broker|মালিক",
 
 def plausible_price(r: dict) -> bool:
     """A price that can be a real Dhaka sale price: ৳5 lakh to ৳500 crore, and ৳2,000 (land ৳300) to 150,000 per sqft when the size is known."""
+    from .benchmark import assess
     p, s = float(r.get("price_bdt") or 0), float(r.get("size_sqft") or 0)
     low = 300 if r.get("type") in ("land", "house") else 2_000  # land sells far cheaper per sqft than flats (5 katha for 65 lakh)
-    return 500_000 <= p <= 5e9 and (not s or low <= p / s <= 150_000)
+    if not (500_000 <= p <= 5e9 and (not s or low <= p / s <= 150_000)):
+        return False
+    a = assess(p, s or None, r.get("type", ""), r.get("area", ""), f"{r.get('title', '')} {r.get('snippet', '')}")
+    return a["status"] not in ("token", "above")  # a token number or an impossible price reads as "price on call"
 
 
 def top_calls(new: list[dict], n: int = 3) -> list[dict]:
     """Whom to call first: a number to ring, owner wording, a stated price and size. One call per number: one agent can own dozens of ads."""
     def score(r):
-        priced = plausible_price(r)  # an absurd price must not win a call slot
-        return 3 * bool(r["phone"]) + 2 * bool(OWNER.search(r["title"] + " " + r["snippet"])) + 2 * priced + bool(r["size_sqft"])
+        from .benchmark import grade
+        return grade(r)[1]  # number to call, owner wording, believable price (good deal first), size, RAJUK details
     out, used = [], set()
     for r in sorted(new, key=lambda r: (-score(r), -float(r["gross_yield_pct"] or 0))):
         if r["phone"] and r["phone"] in used:
@@ -350,6 +354,11 @@ def fill_from_page(r: dict) -> None:
 
 
 def flag(r: dict) -> str:
+    from .benchmark import assess
+    a = assess(float(r.get("price_bdt") or 0) or None, float(r.get("size_sqft") or 0) or None, r.get("type", ""), r.get("area", ""),
+               f"{r.get('title', '')} {r.get('snippet', '')}")
+    if a["status"] in ("token", "below", "above"):
+        return a["note"]  # benchmark: a token price, or a price that points to a cheaper place
     if r.get("price_bdt") and r.get("size_sqft") and not plausible_price(r):
         rate = float(r["price_bdt"]) / float(r["size_sqft"])
         return f"price works out to ৳{rate:,.0f} per sqft, which cannot be right - ask the seller for the real total price"

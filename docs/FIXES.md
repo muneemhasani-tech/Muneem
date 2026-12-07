@@ -12,6 +12,9 @@ The daily scout reads this file. When an owner note asks for something listed he
 - 2026-12-07: Bashundhara Riverview (South Keraniganj) is not Bashundhara R/A.
 - 2026-12-07: price benchmark per area (taka per sqft): a listing far below its area's floor is dropped when only the
   snippet named the area, or its price is blanked when the title names the area.
+- 2026-12-07: price benchmark rebuilt from our own 387 priced leads (docs/PRICE_BENCHMARK.md): land judged per katha,
+  per-katha rates turned into totals, token prices ("৳5,000", the size typed as the price) read as "price on call",
+  fringe places (Nadda, Turag, private Purbachal projects) named in a warning; leads graded A/B/C.
 - 2026-12-07: "i extension" in a post from a Purbachal group means Bashundhara I Extension.
 
 Not possible: reading the whole Facebook post. Facebook needs a login, which the agents never do; the scout reads
