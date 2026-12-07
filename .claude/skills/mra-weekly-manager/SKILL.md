@@ -23,7 +23,10 @@ Reviews and steers; never does the daily work. Final message under 350 words (pl
 5. **One-pager.** Clone the repo, download the week's leads/stats into `wk_in/`,
    `python3 -m property_finder weekly wk_in/*.csv wk_in/*.json --out wk_out`; send once (check sent mail first),
    attaching `onepager.png` inline if drawn; nothing if 0 listings.
+5b. **Price benchmark.** `python3 -m property_finder benchmark wk_in/*.csv` (counts only). Per area/type with ≥5 priced
+   leads: "in band", or "drifting" when the week's middle half is wholly outside the usual range or ≥30% fall below the
+   floor. Report only; never edit the bands (`docs/PRICE_BENCHMARK.md`).
 6. **Sites.** `python3 -m property_finder sites --registry sites_old.json wk_in/*.csv [--add domain…] --out sites_new.json`
    (≤5 web searches for new domains); upload `sites-DATE.json`. Sign-up list for new active sites (≤6 lookups).
-7. **Final message:** runs, goal check, efficiency, owner fixes, notes, one-pager, sites, sign-ups + Chrome helper
+7. **Final message:** runs, goal check, efficiency, owner fixes, notes, one-pager + price benchmark, sites, sign-ups + Chrome helper
    prompt (see `mra-chrome-helper`), Drive tidy (agent files outside the workspace, names only).
