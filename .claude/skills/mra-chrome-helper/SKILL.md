@@ -21,8 +21,13 @@ It reveals numbers the owner's own accounts are allowed to see — nothing more.
    Per source, at most 20 leads:
    a. **Open ad**, use the site's own button ("Show phone number" on Bikroy, the agent card on Bproperty, "Show number"
       on Bdstall; on Facebook only read a number written in the post).
-   b. Paste the number exactly into that lead's box on the Lead Desk → **Save number**.
+   If "Open ad" is a Google search ("Find post"), open only the result whose title AND size/price match the lead; if
+      none matches, skip the lead. If the title matches but the size or price differs, still save, and list it under
+      "check on the call" in the final message.
+   b. Paste the number exactly into that lead's box on the Lead Desk → **Save number**. Always use the button; never write
+      to the Lead Desk's database directly (the button keeps the real save time and the Desk's checks).
    c. Close the ad tab, wait ~20 seconds.
-4. Skip removed ads, ads with no number, or unclear numbers.
+4. Skip removed ads, ads with no number, or unclear numbers. Mark a number "agent" in the final message when the page
+   shows an agency or broker, and note numbers that repeat across leads.
 5. Save `laptop-DATE-chrome.md` to "MRA Ops Ledger":
    `laptop: MRA Chrome helper | finding: <saved X of Y per source, skipped Z> | lesson: <one line for tomorrow>`
