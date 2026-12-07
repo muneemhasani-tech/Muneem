@@ -19,7 +19,8 @@ The daily scout reads this file. When an owner note asks for something listed he
   the name (Navana, Regent Town, Highland, Probashi Palli, Army Jolshiri, "minutes from Purbachal") are dropped even when a
   sector is mentioned nearby. Uttara = RAJUK Uttara Model Town (sectors 1-18): private towns beside it (Priyanka/Runway City,
   Rupayan City, Diabari, Faydabad, Azampur, Uttarkhan, Dakshinkhan, Turag, Baunia) are dropped unless a RAJUK sector is
-  named; an Uttara plot must name its sector. An Uttara flat with no place clue is kept.
+  named. An Uttara lead qualifies only with its RAJUK sector named; one with no sector and no other town goes out
+  with a "sector not stated" warning and a lower grade.
 - 2026-12-07: "i extension" in a post from a Purbachal group means Bashundhara I Extension.
 
 Not possible: reading the whole Facebook post. Facebook needs a login, which the agents never do; the scout reads

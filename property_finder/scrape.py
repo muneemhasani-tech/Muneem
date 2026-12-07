@@ -159,10 +159,10 @@ def _valid(slug: str, low: str) -> bool:
         return bool(RAJUK_PURBACHAL.search(low)) and not NOT_RAJUK_PURBACHAL.search(low) and (
             not PRIVATE_PURBACHAL.search(low) or bool(RAJUK_SECTOR.search(low))
             or (not HARD_PRIVATE_PURBACHAL.search(low) and bool(re.search(r"(?<!beside )(?<!near )(?<!next to )\bsec(?:tor)?\.?[\s#-]*\d", low))))
-    if slug == "uttara":  # a private town beside Uttara is out unless a RAJUK sector is named; a plot must name its sector
+    if slug == "uttara":  # a private town beside Uttara is out unless a RAJUK sector is named
         if PRIVATE_UTTARA.search(low) and not (RAJUK_UTTARA.search(low) and not re.search(r"(?:near|beside|nearby)\s+uttara", low)):
             return False
-        return bool(RAJUK_UTTARA.search(low)) or not (LANDISH.search(low) and not FLATISH.search(low))
+        return True  # no sector and no other town named: kept, with a "sector not stated" warning (scout.flag)
     if slug in ("gulshan", "banani"):
         return not NOT_GULSHAN.search(low)
     if slug == "bashundhara":

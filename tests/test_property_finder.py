@@ -911,6 +911,12 @@ def test_owner_note_7_dec_only_rajuk_purbachal_and_uttara():
     assert go("5 Katha Ready plot for sale at Priyanka City, Uttara", "Uttara, Dhaka") is None
     assert go("Flat for sale in Rupayan City Uttara, 3 bed", "1600 sqft") is None
     assert go("1100 sft flat sale at Faydabad, Uttara", "7th floor") is None
-    assert go("3 katha plot for sale at Uttara", "owner sale, 3 katha") is None  # a plot must name its RAJUK sector
+    from property_finder import scout
+    r = go("3 katha plot for sale at Uttara", "owner sale, 3 katha")  # no sector, no other town: kept with a warning
+    assert r and scout.uttara_sector_missing({"area": "uttara", "title": r["title"], "snippet": r["snippet"]})
+    assert "sector not stated in the Facebook post" in scout.flag({"area": "uttara", "title": r["title"], "snippet": r["snippet"],
+                                                                    "site": "Facebook groups", "url": r["url"], "type": "land",
+                                                                    "price_bdt": "", "size_sqft": ""})
+    assert not scout.uttara_sector_missing({"area": "uttara", "title": "Flat at Uttara Sector 10", "snippet": ""})
     assert go("3 Katha Plot Sale at Sector 14, Uttara", "Road 16")["area"] == "uttara"
     assert go("1383 sqft 3 bed flat for sale in Uttara", "ready flat, lift, parking")["area"] == "uttara"  # a flat with no clue stays

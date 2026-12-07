@@ -353,7 +353,18 @@ def fill_from_page(r: dict) -> None:
         r["size_sqft"] = r["size_sqft"] or (int(d["size_sqft"]) if d.get("size_sqft") else "")
 
 
+def uttara_sector_missing(r: dict) -> bool:
+    """Owner note 7 Dec: an Uttara lead qualifies only with its RAJUK sector named; without one (and no other town named,
+    or it would have been dropped) it may still be in the sectors, so it goes out with a warning."""
+    from .scrape import RAJUK_UTTARA
+    return r.get("area") == "uttara" and not RAJUK_UTTARA.search(f"{r.get('title', '')} {r.get('snippet', '')}".lower())
+
+
 def flag(r: dict) -> str:
+    if uttara_sector_missing(r):
+        where = "the Facebook post" if "facebook" in (r.get("site", "") + r.get("url", "")).lower() else "the ad"
+        return (f"Uttara sector not stated in {where}: confirm it is inside RAJUK Uttara Model Town (sectors 1-18), "
+                f"not Diabari, Faydabad, Azampur or another town beside Uttara, before working it")
     from .benchmark import assess
     a = assess(float(r.get("price_bdt") or 0) or None, float(r.get("size_sqft") or 0) or None, r.get("type", ""), r.get("area", ""),
                f"{r.get('title', '')} {r.get('snippet', '')}")
