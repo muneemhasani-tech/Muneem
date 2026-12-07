@@ -107,7 +107,154 @@ def build_url(src: dict, area: str, purpose: str, ptype: str, q: str = "") -> st
 
 AREA_RX = {"gulshan": r"gulshan|গুলশান", "banani": r"banani|বনানী", "purbachal": r"purbachal|পূর্বাচল",
            "uttara": r"uttara|uttra|uttora|উত্তরা", "dhanmondi": r"dhanmondi|dhanmandi|ধানমন্ডি|ধানমণ্ডি",
-           "bashundhara": r"bashundhara|basundhara|bosundhora|বসুন্ধরা"}
+           "bashundhara": r"bashundhara|basundhara|bosundhora|বসুন্ধরা|\bi[\s-]?ext(?:ension)?\b",  # "I Ext" = Bashundhara I Extension
+           "baridhara": r"baridhara|বারিধারা"}  # Diplomatic Zone only: see NOT_DIPLOMATIC
+
+
+# Baridhara DOHS and Baridhara J Block (next to Bashundhara) are other places; only the Diplomatic Zone counts
+NOT_DIPLOMATIC = re.compile(r"d\.?\s?o\.?\s?h\.?\s?s|ডিওএইচএস|ডিওএইচএস|j[\s-]*block|জে ব্লক", re.I)
+DIPLOMATIC = re.compile(r"diplomatic|ডিপ্লোমেটিক|কূটনৈতিক", re.I)
+
+
+# Purbachal means the RAJUK Purbachal New Town (it has sectors); Purbachal American City, Jolshiri and "near Purbachal" posts are not it
+RAJUK_PURBACHAL = re.compile(r"rajuk|রাজউক|\bsec(?:tor)?\.?[\s#-]*\d|\d+\s*(?:no\.?|number|নং|নম্বর)?\s*(?:sector|সেক্টর)|সেক্টর", re.I)
+NOT_RAJUK_PURBACHAL = re.compile(r"american city|\bpac\b|jolshiri|jalshiri|জলসিঁড়ি|জলসিড়ি|আমেরিকান", re.I)
+# Owner note 7 Dec: only government-allotted plots in RAJUK sectors are ours. Private housing companies name their own towns
+# after Purbachal or Uttara because they sit beside them ("Purbachal Highland", "Navana", "Probashi Palli", "Shetu Housing");
+# any such town or project name rules the post out unless the text also names a RAJUK sector.
+PRIVATE_PURBACHAL = re.compile(r"navana|নাভানা|regent|highland|probashi|প্রবাসী|green\s*city|smart\s*city|united\s*city|sunset|east\s*wood|"
+                               r"purbachal\s*(?:city|new\s*city|model\s*town|residential|housing)|metro\s*city|patharquary|kanchan|কাঞ্চন|"
+                               r"\w+\s+(?:housing|abashon|abason|আবাসন|হাউজিং|palli|পল্লী)\b|army|সেনা|minutes?\s+(?:drive|driving|from)|"
+                               r"near\s+(?:rajuk\s+)?purbachal|beside\s+(?:rajuk\s+)?purbachal|পূর্বাচলের\s*পাশে|বানিজ্য\s*মেলার\s*পাশে", re.I)
+PRIVATE_UTTARA = re.compile(r"rupayan\s*city|priyanka|runway\s*city|uttar\s*khan|উত্তরখান|উত্তরাখান|dakshinkhan|dakkhinkhan|dakhinkhan|দক্ষিণখান|"
+                            r"turag|তুরাগ|baunia|bawnia|pakuriya|faydabad|faidabad|ফায়দাবাদ|azampur|আজমপুর|kamarpara|abdullahpur|আব্দুল্লাহপুর|"
+                            r"ashkona|আশকোনা|prottasha|shetu\s*housing|ranavola|diabari|দিয়াবাড়ি|\w+\s+(?:housing|abashon|আবাসন)\b|"
+                            r"(?:near|beside|nearby)\s+uttara|উত্তরার\s*পাশে|runway\s*er\s*pashe", re.I)
+# a named private project or "minutes from Purbachal" stays out even when a sector is named ("Navana Highland, beside Sector 29")
+HARD_PRIVATE_PURBACHAL = re.compile(r"navana|নাভানা|regent|highland|probashi|প্রবাসী|green\s*city|smart\s*city|united\s*city|sunset|east\s*wood|"
+                                    r"metro\s*city|patharquary", re.I)
+LANDISH = re.compile(r"katha|kata|plot|\bland\b|জমি|প্লট|কাঠা", re.I)
+FLATISH = re.compile(r"\bflat|apartment|duplex|ফ্ল্যাট|ফ্লাট|\bbeds?\b|bedroom", re.I)
+RAJUK_SECTOR = re.compile(r"(?:rajuk|রাজউক).{0,40}?(?:sec(?:tor)?\.?[\s#-]*\d|সেক্টর)|(?:sec(?:tor)?\.?[\s#-]*\d|সেক্টর).{0,40}?(?:rajuk|রাজউক)", re.I | re.S)
+# RAJUK Uttara Model Town: sectors 1-18 (3rd phase = 15-18)
+RAJUK_UTTARA = re.compile(r"rajuk|রাজউক|\bsec(?:tor)?\.?[\s#=:-]*0?(?:[1-9]|1[0-8])(?!\d)|uttara[\s,-]*0?(?:[1-9]|1[0-8])(?![\d.,]|st|nd|rd|th)(?!\s*(?:sq|sft|katha|lakh|lac|cr|bed|floor|storey|tala))|সেক্টর|(?:3rd|third)\s*phase|তৃতীয়\s*পর্ব|model\s*town", re.I)
+# Gulshan/Banani name clashes: "Gulshan-Badda link road", Gudaraghat and Badda are other neighbourhoods
+# "Bashundhara Riverview" is a project in South Keraniganj, not Bashundhara R/A (owner note 6 Dec)
+NOT_BASHUNDHARA = re.compile(r"bashundhara\s*river\s*view|বসুন্ধরা\s*রিভার\s*ভিউ|keraniganj|কেরানীগঞ্জ", re.I)
+NOT_GULSHAN = re.compile(r"badda|বাড্ডা|gudaraghat|গুদারাঘাট|গুুদারাঘাট|link road|লিংক রোড", re.I)
+
+
+GROUP_NAME = re.compile(r"[^.|।]{0,60}?(?:buy\s*(?:&|and)\s*(?:sale|sell)|sell\s*(?:&|and)\s*buy|ক্রয়[\s-]*বিক্রয়|ক্রয়[\s-]*বিক্রয়|ক্রয়-বিক্রয়)[^.|।)]{0,60}\)?", re.I)
+NEAR = re.compile(r"(?:near|beside|adjacent to|close to|next to|opposite|from|to)\s*$", re.I)
+
+
+def _valid(slug: str, low: str) -> bool:
+    if slug == "baridhara":
+        return not (NOT_DIPLOMATIC.search(low) and not DIPLOMATIC.search(low))
+    if slug == "purbachal":
+        if HARD_PRIVATE_PURBACHAL.search(low) and not re.search(r"(?:rajuk|রাজউক)\s*purbachal\s*(?:new\s*town\s*)?,?\s*sec(?:tor)?\.?[\s#-]*\d", low):
+            return False  # a named private project, even beside a sector
+        if re.search(r"minutes?\s+(?:drive|driving)?\s*(?:way\s+)?(?:from|away\s+from)\s+(?:rajuk\s+)?purbachal|army|সেনা", low):
+            return False  # "10 minutes from RAJUK Purbachal": outside it
+        return bool(RAJUK_PURBACHAL.search(low)) and not NOT_RAJUK_PURBACHAL.search(low) and (
+            not PRIVATE_PURBACHAL.search(low) or bool(RAJUK_SECTOR.search(low))
+            or (not HARD_PRIVATE_PURBACHAL.search(low) and bool(re.search(r"(?<!beside )(?<!near )(?<!next to )\bsec(?:tor)?\.?[\s#-]*\d", low))))
+    if slug == "uttara":  # a private town beside Uttara is out unless a RAJUK sector is named
+        if PRIVATE_UTTARA.search(low) and not (RAJUK_UTTARA.search(low) and not re.search(r"(?:near|beside|nearby)\s+uttara", low)):
+            return False
+        return True  # no sector and no other town named: kept, with a "sector not stated" warning (scout.flag)
+    if slug in ("gulshan", "banani"):
+        return not NOT_GULSHAN.search(low)
+    if slug == "bashundhara":
+        return not NOT_BASHUNDHARA.search(low)
+    return True
+
+
+# Places that are NOT ours. A post that is really in one of these (owner note 6 Dec: a Mirpur flat under Gulshan) is dropped.
+# Niketan, Shahjadpur, Kalachandpur, Nikunja and DOHS are left out on purpose: sellers file them under Gulshan/Baridhara.
+OUTSIDE = r"(?<![a-z])(?:" + (r"mirpur|মিরপুর|mohammadpur|মোহাম্মদপুর|lalmatia|লালমাটিয়া|badda|বাড্ডা|rampura|রামপুরা|aftab\s?nagar|আফতাবনগর|"
+           r"banasree|banashree|বনশ্রী|khilgaon|খিলগাঁও|bashabo|basabo|বাসাবো|malibagh|মালিবাগ|mogbazar|moghbazar|মগবাজার|"
+           r"tejgaon|তেজগাঁও|mohakhali|মহাখালী|shyamoli|শ্যামলী|adabor|আদাবর|kallyanpur|kalyanpur|কল্যাণপুর|pallabi|পল্লবী|"
+           r"jatrabari|যাত্রাবাড়ী|demra|ডেমরা|keraniganj|কেরানীগঞ্জ|savar|সাভার|ashulia|আশুলিয়া|gazipur|গাজীপুর|tongi|টঙ্গী|"
+           r"narayanganj|নারায়ণগঞ্জ|নারায়ণগঞ্জ|khilkhet|খিলক্ষেত|dakshinkhan|dakhinkhan|দক্ষিণখান|uttarkhan|উত্তরখান|"
+           r"kuril|কুড়িল|kazipara|shewrapara|agargaon|আগারগাঁও|motijheel|মতিঝিল|wari|ওয়ারী|old dhaka|puran dhaka|"
+           r"savar|সাভারের|গাজীপুরের|মিরপুরের|kutubkhali|american city|jolshiri|jalshiri|জলসিঁড়ি|chittagong|chattogram|চট্টগ্রাম|sylhet|সিলেট|rajshahi|cumilla|comilla") + r")(?![a-z])"
+# a place named as a road, an agency or a landmark ("New Market-Mirpur main road", "Mirpur Properties") is not where the property is
+NOT_A_PLACE = re.compile(r"^\s*(?:-\s*\w+\s*)?(?:\d+\s*(?:feet|ft|fit|ফিট|ফুট)|(?:\d+\s*)?(?:main\s+)?(?:road|rd\b|highway|link|propert|pr\b|pr$|realt|housing|developer|builder|group|bypass|সড়ক|রোড))", re.I)
+# an agency's own address ("Office: House 20, Sector 12, Uttara") is not where the property is
+OFFICE = re.compile(r"office|অফিস|corporate|head\s?quarter|showroom", re.I)
+# Price-index pages list every area ("Banani Banasree Basundhara Cantonment ..."); that run of names says nothing about a post
+INDEX_TITLE = re.compile(r"^\D*price in (?:bangladesh|dhaka)|price list|^(?:flat|land|plot|apartment)s? price|দাম\s*20\d\d|rental listings|"
+                         r"for sale,\s*\d+\s*[–-]\s*\d+\s*sq|\b20\d\d\s*$", re.I)
+
+
+def _places(text: str) -> dict[str, int]:
+    """How often each place (ours by slug, any outside place as 'outside', a Purbachal that is not ours as 'outside') is named
+    as where something is, skipping 'near X', 'X road' and agency names."""
+    out: dict[str, int] = {}
+    for slug, rx in list(AREA_RX.items()) + [("outside", OUTSIDE)]:
+        for m in re.finditer(rx, text):
+            if NEAR.search(text[max(0, m.start() - 14):m.start()]) or NOT_A_PLACE.search(text[m.end():m.end() + 16]) \
+                    or OFFICE.search(text[max(0, m.start() - 70):m.start()]):
+                continue
+            out[slug] = out.get(slug, 0) + 1
+    return out
+
+
+def _strip_lists(text: str) -> str:
+    """Remove runs of 3+ place names in a row (a site's area menu), so they don't count as the property's place."""
+    name = f"(?:{'|'.join(AREA_RX.values())}|{OUTSIDE}|cantonment|elephant road|gulistan|jigatala|jigatola|dhaka|uttara sec\\w*)"
+    return re.sub(rf"(?:{name}[\w/-]*[\s,·›|]+(?:vs\s+)?){{3,}}", " ", text)
+
+
+# Gulshan, Banani, Baridhara DZ and Bashundhara border each other; a post that names its own area and mentions a neighbour
+# ("close to the Diplomatic Zone") is still in its own area
+NEIGHBOURS = {"gulshan", "banani", "baridhara", "bashundhara"}
+
+
+def place_conflict(title: str, snippet: str, slug: str) -> bool:
+    """True when the post is really somewhere else: the title names a place outside our areas, or the snippet names some
+    other place (outside, or another of our areas) more often than the area we picked."""
+    for g in GROUP_NAME.finditer(title.lower()):
+        if re.search(OUTSIDE, g.group(0)):
+            return True  # the post's own group is about a place outside our areas (a Savar land group)
+    title, snippet = _strip_lists(GROUP_NAME.sub(" ", title.lower())), _strip_lists(snippet.lower())
+    if INDEX_TITLE.search(title):
+        return True  # a price-index or category page, not one listing
+    t = _places(title)
+    if t.get("outside"):
+        return True
+    s = _places(snippet)
+    mine, named = s.get(slug, 0), bool(t.get(slug))
+    if named and slug in NEIGHBOURS:
+        s = {k: n for k, n in s.items() if k not in NEIGHBOURS}
+    return any(n > mine or (n == mine and not named) for k, n in s.items() if k != slug)
+
+
+def area_of(title: str, snippet: str = "") -> str | None:
+    """The one area a listing is in. The title decides when it names an area; otherwise the snippet must point clearly at one
+    area (most mentions). A listing that only fits outside our areas (DOHS, American City, Badda link road) gets None."""
+    if any(re.search(OUTSIDE, g.group(0)) for g in GROUP_NAME.finditer((title or "").lower())):
+        return None  # the post's own group is about a place outside our areas (a Savar land group)
+    title, snippet = GROUP_NAME.sub(" ", (title or "").lower()), (snippet or "").lower()  # a group name in the title is not the area either
+    snippet = GROUP_NAME.sub(" ", snippet)  # a Facebook group's name ("Gulshan Flat, Land Buy & Sale") is not the property's area
+    whole = title + " " + snippet
+    for text in (title, snippet):
+        hits = []
+        for slug, rx in AREA_RX.items():  # "near Banani", "beside Purbachal" describe the neighbourhood, not the property
+            found = [m for m in re.finditer(rx, text) if not NEAR.search(text[max(0, m.start() - 14):m.start()])]
+            if found:
+                hits.append((len(found), -found[0].start(), slug))
+        if not hits:
+            continue
+        hits.sort(reverse=True)
+        if text is snippet and len(hits) > 1 and hits[0][0] == hits[1][0] and re.search(r"\bborder\b|সীমান্ত", text):
+            return None  # "on the Gulshan-Banani border": unclear which area
+        slug = hits[0][2] if text is snippet and (len(hits) == 1 or hits[0][0] > hits[1][0]) else max(hits, key=lambda h: h[1])[2]  # else the first named wins
+        if not _valid(slug, whole) or place_conflict(title, GROUP_NAME.sub(" ", snippet), slug):
+            return None
+        return slug
+    return None
 
 
 def _area_in(text: str, fallback: str | None) -> str | None:
@@ -115,6 +262,8 @@ def _area_in(text: str, fallback: str | None) -> str | None:
     low = (text or "").lower()
     for slug, rx in AREA_RX.items():
         if re.search(rx, low):
+            if not _valid(slug, low):
+                continue
             return slug
     return fallback
 
