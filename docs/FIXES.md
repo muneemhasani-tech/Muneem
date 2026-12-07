@@ -1,0 +1,18 @@
+# Owner notes already fixed
+
+The daily scout reads this file. When an owner note asks for something listed here, report it as
+"already fixed on <date>" instead of "Needs the Claude app".
+
+- 2026-12-05: Facebook/Instagram links that don't open: emails and the digest link the real post, or a search for it.
+- 2026-12-06: wrong-area leads (Purbachal plot under Dhanmondi, Mirpur flat under Gulshan): place check.
+- 2026-12-06: Gulshan apartments under 2500 sqft: dropped.
+- 2026-12-06: "share" plots and flats: dropped.
+- 2026-12-07: Purvanchal (India) and other Indian place names: dropped as foreign.
+- 2026-12-07: Facebook group named after an outside place (Savar, Mirpur, Gazipur groups): dropped.
+- 2026-12-07: Bashundhara Riverview (South Keraniganj) is not Bashundhara R/A.
+- 2026-12-07: price benchmark per area (taka per sqft): a listing far below its area's floor is dropped when only the
+  snippet named the area, or its price is blanked when the title names the area.
+- 2026-12-07: "i extension" in a post from a Purbachal group means Bashundhara I Extension.
+
+Not possible: reading the whole Facebook post. Facebook needs a login, which the agents never do; the scout reads
+Google's preview of each post. The Chrome helper (owner's own browser) is where whole posts get read.

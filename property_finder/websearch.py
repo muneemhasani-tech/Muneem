@@ -36,6 +36,11 @@ MIN_FLAT_SQFT = {"gulshan": 2500}
 # post is really somewhere cheaper (a 10.5 lakh plot under Dhanmondi). It holds whether the seller quotes per katha or in total.
 MIN_PRICE = {"land": {"gulshan": 3e7, "baridhara": 3e7, "banani": 2e7, "dhanmondi": 1.5e7, "bashundhara": 5e6, "uttara": 3e6},
              "apartment": {"gulshan": 1.5e7, "baridhara": 1.5e7, "banani": 1e7, "dhanmondi": 6e6}}
+# Price benchmark (owner note 6 Dec): the least a square foot sells for in each area, in taka. Land: one katha = 720 sqft.
+# A listing far below its area's floor is really somewhere cheaper (a Mirpur flat posted in a Gulshan group).
+MIN_PPSF = {"apartment": {"gulshan": 9000, "baridhara": 9000, "banani": 8000, "dhanmondi": 7000, "bashundhara": 4500, "uttara": 3500},
+            "land": {"gulshan": 40000, "baridhara": 40000, "banani": 27000, "dhanmondi": 20000, "bashundhara": 4000,
+                     "uttara": 3500, "purbachal": 1100}}
 RENT = re.compile(r"\brent\b|to-let|to let|ভাড়া|ভাড়া|sublet|bachelor", re.I)
 
 
@@ -151,7 +156,7 @@ NOT_A_LISTING = re.compile(
     r"pages|tags?|blog|news|search)(?:/|$)|bikroy\.com/(?:bn|en)/(?!ad/)[^/]+/[^/]*for-(?:sale|rent)|[?&]q=", re.I)
 
 
-FOREIGN = re.compile(r"karachi|lahore|islamabad|pakistan|kolkata|calcutta|india\b|₹|\brs\.?\s?\d|gulshan[\s-]*e[\s-]*(?:iqbal|maymar|mehran)|bilawal|\b\d+\s*(?:sq\.?\s*)?yards?\b|maymar|rajarhat|new town,? kol|\d?\s?bhk\b|\bgaz\b|\bandal\b|kanker|\bmumbai\b|\bdelhi\b|\bkarachi\b", re.I)
+FOREIGN = re.compile(r"purvanchal|purvanchal\s*express|lucknow|varanasi|gorakhpur|prayagraj|allahabad|noida|ghaziabad|uttar pradesh|bihar|patna|karachi|lahore|islamabad|pakistan|kolkata|calcutta|india\b|₹|\brs\.?\s?\d|gulshan[\s-]*e[\s-]*(?:iqbal|maymar|mehran)|bilawal|\b\d+\s*(?:sq\.?\s*)?yards?\b|maymar|rajarhat|new town,? kol|\d?\s?bhk\b|\bgaz\b|\bandal\b|kanker|\bmumbai\b|\bdelhi\b|\bkarachi\b", re.I)
 PROPERTY_WORD = re.compile(r"flat|apartment|plot|land|katha|kata\b|sq\.? ?ft|sqft|\bsft\b|duplex|house|building|penthouse|ফ্ল্যাট|প্লট|জমি|কাঠা|বাড়ি|ভবন|বিক্রি|বিক্রয়", re.I)
 FOREIGN_HOSTS = re.compile(r"\.pk$|\.in$|(?:^|\.)(?:zameen\.com|magicbricks\.com|99acres\.com|housing\.com|nobroker\.in|graana\.com|olx\.com\.pk)$")
 GENERIC_SLUG = re.compile(r"^(?:(?:property|properties|for|sale|flats?|apartments?|dhaka|bangladesh|buy|residential|commercial|ready|all|in)[-_]?)+$", re.I)
@@ -269,11 +274,13 @@ def to_listing(hit: dict, spec: dict, query: str, area_hint: str) -> dict | None
         return None
     if ptype == "apartment" and f["size_sqft"] and f["size_sqft"] < MIN_FLAT_SQFT.get(area, 0):
         return None
-    if f.get("price") and f["price"] < MIN_PRICE.get(ptype, {}).get(area, 0):
+    ppsf_floor = MIN_PPSF.get(ptype, {}).get(area, 0)
+    too_cheap = f.get("price") and ((size and f["price"] / size < ppsf_floor) or f["price"] < MIN_PRICE.get(ptype, {}).get(area, 0))
+    if too_cheap:
         from .scrape import AREA_RX
         if not re.search(AREA_RX[area], GROUP_NAME.sub(" ", hit["title"].lower())):
             return None  # the area came only from the snippet and the price fits somewhere cheaper: a mixed-up post
-        f["price"] = None  # the area is sure, so the price was misread ("1 corer 55 lac", "20,000 per sqft"): leave it blank
+        f["price"] = None  # the area is sure, so the price was misread ("1 corer 55 lac", "20,000 per sqft") or per katha: blank it
     # No value is dropped for looking odd: sellers hide details on purpose. store.data_flags marks them to clear.
     return {**f, "title": re.sub(r"\s*[|\-–]\s*Facebook\s*$", "", hit["title"])[:200], "url": hit["url"],
             "source": spec["id"], "area": area, "purpose": "rent" if RENT.search(hit["title"]) else "sale",

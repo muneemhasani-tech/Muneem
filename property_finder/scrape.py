@@ -120,6 +120,8 @@ DIPLOMATIC = re.compile(r"diplomatic|ডিপ্লোমেটিক|কূট
 RAJUK_PURBACHAL = re.compile(r"rajuk|রাজউক|\bsec(?:tor)?\.?[\s#-]*\d|সেক্টর", re.I)
 NOT_RAJUK_PURBACHAL = re.compile(r"american city|\bpac\b|jolshiri|jalshiri|জলসিঁড়ি|জলসিড়ি|আমেরিকান", re.I)
 # Gulshan/Banani name clashes: "Gulshan-Badda link road", Gudaraghat and Badda are other neighbourhoods
+# "Bashundhara Riverview" is a project in South Keraniganj, not Bashundhara R/A (owner note 6 Dec)
+NOT_BASHUNDHARA = re.compile(r"bashundhara\s*river\s*view|বসুন্ধরা\s*রিভার\s*ভিউ|keraniganj|কেরানীগঞ্জ", re.I)
 NOT_GULSHAN = re.compile(r"badda|বাড্ডা|gudaraghat|গুদারাঘাট|গুুদারাঘাট|link road|লিংক রোড", re.I)
 
 
@@ -134,6 +136,8 @@ def _valid(slug: str, low: str) -> bool:
         return bool(RAJUK_PURBACHAL.search(low)) and not NOT_RAJUK_PURBACHAL.search(low)
     if slug in ("gulshan", "banani"):
         return not NOT_GULSHAN.search(low)
+    if slug == "bashundhara":
+        return not NOT_BASHUNDHARA.search(low)
     return True
 
 
@@ -145,7 +149,7 @@ OUTSIDE = r"(?<![a-z])(?:" + (r"mirpur|মিরপুর|mohammadpur|মোহ�
            r"jatrabari|যাত্রাবাড়ী|demra|ডেমরা|keraniganj|কেরানীগঞ্জ|savar|সাভার|ashulia|আশুলিয়া|gazipur|গাজীপুর|tongi|টঙ্গী|"
            r"narayanganj|নারায়ণগঞ্জ|নারায়ণগঞ্জ|khilkhet|খিলক্ষেত|dakshinkhan|dakhinkhan|দক্ষিণখান|uttarkhan|উত্তরখান|"
            r"kuril|কুড়িল|kazipara|shewrapara|agargaon|আগারগাঁও|motijheel|মতিঝিল|wari|ওয়ারী|old dhaka|puran dhaka|"
-           r"kutubkhali|american city|jolshiri|jalshiri|জলসিঁড়ি|chittagong|chattogram|চট্টগ্রাম|sylhet|সিলেট|rajshahi|cumilla|comilla") + r")(?![a-z])"
+           r"savar|সাভারের|গাজীপুরের|মিরপুরের|kutubkhali|american city|jolshiri|jalshiri|জলসিঁড়ি|chittagong|chattogram|চট্টগ্রাম|sylhet|সিলেট|rajshahi|cumilla|comilla") + r")(?![a-z])"
 # a place named as a road, an agency or a landmark ("New Market-Mirpur main road", "Mirpur Properties") is not where the property is
 NOT_A_PLACE = re.compile(r"^\s*(?:-\s*\w+\s*)?(?:\d+\s*(?:feet|ft|fit|ফিট|ফুট)|(?:\d+\s*)?(?:main\s+)?(?:road|rd\b|highway|link|propert|pr\b|pr$|realt|housing|developer|builder|group|bypass|সড়ক|রোড))", re.I)
 # an agency's own address ("Office: House 20, Sector 12, Uttara") is not where the property is
@@ -182,6 +186,9 @@ NEIGHBOURS = {"gulshan", "banani", "baridhara", "bashundhara"}
 def place_conflict(title: str, snippet: str, slug: str) -> bool:
     """True when the post is really somewhere else: the title names a place outside our areas, or the snippet names some
     other place (outside, or another of our areas) more often than the area we picked."""
+    for g in GROUP_NAME.finditer(title.lower()):
+        if re.search(OUTSIDE, g.group(0)):
+            return True  # the post's own group is about a place outside our areas (a Savar land group)
     title, snippet = _strip_lists(GROUP_NAME.sub(" ", title.lower())), _strip_lists(snippet.lower())
     if INDEX_TITLE.search(title):
         return True  # a price-index or category page, not one listing
@@ -198,6 +205,8 @@ def place_conflict(title: str, snippet: str, slug: str) -> bool:
 def area_of(title: str, snippet: str = "") -> str | None:
     """The one area a listing is in. The title decides when it names an area; otherwise the snippet must point clearly at one
     area (most mentions). A listing that only fits outside our areas (DOHS, American City, Badda link road) gets None."""
+    if any(re.search(OUTSIDE, g.group(0)) for g in GROUP_NAME.finditer((title or "").lower())):
+        return None  # the post's own group is about a place outside our areas (a Savar land group)
     title, snippet = GROUP_NAME.sub(" ", (title or "").lower()), (snippet or "").lower()  # a group name in the title is not the area either
     snippet = GROUP_NAME.sub(" ", snippet)  # a Facebook group's name ("Gulshan Flat, Land Buy & Sale") is not the property's area
     whole = title + " " + snippet

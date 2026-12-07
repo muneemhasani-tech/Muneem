@@ -854,3 +854,20 @@ def test_phone_pass_searches_readable_sites_after_balance(tmp_path, monkeypatch)
     st = _j.loads(open(r["stats"]).read())
     assert 0 < st["phone_searches"] <= scout.CONF["balance"]["phone_searches"]
     assert sum(q.startswith("site:bdhousing.com") for q, _ in calls) >= 3  # the daily one plus phone-pass searches
+
+
+def test_owner_note_6_dec_second_note():
+    """Second 6 Dec note: Purvanchal is India; a Savar group's post is not Banani; Bashundhara Riverview is Keraniganj;
+    a price far below the area's benchmark means the post is from somewhere cheaper; i extension = Bashundhara."""
+    from property_finder import websearch
+    spec = {"id": "Facebook groups", "engine_label": "Google", "portals_ok": True}
+    go = lambda t, s: websearch.to_listing({"title": t, "snippet": s, "url": "https://www.facebook.com/groups/1/posts/2/"}, spec, "q", "x")
+    assert go("Plot sale at Purvanchal Expressway, Lucknow", "Rajuk Purbachal style plot sale, 5 katha") is None
+    assert go("সাভারের জমি-জমা ক্রয়-বিক্রয়।", "বনানী ফ্ল্যাট বিক্রয়। WhatsApp: 01700000000") is None
+    assert go("Affordable 850 SQFT Flat for Sale in Bashundhara Riverview", "Bashundhara Riverview | Keraniganj | 53 Lakh") is None
+    # 1200 sqft for 40 lakh = 3,333 per sqft: not a Gulshan flat when only the snippet says Gulshan
+    assert go("Ready flat sale, 3 bed", "Gulshan 1 ... 3000 sqft flat, price 40 lakh") is None
+    # the title names Gulshan, so the area is sure and the impossible price is blanked instead
+    r = go("3000 sqft flat for sale at Gulshan 2", "Gulshan 2, price 40 lakh")
+    assert r["area"] == "gulshan" and not r["price"]
+    assert go("Purbachal Plot Buy & Sale", "I Ext South Lake Face 3 Katha Plot Sale, 98 lac per katha")["area"] == "bashundhara"

@@ -381,7 +381,9 @@ def _money(v) -> str:
 
 def _line(r: dict) -> str:
     size = f" · {int(r['size_sqft']):,} sqft" if r["size_sqft"] else ""
-    return f"- **{r['title'][:90]}** · {r['area'].capitalize()} · {_money(r['price_bdt'])}{size} · {r['phone'] or 'contact on post'} · [{r['site']}]({r['url']})"
+    from .mailer import post_link  # a Google redirect link can't be opened later: link a search for the exact post instead
+    href, _label = post_link(r)
+    return f"- **{r['title'][:90]}** · {r['area'].capitalize()} · {_money(r['price_bdt'])}{size} · {r['phone'] or 'contact on post'} · [{r['site']}]({href})"
 
 
 def digest(day, new, dups, log, total) -> str:
