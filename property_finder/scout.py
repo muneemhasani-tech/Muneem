@@ -353,18 +353,43 @@ def fill_from_page(r: dict) -> None:
         r["size_sqft"] = r["size_sqft"] or (int(d["size_sqft"]) if d.get("size_sqft") else "")
 
 
-def uttara_sector_missing(r: dict) -> bool:
-    """Owner note 7 Dec: an Uttara lead qualifies only with its RAJUK sector named; without one (and no other town named,
-    or it would have been dropped) it may still be in the sectors, so it goes out with a warning."""
+# Where each RAJUK area pins a property down: Uttara by sector (1-18), the others by road, block or plot number. Land-share
+# companies and private towns leave this out on purpose (owner note 7 Dec), so a lead without it is not yet qualified.
+LOCATION_DETAIL = re.compile(r"\broad\s*(?:no\.?|number|#|-|:)?\s*\d|\brd\.?\s*#?\s*\d|রোড\s*(?:নং|নম্বর)?\s*[-:#]?\s*[\d০-৯]|"
+                             r"\bblock\s*[-:#]?\s*[a-z]\b|ব্লক|\bplot\s*(?:no\.?|number|#|-|:)\s*\d|প্লট\s*(?:নং|নম্বর)|"
+                             r"\bhouse\s*(?:no\.?|#|-|:)\s*\d|বাড়ি\s*নং|gulshan[\s-]*(?:0?[12]|one|two)\b|গুলশান[\s-]*[১২12]|"
+                             r"park\s*road|satmasjid|সাতমসজিদ|lake\s*road|gulshan\s*avenue|kemal\s*ataturk|\bcwn|\bcws|\bnw\s*\(", re.I)
+RAJUK_AREAS = {"gulshan": "road, block or plot number (Gulshan 1/2, road no.)", "banani": "road or block (Block A-L, road no.)",
+               "baridhara": "road or plot number in the Diplomatic Zone", "dhanmondi": "road number (Dhanmondi R/A road no.)",
+               "uttara": "RAJUK sector (1-18)"}
+
+
+def location_missing(r: dict) -> bool:
+    """Owner note 7 Dec: a lead in a RAJUK area qualifies only when it pins the property down (Uttara: its sector; Gulshan,
+    Banani, Baridhara DZ, Dhanmondi: road, block or plot number). Without it, and with no other town named (or it would have
+    been dropped), it may still qualify, so it goes out with a warning. Purbachal posts without a sector are already dropped."""
     from .scrape import RAJUK_UTTARA
-    return r.get("area") == "uttara" and not RAJUK_UTTARA.search(f"{r.get('title', '')} {r.get('snippet', '')}".lower())
+    area, text = r.get("area"), f"{r.get('title', '')} {r.get('snippet', '')}".lower()
+    if area == "uttara":
+        return not RAJUK_UTTARA.search(text)
+    return area in RAJUK_AREAS and not LOCATION_DETAIL.search(text)
+
+
+uttara_sector_missing = location_missing
 
 
 def flag(r: dict) -> str:
-    if uttara_sector_missing(r):
-        where = "the Facebook post" if "facebook" in (r.get("site", "") + r.get("url", "")).lower() else "the ad"
-        return (f"Uttara sector not stated in {where}: confirm it is inside RAJUK Uttara Model Town (sectors 1-18), "
-                f"not Diabari, Faydabad, Azampur or another town beside Uttara, before working it")
+    rest = _price_flag(r)
+    if not location_missing(r):
+        return rest
+    where = "the Facebook post" if "facebook" in (r.get("site", "") + r.get("url", "")).lower() else "the ad"
+    area = r["area"]
+    loc = (f"{area.capitalize()} {RAJUK_AREAS[area]} not stated in {where}: confirm the exact location inside the RAJUK area, "
+           f"and that it is not a land-share company or a project beside {area.capitalize()}, before working it")
+    return f"{loc}; {rest}" if rest else loc
+
+
+def _price_flag(r: dict) -> str:
     from .benchmark import assess
     a = assess(float(r.get("price_bdt") or 0) or None, float(r.get("size_sqft") or 0) or None, r.get("type", ""), r.get("area", ""),
                f"{r.get('title', '')} {r.get('snippet', '')}")

@@ -21,6 +21,9 @@ The daily scout reads this file. When an owner note asks for something listed he
   Rupayan City, Diabari, Faydabad, Azampur, Uttarkhan, Dakshinkhan, Turag, Baunia) are dropped unless a RAJUK sector is
   named. An Uttara lead qualifies only with its RAJUK sector named; one with no sector and no other town goes out
   with a "sector not stated" warning and a lower grade.
+- 2026-12-07: all RAJUK areas (to avoid land-share companies): a lead qualifies only when it pins the property down;
+  Uttara by sector, Gulshan / Banani / Baridhara DZ / Dhanmondi by road, block or plot number (Purbachal posts without a
+  sector are dropped). Without it, and with no other town named, it goes out with a warning and a lower grade.
 - 2026-12-07: "i extension" in a post from a Purbachal group means Bashundhara I Extension.
 
 Not possible: reading the whole Facebook post. Facebook needs a login, which the agents never do; the scout reads

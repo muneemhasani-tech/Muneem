@@ -292,7 +292,7 @@ def test_scout_seen_file_calls_and_drafts(tmp_path):
     assert [r["phone"] for r in calls] == ["017", "018", ""] and calls[0]["snippet"] == "owner direct"   # one call per number
     en, bn = scout.drafts(calls[0])
     assert "MRA Real Estate" in en and "গুলশান" in bn and "Flat sale" in en
-    assert scout.flag(row(price_bdt="", size_sqft="")) == "price missing - ask seller; size missing - ask seller"
+    assert scout.flag(row(price_bdt="", size_sqft="", title="Flat, Gulshan 2 Road 55")) == "price missing - ask seller; size missing - ask seller"
 
 
 def test_scout_fresh_mode_asks_google_for_the_last_day(tmp_path, monkeypatch):
@@ -914,9 +914,20 @@ def test_owner_note_7_dec_only_rajuk_purbachal_and_uttara():
     from property_finder import scout
     r = go("3 katha plot for sale at Uttara", "owner sale, 3 katha")  # no sector, no other town: kept with a warning
     assert r and scout.uttara_sector_missing({"area": "uttara", "title": r["title"], "snippet": r["snippet"]})
-    assert "sector not stated in the Facebook post" in scout.flag({"area": "uttara", "title": r["title"], "snippet": r["snippet"],
+    assert "(1-18) not stated in the Facebook post" in scout.flag({"area": "uttara", "title": r["title"], "snippet": r["snippet"],
                                                                     "site": "Facebook groups", "url": r["url"], "type": "land",
                                                                     "price_bdt": "", "size_sqft": ""})
     assert not scout.uttara_sector_missing({"area": "uttara", "title": "Flat at Uttara Sector 10", "snippet": ""})
     assert go("3 Katha Plot Sale at Sector 14, Uttara", "Road 16")["area"] == "uttara"
     assert go("1383 sqft 3 bed flat for sale in Uttara", "ready flat, lift, parking")["area"] == "uttara"  # a flat with no clue stays
+
+
+def test_owner_note_7_dec_rajuk_areas_need_road_block_or_plot():
+    from property_finder import scout
+    row = lambda a, t: {"area": a, "title": t, "snippet": "", "site": "Facebook groups", "url": "", "type": "land", "price_bdt": "", "size_sqft": ""}
+    assert scout.location_missing(row("gulshan", "5 katha land sale in Gulshan"))
+    assert "land-share" in scout.flag(row("gulshan", "5 katha land sale in Gulshan"))
+    for a, t in [("gulshan", "Gulshan 2, Road 71, 5 katha"), ("banani", "Banani Block L plot"), ("dhanmondi", "Dhanmondi Road 9/A flat"),
+                 ("baridhara", "Park Road, Baridhara DZ"), ("gulshan", "গুলশান ২ রোড নং ৫৫ প্লট")]:
+        assert not scout.location_missing(row(a, t)), t
+    assert not scout.location_missing(row("bashundhara", "5 katha plot"))  # Bashundhara is private, not RAJUK

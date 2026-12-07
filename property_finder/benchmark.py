@@ -131,8 +131,8 @@ def grade(r: dict) -> tuple[str, int, dict]:
         pts += 2
     if r.get("type") == "land" and GOVT_PLOT.search(text):
         pts += 1
-    from .scout import uttara_sector_missing
-    if uttara_sector_missing(r):
+    from .scout import location_missing
+    if location_missing(r):
         pts -= 2  # not yet qualified: the RAJUK sector is not stated
     return ("A" if pts >= 6 else "B" if pts >= 3 else "C"), pts, a
 
