@@ -931,3 +931,5 @@ def test_owner_note_7_dec_rajuk_areas_need_road_block_or_plot():
                  ("baridhara", "Park Road, Baridhara DZ"), ("gulshan", "গুলশান ২ রোড নং ৫৫ প্লট")]:
         assert not scout.location_missing(row(a, t)), t
     assert not scout.location_missing(row("bashundhara", "5 katha plot"))  # Bashundhara is private, not RAJUK
+    assert not scout.location_missing({**row("banani", "3000 sqft flat in Banani"), "type": "apartment"})  # flats: no warning
+    assert scout.location_missing({**row("uttara", "1500 sqft flat in Uttara"), "type": "apartment"})  # Uttara: sector for all

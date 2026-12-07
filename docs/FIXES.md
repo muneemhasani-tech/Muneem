@@ -22,7 +22,8 @@ The daily scout reads this file. When an owner note asks for something listed he
   named. An Uttara lead qualifies only with its RAJUK sector named; one with no sector and no other town goes out
   with a "sector not stated" warning and a lower grade.
 - 2026-12-07: all RAJUK areas (to avoid land-share companies): a lead qualifies only when it pins the property down;
-  Uttara by sector, Gulshan / Banani / Baridhara DZ / Dhanmondi by road, block or plot number (Purbachal posts without a
+  Uttara by sector (every type), Gulshan / Banani / Baridhara DZ / Dhanmondi land by road, block or plot number (flats
+  there get no warning) (Purbachal posts without a
   sector are dropped). Without it, and with no other town named, it goes out with a warning and a lower grade.
 - 2026-12-07: "i extension" in a post from a Purbachal group means Bashundhara I Extension.
 

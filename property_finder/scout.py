@@ -372,7 +372,8 @@ def location_missing(r: dict) -> bool:
     area, text = r.get("area"), f"{r.get('title', '')} {r.get('snippet', '')}".lower()
     if area == "uttara":
         return not RAJUK_UTTARA.search(text)
-    return area in RAJUK_AREAS and not LOCATION_DETAIL.search(text)
+    # owner 7 Dec: in Gulshan, Banani, Baridhara DZ and Dhanmondi only land is held to this (land-share companies sell land)
+    return area in RAJUK_AREAS and r.get("type") == "land" and not LOCATION_DETAIL.search(text)
 
 
 uttara_sector_missing = location_missing
