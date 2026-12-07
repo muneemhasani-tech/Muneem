@@ -34,6 +34,11 @@ Land, lakh taka per katha. Read listing by listing.
 | Uttara | 100 | 140–180 | 400 | sectors 14–17: 143–167, sector 10: 270; Turag "near Uttara" 27–95 |
 | Purbachal | 55 | 70–110 | 200 | RAJUK plots 57–135 (median about 86); private projects 15–32 |
 
+## Which Purbachal and Uttara leads count (owner note 7 Dec)
+Only government plots and flats in the RAJUK towns: Purbachal New Town (plots with a sector) and Uttara Model Town (sectors 1-18).
+Private towns beside them use the name as a keyword and are not our leads (`scrape.PRIVATE_PURBACHAL`, `scrape.PRIVATE_UTTARA`).
+Their prices are a second check: a Purbachal plot under 55 lakh a katha or an Uttara plot under 1 crore a katha is flagged.
+
 ## How a price is read
 1. **"Per katha" rate:** turned into the total when the text says "per katha / প্রতি কাঠা / করে কাঠা", or when the total is below any real price but makes sense as a per-katha rate. If the rate is written in the text and the stored total already equals rate × size, the total is kept.
 2. **"Per sqft" rate:** a flat price between ৳2,000 and ৳80,000 with "per sqft" in the text is multiplied by the size.

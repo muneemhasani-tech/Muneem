@@ -417,7 +417,7 @@ def test_crore_then_bare_lakh_figure():
 def test_weekly_summary_builds(tmp_path):
     import csv
     from property_finder import weekly, scout
-    rows = [{"date": f"2026-11-2{i % 3}", "area": a, "type": t, "title": f"{t} in {a}", "price_bdt": 20_000_000 if i % 2 else "",
+    rows = [{"date": f"2026-11-2{i % 3}", "area": a, "type": t, "title": f"{t} in {a} sector 4", "price_bdt": 20_000_000 if i % 2 else "",
              "size_sqft": 1500, "price_per_sqft": "", "gross_yield_pct": "", "phone": "01711111111" if i % 3 == 0 else "",
              "site": "Facebook groups", "url": f"https://x/{i}", "snippet": "", "query": "", "fingerprints": ""}
             for i, (a, t) in enumerate([("gulshan", "apartment"), ("uttara", "land"), ("banani", "house"), ("gulshan", "land")])]
@@ -895,3 +895,22 @@ def test_lead_grade_prefers_number_and_believable_price():
     a = b.grade({**base, "phone": "01700000000", "price_bdt": "45000000"})
     c = b.grade({**base, "phone": "", "price_bdt": "5000"})
     assert a[0] == "A" and a[1] > c[1] and c[2]["status"] == "token"
+
+
+def test_owner_note_7_dec_only_rajuk_purbachal_and_uttara():
+    """Owner note 7 Dec: private towns that borrow the name Purbachal or Uttara are not our leads; only RAJUK sectors."""
+    from property_finder import websearch
+    spec = {"id": "Facebook groups", "engine_label": "Google", "portals_ok": True}
+    go = lambda t, s: websearch.to_listing({"title": t, "snippet": s, "url": "https://www.facebook.com/groups/1/posts/2/"}, spec, "q", "x")
+    assert go("Purbachal Regent Town Plot Sale (B Block) 4 Katha", "Plot 15, Road AV-3, Block B, Sector 1") is None
+    assert go("3 Katha Plot Sale at Purbachal by Navana", "Navana Highland, beside Sector 29-30, 30 lakh per katha") is None
+    assert go("Army Jolshiri Abashon Sector-2, 5 Katha Plot Sale", "South face, 1.35 crore per katha") is None
+    assert go("5 katha plot for sale", "Only 10 minutes from RAJUK Purbachal New Town sector 30") is None
+    assert go("Rajuk Purbachal Sector-26, South Facing 3 Katha Plot Sell", "Road 312, allotted plot")["area"] == "purbachal"
+    assert go("3 Katha plot for sale in Sector 9, next to 300 feet road", "Rajuk Purbachal Sector 9, 3 katha")["area"] == "purbachal"
+    assert go("5 Katha Ready plot for sale at Priyanka City, Uttara", "Uttara, Dhaka") is None
+    assert go("Flat for sale in Rupayan City Uttara, 3 bed", "1600 sqft") is None
+    assert go("1100 sft flat sale at Faydabad, Uttara", "7th floor") is None
+    assert go("3 katha plot for sale at Uttara", "owner sale, 3 katha") is None  # a plot must name its RAJUK sector
+    assert go("3 Katha Plot Sale at Sector 14, Uttara", "Road 16")["area"] == "uttara"
+    assert go("1383 sqft 3 bed flat for sale in Uttara", "ready flat, lift, parking")["area"] == "uttara"  # a flat with no clue stays

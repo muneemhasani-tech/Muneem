@@ -15,6 +15,11 @@ The daily scout reads this file. When an owner note asks for something listed he
 - 2026-12-07: price benchmark rebuilt from our own 387 priced leads (docs/PRICE_BENCHMARK.md): land judged per katha,
   per-katha rates turned into totals, token prices ("৳5,000", the size typed as the price) read as "price on call",
   fringe places (Nadda, Turag, private Purbachal projects) named in a warning; leads graded A/B/C.
+- 2026-12-07: only RAJUK towns count. Purbachal = RAJUK Purbachal New Town plots with a sector; private towns that borrow
+  the name (Navana, Regent Town, Highland, Probashi Palli, Army Jolshiri, "minutes from Purbachal") are dropped even when a
+  sector is mentioned nearby. Uttara = RAJUK Uttara Model Town (sectors 1-18): private towns beside it (Priyanka/Runway City,
+  Rupayan City, Diabari, Faydabad, Azampur, Uttarkhan, Dakshinkhan, Turag, Baunia) are dropped unless a RAJUK sector is
+  named; an Uttara plot must name its sector. An Uttara flat with no place clue is kept.
 - 2026-12-07: "i extension" in a post from a Purbachal group means Bashundhara I Extension.
 
 Not possible: reading the whole Facebook post. Facebook needs a login, which the agents never do; the scout reads

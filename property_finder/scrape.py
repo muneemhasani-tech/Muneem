@@ -117,8 +117,27 @@ DIPLOMATIC = re.compile(r"diplomatic|ডিপ্লোমেটিক|কূট
 
 
 # Purbachal means the RAJUK Purbachal New Town (it has sectors); Purbachal American City, Jolshiri and "near Purbachal" posts are not it
-RAJUK_PURBACHAL = re.compile(r"rajuk|রাজউক|\bsec(?:tor)?\.?[\s#-]*\d|সেক্টর", re.I)
+RAJUK_PURBACHAL = re.compile(r"rajuk|রাজউক|\bsec(?:tor)?\.?[\s#-]*\d|\d+\s*(?:no\.?|number|নং|নম্বর)?\s*(?:sector|সেক্টর)|সেক্টর", re.I)
 NOT_RAJUK_PURBACHAL = re.compile(r"american city|\bpac\b|jolshiri|jalshiri|জলসিঁড়ি|জলসিড়ি|আমেরিকান", re.I)
+# Owner note 7 Dec: only government-allotted plots in RAJUK sectors are ours. Private housing companies name their own towns
+# after Purbachal or Uttara because they sit beside them ("Purbachal Highland", "Navana", "Probashi Palli", "Shetu Housing");
+# any such town or project name rules the post out unless the text also names a RAJUK sector.
+PRIVATE_PURBACHAL = re.compile(r"navana|নাভানা|regent|highland|probashi|প্রবাসী|green\s*city|smart\s*city|united\s*city|sunset|east\s*wood|"
+                               r"purbachal\s*(?:city|new\s*city|model\s*town|residential|housing)|metro\s*city|patharquary|kanchan|কাঞ্চন|"
+                               r"\w+\s+(?:housing|abashon|abason|আবাসন|হাউজিং|palli|পল্লী)\b|army|সেনা|minutes?\s+(?:drive|driving|from)|"
+                               r"near\s+(?:rajuk\s+)?purbachal|beside\s+(?:rajuk\s+)?purbachal|পূর্বাচলের\s*পাশে|বানিজ্য\s*মেলার\s*পাশে", re.I)
+PRIVATE_UTTARA = re.compile(r"rupayan\s*city|priyanka|runway\s*city|uttar\s*khan|উত্তরখান|উত্তরাখান|dakshinkhan|dakkhinkhan|dakhinkhan|দক্ষিণখান|"
+                            r"turag|তুরাগ|baunia|bawnia|pakuriya|faydabad|faidabad|ফায়দাবাদ|azampur|আজমপুর|kamarpara|abdullahpur|আব্দুল্লাহপুর|"
+                            r"ashkona|আশকোনা|prottasha|shetu\s*housing|ranavola|diabari|দিয়াবাড়ি|\w+\s+(?:housing|abashon|আবাসন)\b|"
+                            r"(?:near|beside|nearby)\s+uttara|উত্তরার\s*পাশে|runway\s*er\s*pashe", re.I)
+# a named private project or "minutes from Purbachal" stays out even when a sector is named ("Navana Highland, beside Sector 29")
+HARD_PRIVATE_PURBACHAL = re.compile(r"navana|নাভানা|regent|highland|probashi|প্রবাসী|green\s*city|smart\s*city|united\s*city|sunset|east\s*wood|"
+                                    r"metro\s*city|patharquary", re.I)
+LANDISH = re.compile(r"katha|kata|plot|\bland\b|জমি|প্লট|কাঠা", re.I)
+FLATISH = re.compile(r"\bflat|apartment|duplex|ফ্ল্যাট|ফ্লাট|\bbeds?\b|bedroom", re.I)
+RAJUK_SECTOR = re.compile(r"(?:rajuk|রাজউক).{0,40}?(?:sec(?:tor)?\.?[\s#-]*\d|সেক্টর)|(?:sec(?:tor)?\.?[\s#-]*\d|সেক্টর).{0,40}?(?:rajuk|রাজউক)", re.I | re.S)
+# RAJUK Uttara Model Town: sectors 1-18 (3rd phase = 15-18)
+RAJUK_UTTARA = re.compile(r"rajuk|রাজউক|\bsec(?:tor)?\.?[\s#=:-]*0?(?:[1-9]|1[0-8])(?!\d)|uttara[\s,-]*0?(?:[1-9]|1[0-8])(?![\d.,]|st|nd|rd|th)(?!\s*(?:sq|sft|katha|lakh|lac|cr|bed|floor|storey|tala))|সেক্টর|(?:3rd|third)\s*phase|তৃতীয়\s*পর্ব|model\s*town", re.I)
 # Gulshan/Banani name clashes: "Gulshan-Badda link road", Gudaraghat and Badda are other neighbourhoods
 # "Bashundhara Riverview" is a project in South Keraniganj, not Bashundhara R/A (owner note 6 Dec)
 NOT_BASHUNDHARA = re.compile(r"bashundhara\s*river\s*view|বসুন্ধরা\s*রিভার\s*ভিউ|keraniganj|কেরানীগঞ্জ", re.I)
@@ -133,7 +152,17 @@ def _valid(slug: str, low: str) -> bool:
     if slug == "baridhara":
         return not (NOT_DIPLOMATIC.search(low) and not DIPLOMATIC.search(low))
     if slug == "purbachal":
-        return bool(RAJUK_PURBACHAL.search(low)) and not NOT_RAJUK_PURBACHAL.search(low)
+        if HARD_PRIVATE_PURBACHAL.search(low) and not re.search(r"(?:rajuk|রাজউক)\s*purbachal\s*(?:new\s*town\s*)?,?\s*sec(?:tor)?\.?[\s#-]*\d", low):
+            return False  # a named private project, even beside a sector
+        if re.search(r"minutes?\s+(?:drive|driving)?\s*(?:way\s+)?(?:from|away\s+from)\s+(?:rajuk\s+)?purbachal|army|সেনা", low):
+            return False  # "10 minutes from RAJUK Purbachal": outside it
+        return bool(RAJUK_PURBACHAL.search(low)) and not NOT_RAJUK_PURBACHAL.search(low) and (
+            not PRIVATE_PURBACHAL.search(low) or bool(RAJUK_SECTOR.search(low))
+            or (not HARD_PRIVATE_PURBACHAL.search(low) and bool(re.search(r"(?<!beside )(?<!near )(?<!next to )\bsec(?:tor)?\.?[\s#-]*\d", low))))
+    if slug == "uttara":  # a private town beside Uttara is out unless a RAJUK sector is named; a plot must name its sector
+        if PRIVATE_UTTARA.search(low) and not (RAJUK_UTTARA.search(low) and not re.search(r"(?:near|beside|nearby)\s+uttara", low)):
+            return False
+        return bool(RAJUK_UTTARA.search(low)) or not (LANDISH.search(low) and not FLATISH.search(low))
     if slug in ("gulshan", "banani"):
         return not NOT_GULSHAN.search(low)
     if slug == "bashundhara":
