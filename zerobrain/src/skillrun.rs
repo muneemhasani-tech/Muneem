@@ -1,0 +1,296 @@
+//! Skill commands, phrase triggers and the schedule tick. Skills never get tools: native skills call the
+//! model with no tools and code enforces the rules; `claude` skills become ordinary queued Claude Code tasks
+//! (workspace allowlist and budgets still apply); `laptop` skills only remind the owner.
+
+use crate::daemon::Daemon;
+use crate::skills::lessons::Lessons;
+use crate::skills::posts::{self, PostLog, Rules};
+use crate::skills::visual;
+use crate::skills::Skill;
+use anyhow::{anyhow, Result};
+use chrono::{Duration, NaiveDate, Utc};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Held while a skill runs; a second run of the same skill is refused until it drops.
+struct RunGuard {
+    d: Arc<Daemon>,
+    name: String,
+}
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        self.d.skill_running.lock().unwrap().remove(&self.name);
+    }
+}
+
+const MAX_RETRIES: u32 = 3;
+const RETRY_AFTER_MINUTES: i64 = 5;
+
+impl Daemon {
+    fn begin_run(self: &Arc<Self>, name: &str) -> Result<RunGuard> {
+        if !self.skill_running.lock().unwrap().insert(name.to_string()) {
+            return Err(anyhow!("{name} is already running; wait for it to finish"));
+        }
+        Ok(RunGuard { d: self.clone(), name: name.to_string() })
+    }
+
+    fn local_today(&self) -> NaiveDate {
+        (Utc::now() + Duration::minutes(self.cfg.tz_offset_minutes as i64)).date_naive()
+    }
+
+    fn skill_named(&self, name: &str) -> Result<Skill> {
+        self.skills.lock().unwrap().get(name).cloned().ok_or_else(|| anyhow!("no skill '{name}' (see /skills)"))
+    }
+
+    pub async fn skill_command(self: &Arc<Self>, arg: &str) {
+        let (sub, rest) = match arg.split_once(char::is_whitespace) {
+            Some((a, b)) => (a, b.trim()),
+            None => (arg, ""),
+        };
+        match sub {
+            "" | "list" => {
+                let msg = self.skill_list();
+                self.say(&msg).await
+            }
+            "show" => {
+                let msg = match self.skill_named(rest) {
+                    Ok(s) => format!("{} (v{}, {})\n{}\n\n{}", s.meta.name, s.meta.version, s.meta.kind, s.meta.desc, s.body.chars().take(1800).collect::<String>()),
+                    Err(e) => e.to_string(),
+                };
+                self.say(&msg).await
+            }
+            "enable" | "disable" => {
+                let msg = match self.skill_named(rest) {
+                    Ok(s) if s.meta.schedule.is_none() => format!("{} has no schedule; run it with /skill {}", s.meta.name, s.meta.name),
+                    Ok(s) => {
+                        let on = sub == "enable";
+                        let mut st = self.skill_state.lock().unwrap();
+                        st.enabled.insert(s.meta.name.clone(), on);
+                        st.save();
+                        let sc = s.meta.schedule.as_ref().unwrap();
+                        if on {
+                            format!("✅ {} scheduled {} {} (UTC{:+}). It will not run twice a day.", s.meta.name, sc.days, sc.time, sc.tz_offset_minutes as f64 / 60.0)
+                        } else {
+                            format!("⏸ {} schedule off", s.meta.name)
+                        }
+                    }
+                    Err(e) => e.to_string(),
+                };
+                self.say(&msg).await
+            }
+            "lessons" => {
+                let msg = match self.skill_named(rest) {
+                    Ok(s) => {
+                        let all = Lessons::new(&s.dir).all();
+                        if all.is_empty() { "no notes yet".to_string() } else { all.iter().rev().take(12).rev().map(|n| format!("#{} [{}]{} {}", n.n, n.kind, if n.dropped { " (dropped)" } else { "" }, n.text)).collect::<Vec<_>>().join("\n") }
+                    }
+                    Err(e) => e.to_string(),
+                };
+                self.say(&msg).await
+            }
+            "lesson" | "drop" => {
+                let (name, tail) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((rest, ""));
+                let msg = match self.skill_named(name) {
+                    Ok(s) => {
+                        let l = Lessons::new(&s.dir);
+                        if sub == "lesson" {
+                            l.append(Utc::now(), "owner", tail).map(|n| format!("🧠 lesson #{n} saved for {name}")).unwrap_or_else(|e| format!("❌ {e}"))
+                        } else {
+                            match tail.trim_start_matches('#').parse::<u32>() {
+                                Ok(n) => match l.drop_note(n) { Ok(true) => format!("🗑 dropped #{n}"), Ok(false) => format!("no note #{n}"), Err(e) => format!("❌ {e}") },
+                                Err(_) => "usage: /skill drop <skill> <number>".to_string(),
+                            }
+                        }
+                    }
+                    Err(e) => e.to_string(),
+                };
+                self.say(&msg).await
+            }
+            name => self.run_skill_and_reply(name, rest, false).await,
+        }
+    }
+
+    fn skill_list(&self) -> String {
+        let reg = self.skills.lock().unwrap();
+        if reg.skills.is_empty() {
+            return "no skills installed".into();
+        }
+        let st = self.skill_state.lock().unwrap();
+        let mut lines: Vec<String> = reg
+            .skills
+            .iter()
+            .map(|s| {
+                let sched = match &s.meta.schedule {
+                    Some(sc) => format!(" · {} {} UTC{:+} {}", sc.days, sc.time, sc.tz_offset_minutes as f64 / 60.0, if st.is_enabled(&s.meta.name) { "ON" } else { "off" }),
+                    None => String::new(),
+                };
+                format!("{} [{}]{sched}\n  {}", s.meta.name, s.meta.kind, s.meta.desc)
+            })
+            .collect();
+        for w in &reg.warnings {
+            lines.push(format!("⚠️ {w}"));
+        }
+        lines.join("\n")
+    }
+
+    async fn say(&self, text: &str) {
+        self.reply_pub(text).await
+    }
+
+    pub async fn run_skill_and_reply(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) {
+        let msgs = match self.run_skill(name, args, from_phrase).await {
+            Ok(m) => m,
+            Err(e) => vec![format!("❌ {name}: {e}")],
+        };
+        for m in msgs {
+            self.say(&m).await;
+        }
+    }
+
+    /// Run one skill and return the Telegram messages to send.
+    pub async fn run_skill(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) -> Result<Vec<String>> {
+        let skill = self.skill_named(name)?;
+        let _guard = self.begin_run(name)?;
+        let today = self.local_today();
+        self.store.log("skill", crate::brain::store::Origin::Owner, &format!("{name} {}", if from_phrase { "(phrase)" } else { args }), true);
+        match skill.meta.kind.as_str() {
+            "native:posts" => {
+                let rules = Rules::from_params(&skill.meta.params)?;
+                let log = PostLog::new(&skill.dir);
+                let a = if from_phrase { "" } else { args };
+                let (sub, rest) = a.split_once(char::is_whitespace).map(|(x, y)| (x, y.trim())).unwrap_or((a, ""));
+                match sub {
+                    "" | "run" => {
+                        let lessons = Lessons::new(&skill.dir);
+                        let out = posts::run_daily(&*self.llm, &skill, &rules, &lessons, &log, today).await?;
+                        let ids = out.persist(&log, &lessons, Utc::now())?;
+                        let mut msgs = out.render(&rules, &ids);
+                        msgs.push(format!("📋 {}", out.finding()));
+                        Ok(msgs)
+                    }
+                    "log" => {
+                        let (id, kv) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                        log.set_metrics(id, kv)?;
+                        Ok(vec![format!("📈 logged metrics for {id}")])
+                    }
+                    "more" => {
+                        let mut it = rest.split_whitespace();
+                        let key = match it.next().map(str::to_lowercase).as_deref() {
+                            Some("x" | "twitter") => "x",
+                            Some("threads") => "threads",
+                            Some("linkedin" | "li") => "linkedin",
+                            _ => return Ok(vec![format!("usage: /skill {name} more x|threads|linkedin [count]")]),
+                        };
+                        let n: usize = it.next().and_then(|v| v.parse().ok()).unwrap_or(3).clamp(1, 10);
+                        let mut r = rules;
+                        r.platforms.retain(|p| p.key == key);
+                        let Some(p) = r.platforms.first_mut() else { return Ok(vec![format!("{name} has no '{key}' platform")]) };
+                        p.count = n;
+                        let lessons = Lessons::new(&skill.dir);
+                        let out = posts::run_daily(&*self.llm, &skill, &r, &lessons, &log, today).await?;
+                        let ids = out.persist(&log, &lessons, Utc::now())?;
+                        let mut msgs = out.render(&r, &ids);
+                        msgs.push(format!("📋 {}", out.finding()));
+                        Ok(msgs)
+                    }
+                    "weekly" => Ok(vec![posts::weekly_report(&rules, &log, today)]),
+                    _ => Ok(vec![format!("{name}: run | more x|threads|linkedin [n] | log <id> likes=N replies=N reposts=N leads=N | weekly")]),
+                }
+            }
+            "native:visual" => {
+                let ctx = visual::Ctx { skill: &skill, llm: &*self.llm, today, roots: &self.cfg.workspace_allowlist };
+                let a = if from_phrase { "help" } else { args };
+                match visual::run(&ctx, a).await? {
+                    visual::Out::Messages(m) => Ok(m),
+                    visual::Out::Review { directive, workspace } => {
+                        let id = self.delegate_in(&directive, &workspace).await?;
+                        Ok(vec![self.queued_msg_pub(&id).await])
+                    }
+                }
+            }
+            "claude" => {
+                let ws: PathBuf = skill
+                    .meta
+                    .workspace_env
+                    .as_deref()
+                    .and_then(|k| std::env::var(k).ok())
+                    .filter(|v| !v.trim().is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.cfg.default_workspace.clone());
+                if !crate::config::workspace_allowed(&ws, &self.cfg.workspace_allowlist) {
+                    return Err(anyhow!("workspace {} is not inside CLAUDE_WORKSPACE_ALLOWLIST", ws.display()));
+                }
+                let queued = self.skill_tasks.lock().unwrap().get(name).cloned();
+                if let Some(id) = queued {
+                    let live = crate::executor::load_retry(&*self.bridge).await.ok().and_then(|d| d.get(&id).map(|t| !matches!(t.status, crate::memory::markdown::Status::Completed | crate::memory::markdown::Status::Failed))).unwrap_or(false);
+                    if live {
+                        return Err(anyhow!("{name} is already queued or running as {id}; not queueing it twice"));
+                    }
+                }
+                let base = skill.meta.directive.clone().unwrap_or_else(|| format!("Use the {} skill.", skill.meta.name));
+                let extra = if from_phrase || args.is_empty() { String::new() } else { format!("\nOwner note: {args}") };
+                let rules = self.skills.lock().unwrap().shared_rules.clone();
+                let directive = if rules.is_empty() { format!("{base}{extra}") } else { format!("{base}{extra}\n\nShared rules:\n{rules}") };
+                let id = self.delegate_in(&directive, &ws).await?;
+                self.skill_tasks.lock().unwrap().insert(name.to_string(), id.clone());
+                Ok(vec![self.queued_msg_pub(&id).await])
+            }
+            "laptop" => Ok(vec![format!("💻 {}\n{}", skill.meta.name, skill.meta.directive.clone().unwrap_or_else(|| skill.meta.desc.clone()))]),
+            k => Err(anyhow!("unknown kind '{k}'")),
+        }
+    }
+
+    /// Fire due, enabled schedules. The day is marked before the run so a crash or slow run can't repeat it.
+    pub async fn tick_skills(self: &Arc<Self>) {
+        let now = Utc::now();
+        let due: Vec<String> = {
+            let reg = self.skills.lock().unwrap();
+            let mut st = self.skill_state.lock().unwrap();
+            let mut v = Vec::new();
+            for s in &reg.skills {
+                let Some(sc) = &s.meta.schedule else { continue };
+                if !st.is_enabled(&s.meta.name) || !sc.is_due(now, st.last(&s.meta.name)) {
+                    continue;
+                }
+                if self.skill_retry.lock().unwrap().get(&s.meta.name).is_some_and(|(_, after)| *after > now) {
+                    continue;
+                }
+                st.last_run.insert(s.meta.name.clone(), sc.local(now).date().to_string());
+                v.push(s.meta.name.clone());
+            }
+            if !v.is_empty() {
+                st.save();
+            }
+            v
+        };
+        for name in due {
+            let d = self.clone();
+            tokio::spawn(async move {
+                let msgs = match d.run_skill(&name, "", false).await {
+                    Ok(m) => {
+                        d.skill_retry.lock().unwrap().remove(&name);
+                        m
+                    }
+                    Err(e) => {
+                        // Un-mark the day so the next tick can retry (bounded: 3 tries, 5 min apart, and only
+                        // inside the schedule's own catch-up window).
+                        let attempts = d.skill_retry.lock().unwrap().get(&name).map_or(0, |(n, _)| *n) + 1;
+                        if attempts < MAX_RETRIES {
+                            d.skill_retry.lock().unwrap().insert(name.clone(), (attempts, Utc::now() + Duration::minutes(RETRY_AFTER_MINUTES)));
+                            let mut st = d.skill_state.lock().unwrap();
+                            st.last_run.remove(&name);
+                            st.save();
+                            vec![format!("❌ scheduled {name} failed: {e}\nRetrying in {RETRY_AFTER_MINUTES} min (try {attempts} of {MAX_RETRIES}).")]
+                        } else {
+                            d.skill_retry.lock().unwrap().remove(&name);
+                            vec![format!("❌ scheduled {name} failed {MAX_RETRIES} times: {e}\nGiving up for today. Run it by hand: /skill {name}")]
+                        }
+                    }
+                };
+                for m in msgs {
+                    d.say(&m).await;
+                }
+            });
+        }
+    }
+}
