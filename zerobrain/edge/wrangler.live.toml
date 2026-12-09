@@ -9,7 +9,7 @@ crons = ["* * * * *"]
 [[d1_databases]]
 binding = "DB"
 database_name = "zerobrain-edge-live"
-database_id = "SET_BY_CUTOVER"
+database_id = "7461147e-afe8-4fee-804e-3710bf288852"
 
 [ai]
 binding = "AI"

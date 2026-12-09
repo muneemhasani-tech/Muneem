@@ -42,6 +42,8 @@ npx wrangler d1 execute $D1 --remote -c $CFG --file schema.sql 2>&1 | grep -qiE 
 npx wrangler deploy -c $CFG 2>&1 | tee /dev/stderr | grep -q "Current Version" || die "deploy failed"
 URL=$(npx wrangler deployments list -c $CFG 2>/dev/null | grep -oE 'https://[a-z0-9.-]+workers\.dev' | head -1)
 [ -n "$URL" ] || URL="https://$(grep -E '^name' $CFG | cut -d'"' -f2).zerobrain-edge.workers.dev"
+# a new workers.dev address can take a minute or two to come online after its first deploy
+for i in $(seq 1 24); do curl -s -m 10 "$URL/health" | grep -q '"ok":true' && break; sleep 5; done
 curl -s -m 10 "$URL/health" | grep -q '"ok":true' || die "the live Worker does not answer at $URL/health"
 echo "live Worker: $URL"
 
