@@ -3,7 +3,7 @@
 Phase A of the dual-engine plan (laptop engines, hash memory, router). Owner decisions are dated.
 
 ## Decisions
-- **2026-12-09: no Oracle VM.** The owner cannot add a card. The always-on part is a Cloudflare Worker (`zerobrain-edge`, free plan): it is the only Telegram receiver, answers simple questions with Gemini (Workers AI as fallback) while the laptop is off, and holds commands/heavy jobs for the laptop. The laptop's zerobrain collects updates from the Worker's Telegram-compatible `getUpdates`. Steps 5-6 (VM) are replaced by this.
+- **2026-12-09: no Oracle VM.** The owner cannot add a card. The always-on part is a Cloudflare Worker (`zerobrain-edge`, free plan, code in `edge/`): it is the only Telegram receiver, answers simple questions with Gemini (Workers AI as fallback) while the laptop is off, and holds commands/heavy jobs for the laptop. The laptop's zerobrain collects updates from the Worker's Telegram-compatible `getUpdates`. Steps 5-6 (VM) are replaced by this.
 - **2026-12-09: laptop RAM gate changed.** Route to the laptop's llama-swap only when `reachable AND model_warm AND free_ram_mb >= LAPTOP_MIN_FREE_RAM_MB`, with `LAPTOP_MIN_FREE_RAM_MB = 1024` (was 2500). A warm model's ~1.5 GB is already counted as used, so the gate measures headroom; 1 GB keeps Windows from paging. Boundary tests use 1023 / 1024.
 - **2026-12-09: Gemini stays the primary writer for MRA posts and chat;** local models are the fallback and run background jobs.
 - **Self-improvement (Step 7) is Phase 2**, after the bot is live on the edge.

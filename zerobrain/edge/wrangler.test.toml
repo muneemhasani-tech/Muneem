@@ -1,0 +1,21 @@
+# Local simulation only: no Workers AI (needs an account), Telegram and the LLM point at test/mock.mjs.
+name = "zerobrain-edge-test"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zerobrain-edge-test"
+database_id = "00000000-0000-0000-0000-000000000001"
+
+[vars]
+TELEGRAM_API_BASE = "http://127.0.0.1:8799"
+LLM_BASE_URL = "http://127.0.0.1:8799/llm"
+LLM_MODEL = "mock"
+LLM_API_KEY = "test-llm-key"
+TELEGRAM_BOT_TOKEN = "123:TEST"
+TELEGRAM_USER_ID = "42"
+WEBHOOK_SECRET = "test-webhook-secret"
+EDGE_KEY = "test-edge-key"
+LAPTOP_TIMEOUT_S = "5"
+SWEEP_AFTER_S = "1"
