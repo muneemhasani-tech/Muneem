@@ -85,8 +85,9 @@ async function askLLM(env: Env, text: string): Promise<string> {
           const j: any = await r.json();
           const c = j?.choices?.[0]?.message?.content;
           if (typeof c === "string" && c.trim()) return c.trim();
-        } else if (r.status !== 429 && r.status < 500) {
-          break; // a 4xx other than rate limit will not get better on retry
+        } else {
+          console.log("primary LLM HTTP", r.status, (await r.text()).slice(0, 200));
+          if (r.status !== 429 && r.status < 500) break; // a 4xx other than rate limit will not get better on retry
         }
       } catch (e) {
         console.log("primary LLM error", String(e));
@@ -94,9 +95,15 @@ async function askLLM(env: Env, text: string): Promise<string> {
     }
   }
   if (env.AI) {
-    const out: any = await env.AI.run((env.WORKERS_AI_MODEL || "@cf/meta/llama-3.1-8b-instruct") as any, { messages } as any);
-    const c = out?.response;
-    if (typeof c === "string" && c.trim()) return c.trim();
+    try {
+      const out: any = await env.AI.run((env.WORKERS_AI_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast") as any, { messages } as any);
+      // older models answer { response }, newer ones the OpenAI shape
+      const c = typeof out?.response === "string" ? out.response : out?.choices?.[0]?.message?.content;
+      if (typeof c === "string" && c.trim()) return c.trim();
+      console.log("workers AI: empty response", JSON.stringify(out).slice(0, 200));
+    } catch (e) {
+      console.log("workers AI error", String(e).slice(0, 300));
+    }
   }
   throw new Error("no model available");
 }
@@ -137,7 +144,10 @@ async function answer(env: Env, updateId: number, inc: NonNullable<ReturnType<ty
     case "chat":
       try {
         const reply = await askLLM(env, inc.text);
-        if (isHoldReply(reply)) return hold();
+        if (isHoldReply(reply)) {
+          console.log("model chose HOLD");
+          return hold();
+        }
         return tgSend(env, `☁️ ${reply}`);
       } catch {
         return hold(); // nothing could answer: keep it for the laptop instead of losing it

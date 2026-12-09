@@ -17,7 +17,7 @@ binding = "AI"
 [vars]
 LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 LLM_MODEL = "gemini-3.5-flash"
-WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct"
+WORKERS_AI_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"  # 3.1-8b was retired 2026-05-30
 LAPTOP_TIMEOUT_S = "90"
 SWEEP_AFTER_S = "60"
 
