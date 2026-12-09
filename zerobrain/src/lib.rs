@@ -5,6 +5,7 @@ pub mod config;
 pub mod daemon;
 pub mod dispatch;
 pub mod executor;
+pub mod hashmem;
 pub mod llm;
 pub mod memory;
 pub mod notify;
