@@ -383,14 +383,53 @@ fn rss_kb() -> u64 {
     std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|l| l.starts_with("VmRSS")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok()).unwrap_or(0)
 }
 
-#[tokio::test]
-async fn soak_60_days_of_daily_runs_stay_fast_and_the_prompt_stays_bounded() {
+/// Time source for the soak test, so the timing rule can be checked with a fake clock in every
+/// profile while the real wall-clock check runs only in release builds.
+trait Clock {
+    fn now(&self) -> std::time::Duration;
+}
+
+struct RealClock(std::time::Instant);
+impl Clock for RealClock {
+    fn now(&self) -> std::time::Duration {
+        self.0.elapsed()
+    }
+}
+
+/// Advances a fixed step every time it is read.
+struct FakeClock {
+    t: std::cell::Cell<std::time::Duration>,
+    step: std::time::Duration,
+}
+impl Clock for FakeClock {
+    fn now(&self) -> std::time::Duration {
+        let v = self.t.get();
+        self.t.set(v + self.step);
+        v
+    }
+}
+
+/// The soak's time budget: 60 simulated days must finish within this (release build).
+const SOAK_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn within_budget(elapsed: std::time::Duration, budget: std::time::Duration) -> Result<(), String> {
+    if elapsed < budget {
+        Ok(())
+    } else {
+        Err(format!("60 simulated days took {elapsed:?} (limit {budget:?})"))
+    }
+}
+
+/// 60 daily runs; checks correctness and the bounded prompt/log, returns the elapsed time per `clock`.
+/// The clock is read once at the start and once per simulated day.
+async fn soak_60_days(clock: &dyn Clock) -> std::time::Duration {
     let (_d, reg) = bundled();
     let skill = reg.get("mra-written-posts").unwrap().clone();
     let dir = tempfile::tempdir().unwrap();
     let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
     let start = day("2026-10-01");
-    let t0 = std::time::Instant::now();
+    let t0 = clock.now();
+    let mut t = t0;
     let mut last_prompt = 0;
     for n in 0..60 {
         let today = start + Duration::days(n);
@@ -399,15 +438,45 @@ async fn soak_60_days_of_daily_runs_stay_fast_and_the_prompt_stays_bounded() {
         assert_eq!(out.accepted.len(), 13, "day {n}: {:?}", out.shortfall);
         out.persist(&log, &lessons, Utc::now()).unwrap();
         last_prompt = llm.prompts()[0].len();
+        t = clock.now();
     }
     assert_eq!(log.all().len(), 13 * 60);
     assert!(lessons.all().len() >= 120);
     assert!(last_prompt < 12_000, "prompt grew to {last_prompt} bytes after 60 days");
-    // unoptimised debug builds on a laptop run ~5-10x slower than release
-    let limit = std::time::Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 });
-    assert!(t0.elapsed() < limit, "60 simulated days took {:?} (limit {limit:?})", t0.elapsed());
     let size = std::fs::metadata(dir.path().join("posts_log.jsonl")).unwrap().len();
     assert!(size < 1_000_000, "60 days of log = {size} bytes");
+    t - t0
+}
+
+/// Real wall-clock budget: release builds only (debug builds are 5-10x slower and say nothing about production speed).
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+async fn soak_60_days_of_daily_runs_stay_fast_and_the_prompt_stays_bounded() {
+    let elapsed = soak_60_days(&RealClock(std::time::Instant::now())).await;
+    within_budget(elapsed, SOAK_BUDGET).unwrap();
+}
+
+/// Debug builds still run the full 60-day soak for correctness; only the wall-clock budget is skipped.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn soak_60_days_of_daily_runs_stay_correct_and_the_prompt_stays_bounded() {
+    let _ = soak_60_days(&RealClock(std::time::Instant::now())).await;
+}
+
+/// Mocked clock, both profiles: the soak measures through the clock (1 start read + 1 per day) and the
+/// budget rule passes just under the limit and fails at and over it.
+#[tokio::test]
+async fn soak_timing_rule_with_a_mocked_clock() {
+    let fake = FakeClock { t: std::cell::Cell::new(std::time::Duration::ZERO), step: std::time::Duration::from_millis(150) };
+    let elapsed = soak_60_days(&fake).await;
+    assert_eq!(elapsed, std::time::Duration::from_millis(150 * 60), "60 per-day reads after the start read");
+    assert!(within_budget(elapsed, SOAK_BUDGET).is_ok(), "9 s fake run is inside the 10 s budget");
+    let slow = FakeClock { t: std::cell::Cell::new(std::time::Duration::ZERO), step: std::time::Duration::from_millis(200) };
+    let e2 = soak_60_days(&slow).await;
+    assert_eq!(e2, SOAK_BUDGET + std::time::Duration::from_millis(2000));
+    assert!(within_budget(e2, SOAK_BUDGET).unwrap_err().contains("limit 10s"));
+    assert!(within_budget(SOAK_BUDGET - std::time::Duration::from_millis(1), SOAK_BUDGET).is_ok());
+    assert!(within_budget(SOAK_BUDGET, SOAK_BUDGET).is_err(), "exactly at the limit fails");
 }
 
 #[tokio::test]
