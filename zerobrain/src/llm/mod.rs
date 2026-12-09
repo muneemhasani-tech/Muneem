@@ -46,3 +46,23 @@ pub struct ChatRequest {
 pub trait LlmProvider: Send + Sync {
     async fn chat(&self, req: ChatRequest) -> Result<Message>;
 }
+
+/// The model endpoint answered `503` with `Retry-After` (llm-router: the laptop model is loading).
+/// Returned as-is (no silent retries) so the Telegram handler can tell the owner and retry once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColdStart {
+    pub retry_after_secs: u64,
+}
+
+impl std::fmt::Display for ColdStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "model is loading; retry after {} s", self.retry_after_secs)
+    }
+}
+
+impl std::error::Error for ColdStart {}
+
+/// `Some(seconds)` if this error (or anything it wraps) is a cold start.
+pub fn cold_start_of(e: &anyhow::Error) -> Option<u64> {
+    e.chain().find_map(|c| c.downcast_ref::<ColdStart>()).map(|c| c.retry_after_secs)
+}

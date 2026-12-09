@@ -101,6 +101,8 @@ pub async fn triage(llm: &dyn LlmProvider, text: &str) -> Route {
     };
     match llm.chat(req).await {
         Ok(m) => parse_classification(&m.content, text),
+        // model loading: answer it here, where the warming-up message and the one retry happen
+        Err(e) if crate::llm::cold_start_of(&e).is_some() => Route::SelfHandle,
         Err(_) => Route::Ask, // LLM down/throttled: don't guess
     }
 }

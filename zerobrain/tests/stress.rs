@@ -509,3 +509,86 @@ fn lesson_notes_are_capped_so_the_prompt_cannot_balloon() {
     assert!(picked.len() <= 3 && picked.iter().map(|n| n.text.len()).sum::<usize>() <= 600 + 64, "{}", picked.iter().map(|n| n.text.len()).sum::<usize>());
     let _ = (Path::new("."), Kind::Static);
 }
+
+// ================= cold start (llm-router 503 + Retry-After) =================
+
+/// Answers the first `cold` calls with a cold start (503 + Retry-After: 60), then normally.
+struct ColdLlm {
+    cold: usize,
+    calls: std::sync::Mutex<usize>,
+}
+
+#[async_trait::async_trait]
+impl zerobrain::llm::LlmProvider for ColdLlm {
+    async fn chat(&self, req: ChatRequest) -> anyhow::Result<zerobrain::llm::Message> {
+        let n = {
+            let mut c = self.calls.lock().unwrap();
+            *c += 1;
+            *c
+        };
+        if n <= self.cold {
+            return Err(anyhow::Error::new(zerobrain::llm::ColdStart { retry_after_secs: 60 }).context("LLM request failed"));
+        }
+        let reply = if req.json_mode { r#"{"route":"self","confidence":0.9}"# } else { "model is warm now" };
+        Ok(zerobrain::llm::Message::new("assistant", reply))
+    }
+}
+
+async fn cold_run(cold: usize) -> (Vec<String>, usize, std::time::Duration) {
+    let llm = Arc::new(ColdLlm { cold, calls: std::sync::Mutex::new(0) });
+    let e = env_full(|_| {}, &[], llm.clone());
+    let t0 = tokio::time::Instant::now();
+    let wall = std::time::Instant::now();
+    e.daemon.handle_text("how are the Bashundhara rates this week").await;
+    assert!(wall.elapsed() < std::time::Duration::from_secs(5), "must not really block for 60 s");
+    let calls = *llm.calls.lock().unwrap();
+    (e.said(), calls, t0.elapsed())
+}
+
+/// Stress Test 4: two consecutive 503 + Retry-After: "warming up…", one retry after Retry-After,
+/// then "still loading, try again shortly" with no third attempt and no hang.
+#[tokio::test(start_paused = true)]
+async fn stress4_cold_start_exhaustion_acks_retries_once_then_gives_up() {
+    // triage, first answer and the retry are all cold
+    let (said, calls, waited) = cold_run(usize::MAX).await;
+    assert_eq!(said, vec![zerobrain::daemon::WARMING_UP.to_string(), zerobrain::daemon::STILL_LOADING.to_string()]);
+    assert_eq!(calls, 3, "triage + first try + exactly one retry");
+    assert!(waited >= std::time::Duration::from_secs(60) && waited < std::time::Duration::from_secs(61), "waited Retry-After once: {waited:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_start_then_warm_answers_after_one_retry() {
+    let (said, calls, waited) = cold_run(2).await;
+    assert_eq!(said, vec![zerobrain::daemon::WARMING_UP.to_string(), "model is warm now".to_string()]);
+    assert_eq!(calls, 3);
+    assert!(waited >= std::time::Duration::from_secs(60));
+}
+
+#[tokio::test(start_paused = true)]
+async fn warm_model_never_says_warming_up() {
+    let (said, calls, waited) = cold_run(0).await;
+    assert_eq!(said, vec!["model is warm now".to_string()]);
+    assert_eq!(calls, 2);
+    assert!(waited < std::time::Duration::from_secs(1));
+}
+
+/// The HTTP client turns 503 + Retry-After into a ColdStart at once (one request, no silent retries).
+#[tokio::test]
+async fn openai_client_reports_503_retry_after_as_cold_start_without_retrying() {
+    use zerobrain::llm::LlmProvider;
+    use zerobrain::router::http;
+    let hits = Arc::new(std::sync::Mutex::new(0usize));
+    let h2 = hits.clone();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(http::serve(l, Arc::new(move |_req: http::Request| {
+        *h2.lock().unwrap() += 1;
+        async move { http::Response::error(503, "loading").with_header("Retry-After", "60") }
+    })));
+    let c = zerobrain::llm::openai_compat::OpenAiCompat::new(reqwest::Client::new(), &format!("http://{addr}/v1"), "k", "m").unwrap();
+    let t = std::time::Instant::now();
+    let err = c.chat(ChatRequest { messages: vec![zerobrain::llm::Message::new("user", "hi")], ..Default::default() }).await.unwrap_err();
+    assert_eq!(zerobrain::llm::cold_start_of(&err), Some(60));
+    assert_eq!(*hits.lock().unwrap(), 1);
+    assert!(t.elapsed() < std::time::Duration::from_secs(5));
+}

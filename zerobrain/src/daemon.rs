@@ -44,7 +44,12 @@ pub struct Daemon {
     pub rearm: Arc<tokio::sync::Notify>,
 }
 
-const HELP: &str = "Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+pub const WARMING_UP: &str = "⏳ warming up…";
+pub const STILL_LOADING: &str = "still loading, try again shortly";
+/// Never wait longer than this for one cold start, whatever Retry-After says.
+pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
+
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -257,9 +262,11 @@ impl Daemon {
         );
         let ctx = self.context_for(text);
         // Untrusted origin: stateless, and the broker limits it to `untrusted_ok` capabilities.
-        match self.agent.respond_once(&wrapped, &ctx).await {
+        let r = self.with_warmup(|| self.agent.respond_once(&wrapped, &ctx)).await;
+        match r {
             Ok(a) if !a.is_empty() => self.reply(&a).await,
             Ok(_) => self.reply("(no answer)").await,
+            Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
             Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}")).await,
         }
     }
@@ -276,10 +283,32 @@ impl Daemon {
 
     async fn do_self(&self, text: &str) {
         let ctx = self.context_for(text);
-        match self.agent.respond(text, &ctx).await {
+        let r = self.with_warmup(|| self.agent.respond(text, &ctx)).await;
+        match r {
             Ok(a) if !a.is_empty() => self.reply(&a).await,
             Ok(_) => self.reply("(no answer)").await,
+            Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
             Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,
+        }
+    }
+
+    /// Cold start (503 + Retry-After): tell the owner, wait Retry-After seconds (capped), try exactly once more.
+    /// A second cold start goes back to the caller, which says "still loading".
+    async fn with_warmup<T, F, Fut>(&self, f: F) -> Result<T>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        match f().await {
+            Err(e) => match crate::llm::cold_start_of(&e) {
+                Some(secs) => {
+                    self.reply(WARMING_UP).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(secs.min(MAX_WARMUP_WAIT_SECS))).await;
+                    f().await
+                }
+                None => Err(e),
+            },
+            ok => ok,
         }
     }
 

@@ -105,17 +105,18 @@ impl LlmProvider for OpenAiCompat {
                 Err(e) => return Err(anyhow::Error::new(e).context("LLM request failed")),
             };
             let status = resp.status();
+            let retry_after = resp.headers().get("retry-after").and_then(|h| h.to_str().ok()).and_then(|s| s.trim().parse::<u64>().ok());
+            // 503 + Retry-After is a cold start (llm-router): hand it to the caller instead of waiting here.
+            if status.as_u16() == 503 {
+                if let Some(secs) = retry_after {
+                    return Err(anyhow::Error::new(super::ColdStart { retry_after_secs: secs }));
+                }
+            }
             if status.as_u16() == 429 || status.is_server_error() {
                 if attempt == 4 {
                     return Err(anyhow!("LLM throttled/unavailable ({status}) after retries"));
                 }
-                let wait = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|h| h.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(delay)
-                    .min(30);
+                let wait = retry_after.unwrap_or(delay).min(30);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 delay *= 2;
                 continue;
