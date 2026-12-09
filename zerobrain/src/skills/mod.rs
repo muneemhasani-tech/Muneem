@@ -134,7 +134,7 @@ impl Registry {
             return None;
         }
         let words = |x: &str| -> Vec<String> { x.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).map(String::from).collect() };
-        const FILLER: &[&str] = &["hey", "hi", "please", "pls", "can", "could", "would", "you", "give", "me", "run", "make", "do", "the", "send", "write", "get", "i", "need", "want", "like", "to", "my", "us", "a", "now", "thanks", "thank", "thx", "again", "today", "for", "nine", "ok", "okay", "and", "then", "just"];
+        const FILLER: &[&str] = &["hey", "hi", "please", "pls", "can", "could", "would", "you", "give", "me", "run", "make", "do", "the", "send", "write", "get", "i", "need", "want", "like", "to", "my", "us", "a", "now", "thanks", "thank", "thx", "again", "today", "for", "mra", "ok", "okay", "and", "then", "just"];
         let ok_around = |x: &str| words(x).iter().all(|w| FILLER.contains(&w.as_str()));
         self.skills
             .iter()
@@ -148,10 +148,10 @@ impl Registry {
 /// Bundled skills, written into SKILLS_DIR on first boot (never overwriting the owner's edits).
 pub const BUNDLED: &[(&str, &str)] = &[
     ("_shared_rules.md", include_str!("../../skills/_shared_rules.md")),
-    ("nine-written-posts/skill.json", include_str!("../../skills/nine-written-posts/skill.json")),
-    ("nine-written-posts/SKILL.md", include_str!("../../skills/nine-written-posts/SKILL.md")),
-    ("nine-visual-posts/skill.json", include_str!("../../skills/nine-visual-posts/skill.json")),
-    ("nine-visual-posts/SKILL.md", include_str!("../../skills/nine-visual-posts/SKILL.md")),
+    ("mra-written-posts/skill.json", include_str!("../../skills/mra-written-posts/skill.json")),
+    ("mra-written-posts/SKILL.md", include_str!("../../skills/mra-written-posts/SKILL.md")),
+    ("mra-visual-posts/skill.json", include_str!("../../skills/mra-visual-posts/skill.json")),
+    ("mra-visual-posts/SKILL.md", include_str!("../../skills/mra-visual-posts/SKILL.md")),
     ("mra-property-scout/skill.json", include_str!("../../skills/mra-property-scout/skill.json")),
     ("mra-property-scout/SKILL.md", include_str!("../../skills/mra-property-scout/SKILL.md")),
     ("mra-weekly-manager/skill.json", include_str!("../../skills/mra-weekly-manager/skill.json")),

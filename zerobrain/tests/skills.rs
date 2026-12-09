@@ -16,7 +16,7 @@ use zerobrain::notify::Notifier;
 use zerobrain::scheduler::Scheduler;
 use zerobrain::skills::lessons::Lessons;
 use zerobrain::skills::posts::{self, Platform, Post, PostLog, Rules, Shape};
-use zerobrain::skills::visual::{self, Kind};
+use zerobrain::skills::visual::{self, Brand, Kind};
 use zerobrain::skills::{install_bundled, Registry};
 use zerobrain::state::State;
 
@@ -42,13 +42,13 @@ impl LlmProvider for Scripted {
 }
 
 fn x_post(i: usize) -> String {
-    format!("alpha{i} bravo{i} charlie{i} delta{i} echo{i} foxtrot{i}.")
+    format!("alpha{i} bravo{i} charlie{i} delta{i} echo{i} foxtrot{i}.\nmrarealestatebd.com")
 }
 fn threads_post(i: usize) -> String {
-    format!("hook{i} one{i} two{i} three{i}.\n\nblock{i} four{i} five{i} six{i} seven{i}.\n\nfinal{i} eight{i} nine{i} ten{i} eleven{i}.")
+    format!("hook{i} one{i} two{i} three{i}.\n\nblock{i} four{i} five{i} six{i} seven{i}.\n\nfinal{i} eight{i} niner{i} ten{i} eleven{i}.\n\nmrarealestatebd.com")
 }
 fn linkedin_post(i: usize) -> String {
-    format!("open{i} sharp{i} line{i} here{i}.\n\npara{i} about{i} zeta{i} detail{i} more{i}.\n\nanother{i} paragraph{i} on{i} eta{i} lesson{i}.\n\n#sales #leads #nine")
+    format!("open{i} sharp{i} line{i} here{i}.\n\npara{i} about{i} zeta{i} detail{i} more{i}.\n\nanother{i} paragraph{i} on{i} eta{i} lesson{i}.\n\nmrarealestatebd.com\n\n#dhaka #property #mra")
 }
 fn good_json() -> String {
     let arr = |f: &dyn Fn(usize) -> String, n: usize| (0..n).map(|i| serde_json::json!({"topic": format!("topic {i}"), "text": f(i)})).collect::<Vec<_>>();
@@ -111,17 +111,59 @@ fn platform_shapes() {
     // too few tags
     assert!(codes("Opening line.\n\nPara one.\n\n#one #two", "linkedin").contains(&"hashtags"));
     // hashtag in the body
-    assert!(codes("Opening #bad line.\n\nPara one.\n\n#sales #leads #nine", "linkedin").contains(&"hashtags"));
+    assert!(codes("Opening #bad line.\n\nPara one.\n\n#dhaka #property #mra", "linkedin").contains(&"hashtags"));
     // first line too long
-    assert!(codes(&format!("{}\n\nPara one.\n\n#sales #leads #nine", "w".repeat(160)), "linkedin").contains(&"weak_first_line"));
+    assert!(codes(&format!("{}\n\nPara one.\n\n#dhaka #property #mra", "w".repeat(160)), "linkedin").contains(&"weak_first_line"));
     // long paragraph
-    assert!(codes(&format!("Opening.\n\n{}\n\n#sales #leads #nine", "word ".repeat(100)), "linkedin").contains(&"long_paragraph"));
+    assert!(codes(&format!("Opening.\n\n{}\n\n#dhaka #property #mra", "word ".repeat(100)), "linkedin").contains(&"long_paragraph"));
 }
 
 #[test]
 fn similarity_catches_repeats() {
     assert!(posts::similarity("Reply to every lead within five minutes today", "Reply to every lead within five minutes always") > 0.6);
     assert!(posts::similarity(&x_post(1), &x_post(2)) < 0.6);
+}
+
+fn mra_rules() -> Rules {
+    let (_d, reg) = installed();
+    Rules::from_params(&reg.get("mra-written-posts").unwrap().meta.params).unwrap()
+}
+fn mra_codes(text: &str, key: &str) -> Vec<&'static str> {
+    let r = mra_rules();
+    let p = r.platforms.iter().find(|p| p.key == key).unwrap().clone();
+    posts::validate(&Post { platform: key.into(), topic: "t".into(), text: text.into() }, &p, &r).into_iter().map(|i| i.code).collect()
+}
+
+#[test]
+fn mra_rules_from_the_brand_settings() {
+    let r = mra_rules();
+    assert_eq!(r.brand, "MRA Real Estate");
+    assert!(r.hedges.is_empty());
+    let x = |t: &str| mra_codes(t, "x");
+    // a clean X post: statement, then link + tags
+    assert!(x("Same area. Same block. BDT 60 lakh vs BDT 1.1 crore.\nmrarealestatebd.com #Dhaka").is_empty(), "{:?}", x("Same area. Same block. BDT 60 lakh vs BDT 1.1 crore.\nmrarealestatebd.com #Dhaka"));
+    assert!(x("Same area. Same block. BDT 60 lakh vs BDT 1.1 crore.").contains(&"no_cta"));
+    assert!(x(&format!("{}\nmrarealestatebd.com", "word ".repeat(45))).contains(&"too_long"), "X limit is 220");
+    // banned words, including the stem catch on verify
+    for bad in ["Do your due diligence first.", "A premium tower.", "Always verify the deed.", "The deed is verified.", "Guaranteed returns.", "This plot will double.", "RAJUK approved plots.", "Clean title land.", "Developer markup is real.", "Buyers get ripped off."] {
+        assert!(x(&format!("{bad}\nmrarealestatebd.com")).contains(&"banned_word"), "{bad}");
+    }
+    // the required disclaimer passes, and unlocks a rate
+    assert!(x("Stamp duty is 1%. Rates can change. Verify before you pay.\nmrarealestatebd.com").is_empty(), "{:?}", x("Stamp duty is 1%. Rates can change. Verify before you pay.\nmrarealestatebd.com"));
+    assert!(x("Stamp duty is 1%.\nmrarealestatebd.com").contains(&"unverified_number"));
+    assert!(x("Returns of $5 a sqft. Rates can change. Verify before you pay.\nmrarealestatebd.com").contains(&"unverified_number"), "only rates are unlocked");
+    // Threads: no hashtags
+    let th = "Two years pass. Nothing moves.\n\nThe papers looked real.\n\nCheck khas status at the AC Land office.\n\nmrarealestatebd.com";
+    assert!(mra_codes(th, "threads").is_empty(), "{:?}", mra_codes(th, "threads"));
+    assert!(mra_codes(&format!("{th} #Dhaka"), "threads").contains(&"hashtags"));
+}
+
+#[test]
+fn shared_link_and_tags_do_not_make_posts_repeats() {
+    let a = "Price the unit, not the block.\nmrarealestatebd.com/property-calculator.html #Dhaka #RealEstate";
+    let b = "Check khas status first.\nmrarealestatebd.com/property-calculator.html #Dhaka #RealEstate";
+    assert!(posts::similarity(a, b) < 0.3, "{}", posts::similarity(a, b));
+    assert!(posts::similarity("Last price is 1.70cr. Final.", "Last price is 1.70cr. Final.") > 0.9);
 }
 
 #[test]
@@ -136,7 +178,7 @@ fn bad_rules_are_refused() {
 #[tokio::test]
 async fn run_daily_repairs_failures_and_reports() {
     let (_d, reg) = installed();
-    let skill = reg.get("nine-written-posts").unwrap().clone();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
     let dir = tempfile::tempdir().unwrap();
     let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
     // first pass: X post 0 has an em dash, X post 1 an invented number; everything else valid.
@@ -160,13 +202,13 @@ async fn run_daily_repairs_failures_and_reports() {
     // linkedin rendered one message each, plus header
     let msgs = out.render(&rules(), &ids);
     assert!(msgs.len() >= 1 + 1 + 1 + 3, "header, X, Threads, 3 LinkedIn: got {}", msgs.len());
-    assert!(msgs.iter().filter(|m| m.contains("#sales #leads #nine")).count() == 3);
+    assert!(msgs.iter().filter(|m| m.contains("#dhaka #property #mra")).count() == 3);
 }
 
 #[tokio::test]
 async fn run_daily_reports_shortfall_instead_of_hiding_it() {
     let (_d, reg) = installed();
-    let skill = reg.get("nine-written-posts").unwrap().clone();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
     let dir = tempfile::tempdir().unwrap();
     let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
     let bad = serde_json::json!({"x": [{"topic":"a","text":"It might work."}]}).to_string();
@@ -180,7 +222,7 @@ async fn run_daily_reports_shortfall_instead_of_hiding_it() {
 #[tokio::test]
 async fn run_daily_avoids_repeating_logged_posts() {
     let (_d, reg) = installed();
-    let skill = reg.get("nine-written-posts").unwrap().clone();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
     let dir = tempfile::tempdir().unwrap();
     let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
     let llm = Scripted::new(vec![], &good_json());
@@ -202,7 +244,7 @@ async fn model_failure_is_an_error_not_an_empty_success() {
         }
     }
     let (_d, reg) = installed();
-    let skill = reg.get("nine-written-posts").unwrap().clone();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
     let dir = tempfile::tempdir().unwrap();
     assert!(posts::run_daily(&Down, &skill, &rules(), &Lessons::new(dir.path()), &PostLog::new(dir.path()), day("2026-10-09")).await.is_err());
 }
@@ -255,24 +297,24 @@ fn image_size_and_count_checks() {
     let d = tempfile::tempdir().unwrap();
     png(&d.path().join("2026-10-09_social-to-purchase.png"), 1450, 1450);
     assert_eq!(visual::image_dims(&d.path().join("2026-10-09_social-to-purchase.png")).unwrap(), (1450, 1450));
-    let r = visual::check_dir(d.path(), Kind::Static, None, 1450).unwrap();
+    let r = visual::check_dir(d.path(), Kind::Static, None, 1450, 1450).unwrap();
     assert!(r.ok, "{:?}", r.lines);
     jpeg(&d.path().join("extra.jpg"), 1080, 1080);
     assert_eq!(visual::image_dims(&d.path().join("extra.jpg")).unwrap(), (1080, 1080));
-    let r = visual::check_dir(d.path(), Kind::Static, None, 1450).unwrap();
+    let r = visual::check_dir(d.path(), Kind::Static, None, 1450, 1450).unwrap();
     assert!(!r.ok, "two images for a static, one wrong size");
-    let r = visual::check_dir(d.path(), Kind::Carousel, Some(2), 1450).unwrap();
+    let r = visual::check_dir(d.path(), Kind::Carousel, Some(2), 1450, 1450).unwrap();
     assert!(!r.ok && r.lines.iter().any(|l| l.contains("1080x1080")));
     std::fs::write(d.path().join("junk.png"), b"not an image").unwrap();
-    assert!(!visual::check_dir(d.path(), Kind::Carousel, Some(3), 1450).unwrap().ok);
+    assert!(!visual::check_dir(d.path(), Kind::Carousel, Some(3), 1450, 1450).unwrap().ok);
     let empty = tempfile::tempdir().unwrap();
-    assert!(visual::check_dir(empty.path(), Kind::Static, None, 1450).is_err());
+    assert!(visual::check_dir(empty.path(), Kind::Static, None, 1450, 1450).is_err());
 }
 
 #[test]
 fn revise_finds_the_right_fix() {
-    assert!(!visual::revise("the text is cut off at the edges").is_empty());
-    assert!(!visual::revise("zzzz nonsense").is_empty());
+    assert!(!visual::revise("the text is cut off at the edges", &Brand::from_params(&serde_json::json!({}))).is_empty());
+    assert!(!visual::revise("zzzz nonsense", &Brand::from_params(&serde_json::json!({}))).is_empty());
 }
 
 fn brief_json() -> String {
@@ -292,7 +334,7 @@ fn brief_json() -> String {
 #[tokio::test]
 async fn visual_flow_brief_approve_prompt_and_check() {
     let (_d, reg) = installed();
-    let skill = reg.get("nine-visual-posts").unwrap().clone();
+    let skill = reg.get("mra-visual-posts").unwrap().clone();
     let ws = tempfile::tempdir().unwrap();
     let roots = vec![ws.path().canonicalize().unwrap()];
     let llm = Scripted::new(vec![], &brief_json());
@@ -309,16 +351,17 @@ async fn visual_flow_brief_approve_prompt_and_check() {
     let m = msgs(visual::run(&ctx, "approve today static").await.unwrap());
     assert!(m[0].contains("approved"));
     let own = msgs(visual::run(&ctx, "prompt today static own").await.unwrap());
-    assert!(own[0].contains("Design System"));
+    assert!(own[0].contains("brand rules are written into the prompt") && own[1].contains("BRAND RULES"));
     let client = msgs(visual::run(&ctx, "prompt today static client").await.unwrap());
     assert!(client[0].contains("Do NOT attach"));
     assert!(own[1] != client[1], "own and client prompts differ");
-    assert!(visual::run(&ctx, "prompt today static maybe").await.is_err());
+    let dflt = msgs(visual::run(&ctx, "prompt today static towers at dusk").await.unwrap());
+    assert!(dflt[1].contains("BRAND RULES") && dflt[1].contains("towers at dusk"), "own is the default mode and the notes are kept");
     // checks: folder must be inside the workspace roots
     let outside = tempfile::tempdir().unwrap();
     png(&outside.path().join("2026-10-09_x.png"), 1450, 1450);
     assert!(visual::run(&ctx, &format!("check {} static", outside.path().display())).await.is_err());
-    png(&ws.path().join("2026-10-09_speed.png"), 1450, 1450);
+    png(&ws.path().join("2026-10-09_speed.png"), 1080, 1350);
     let m = msgs(visual::run(&ctx, &format!("check {} static", ws.path().display())).await.unwrap());
     assert!(m[0].contains("passed"), "{m:?}");
     match visual::run(&ctx, &format!("review {} static today", ws.path().display())).await.unwrap() {
@@ -334,7 +377,7 @@ async fn visual_flow_brief_approve_prompt_and_check() {
 #[tokio::test]
 async fn visual_brief_for_missing_calendar_date_is_refused() {
     let (_d, reg) = installed();
-    let skill = reg.get("nine-visual-posts").unwrap().clone();
+    let skill = reg.get("mra-visual-posts").unwrap().clone();
     let llm = Scripted::new(vec![], &brief_json());
     let roots: Vec<PathBuf> = vec![];
     let ctx = visual::Ctx { skill: &skill, llm: &*llm, today: day("2026-10-09"), roots: &roots };
@@ -348,14 +391,14 @@ async fn visual_brief_for_missing_calendar_date_is_refused() {
 fn bundled_skills_load_and_are_valid() {
     let (_d, reg) = installed();
     assert!(reg.warnings.is_empty(), "{:?}", reg.warnings);
-    for n in ["nine-written-posts", "nine-visual-posts", "mra-property-scout", "mra-weekly-manager", "mra-chrome-helper", "mra-website-manager"] {
+    for n in ["mra-written-posts", "mra-visual-posts", "mra-property-scout", "mra-weekly-manager", "mra-chrome-helper", "mra-website-manager"] {
         assert!(reg.get(n).is_some(), "missing {n}");
     }
     assert!(!reg.shared_rules.is_empty());
     let scout = reg.get("mra-property-scout").unwrap();
     let sc = scout.meta.schedule.as_ref().unwrap();
     assert_eq!((sc.time.as_str(), sc.tz_offset_minutes), ("16:04", 360));
-    assert!(reg.index_text(250).contains("nine-written-posts"));
+    assert!(reg.index_text(250).contains("mra-written-posts"));
 }
 
 #[test]
@@ -363,7 +406,7 @@ fn install_never_overwrites_and_repairs_nothing_half_done() {
     let d = tempfile::tempdir().unwrap();
     let n = install_bundled(d.path()).unwrap();
     assert!(n >= 13, "a fresh install writes every file of every skill, got {n}");
-    let skill_md = d.path().join("nine-written-posts/SKILL.md");
+    let skill_md = d.path().join("mra-written-posts/SKILL.md");
     assert!(skill_md.exists() && std::fs::metadata(&skill_md).unwrap().len() > 100);
     std::fs::write(&skill_md, "my edits").unwrap();
     assert_eq!(install_bundled(d.path()).unwrap(), 0);
@@ -391,8 +434,8 @@ fn bad_skills_are_reported_not_loaded() {
 #[test]
 fn phrase_matching() {
     let (_d, reg) = installed();
-    assert_eq!(reg.match_phrase("hey give me posts for nine please").unwrap().meta.name, "nine-written-posts");
-    assert!(reg.match_phrase("/skill nine-written-posts give me posts for nine").is_none(), "slash commands are never phrase-matched");
+    assert_eq!(reg.match_phrase("hey give me posts for mra please").unwrap().meta.name, "mra-written-posts");
+    assert!(reg.match_phrase("/skill mra-written-posts give me posts for mra").is_none(), "slash commands are never phrase-matched");
     assert!(reg.match_phrase("what's the weather").is_none());
 }
 
@@ -464,14 +507,14 @@ impl Env {
 #[tokio::test]
 async fn phrase_trigger_runs_posts_without_triage() {
     let e = env_with(|_| {});
-    e.daemon.handle_text("give me posts for nine").await;
+    e.daemon.handle_text("give me posts for mra").await;
     let said = e.said();
     assert!(said.iter().any(|m| m.contains("Posts for")), "{said:?}");
-    assert!(said.iter().filter(|m| m.contains("#sales #leads #nine")).count() >= 1 || said.iter().filter(|m| m.contains("#")).count() >= 3, "{said:?}");
-    let log = PostLog::new(&e.skills_dir.join("nine-written-posts"));
+    assert!(said.iter().filter(|m| m.contains("#dhaka #property #mra")).count() >= 1 || said.iter().filter(|m| m.contains("#")).count() >= 3, "{said:?}");
+    let log = PostLog::new(&e.skills_dir.join("mra-written-posts"));
     assert_eq!(log.all().len(), 13);
     // running again the same day: model repeats itself, nothing new is accepted, owner is told
-    e.daemon.handle_text("/skill nine-written-posts").await;
+    e.daemon.handle_text("/skill mra-written-posts").await;
     assert_eq!(log.all().len(), 13);
 }
 
@@ -479,22 +522,22 @@ async fn phrase_trigger_runs_posts_without_triage() {
 async fn skill_commands_list_show_enable_lessons() {
     let e = env_with(|_| {});
     e.daemon.handle_text("/skills").await;
-    assert!(e.said().last().unwrap().contains("nine-written-posts") && e.said().last().unwrap().contains("off"));
-    e.daemon.handle_text("/skill enable nine-written-posts").await;
+    assert!(e.said().last().unwrap().contains("mra-written-posts") && e.said().last().unwrap().contains("off"));
+    e.daemon.handle_text("/skill enable mra-written-posts").await;
     assert!(e.said().last().unwrap().contains("scheduled"));
-    assert!(e.daemon.skill_state.lock().unwrap().is_enabled("nine-written-posts"));
+    assert!(e.daemon.skill_state.lock().unwrap().is_enabled("mra-written-posts"));
     // persisted on disk
-    assert!(std::fs::read_to_string(e.skills_dir.join("state.json")).unwrap().contains("nine-written-posts"));
-    e.daemon.handle_text("/skill disable nine-written-posts").await;
-    assert!(!e.daemon.skill_state.lock().unwrap().is_enabled("nine-written-posts"));
+    assert!(std::fs::read_to_string(e.skills_dir.join("state.json")).unwrap().contains("mra-written-posts"));
+    e.daemon.handle_text("/skill disable mra-written-posts").await;
+    assert!(!e.daemon.skill_state.lock().unwrap().is_enabled("mra-written-posts"));
     e.daemon.handle_text("/skill enable mra-chrome-helper").await;
-    e.daemon.handle_text("/skill show nine-visual-posts").await;
-    assert!(e.said().last().unwrap().contains("nine-visual-posts"));
-    e.daemon.handle_text("/skill lesson nine-written-posts open with a concrete scene").await;
+    e.daemon.handle_text("/skill show mra-visual-posts").await;
+    assert!(e.said().last().unwrap().contains("mra-visual-posts"));
+    e.daemon.handle_text("/skill lesson mra-written-posts open with a concrete scene").await;
     assert!(e.said().last().unwrap().contains("lesson #1"));
-    e.daemon.handle_text("/skill lessons nine-written-posts").await;
+    e.daemon.handle_text("/skill lessons mra-written-posts").await;
     assert!(e.said().last().unwrap().contains("concrete scene"));
-    e.daemon.handle_text("/skill drop nine-written-posts 1").await;
+    e.daemon.handle_text("/skill drop mra-written-posts 1").await;
     assert!(e.said().last().unwrap().contains("dropped"));
     e.daemon.handle_text("/skill nope").await;
     assert!(e.said().last().unwrap().contains("no skill"));
@@ -503,13 +546,13 @@ async fn skill_commands_list_show_enable_lessons() {
 #[tokio::test]
 async fn posts_log_and_weekly_via_command() {
     let e = env_with(|_| {});
-    e.daemon.handle_text("/skill nine-written-posts").await;
-    e.daemon.handle_text("/skill nine-written-posts log nonexistent likes=1").await;
+    e.daemon.handle_text("/skill mra-written-posts").await;
+    e.daemon.handle_text("/skill mra-written-posts log nonexistent likes=1").await;
     assert!(e.said().last().unwrap().contains("no post"));
-    let id = PostLog::new(&e.skills_dir.join("nine-written-posts")).all()[0].id.clone();
-    e.daemon.handle_text(&format!("/skill nine-written-posts log {id} likes=9 replies=2")).await;
+    let id = PostLog::new(&e.skills_dir.join("mra-written-posts")).all()[0].id.clone();
+    e.daemon.handle_text(&format!("/skill mra-written-posts log {id} likes=9 replies=2")).await;
     assert!(e.said().last().unwrap().contains("logged"));
-    e.daemon.handle_text("/skill nine-written-posts weekly").await;
+    e.daemon.handle_text("/skill mra-written-posts weekly").await;
     assert!(e.said().last().unwrap().contains("winners"));
 }
 
@@ -583,5 +626,5 @@ async fn schedule_before_its_time_does_not_fire() {
 async fn skill_index_reaches_the_fast_brain_context() {
     let e = env_with(|_| {});
     let ctx = e.daemon.context_for("anything");
-    assert!(ctx.contains("nine-written-posts"));
+    assert!(ctx.contains("mra-written-posts"));
 }

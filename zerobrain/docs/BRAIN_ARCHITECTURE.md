@@ -58,12 +58,12 @@ A skill is a folder: `skill.json` (name, kind, phrases, optional schedule, param
 | kind | what runs | who enforces the rules |
 |---|---|---|
 | `native:posts` | Fast Brain drafts X / Threads / LinkedIn posts, no tools | code: dashes, length, banned words, hedges, invented numbers, per-platform shape, repeats; failing drafts are replaced (max 2 rounds), shortfalls are reported |
-| `native:visual` | brief → approve → master prompt → revision prompts → image checks | code: brief format and grounding, approve-before-prompt, 1450x1450, slide count, folder inside workspace roots |
+| `native:visual` | brief → approve → master prompt → revision prompts → image checks | code: brief format and grounding, approve-before-prompt, brand size (MRA 1080x1350), slide count, folder inside workspace roots |
 | `claude` | queued as a normal Claude Code task in `$workspace_env`, shared MRA rules appended | the executor (allowlist, budget, timeout) |
 | `laptop` | a Telegram reminder only | n/a |
 
 Commands: `/skills`, `/skill <name> [args]`, `/skill show|enable|disable <name>`, `/skill lessons|lesson|drop <name> …`,
-`/skill nine-written-posts log <id> likes=N replies=N …` and `weekly`. Phrase triggers run before triage; slash commands never
+`/skill mra-written-posts log <id> likes=N replies=N …` and `weekly`. Phrase triggers run before triage; slash commands never
 phrase-match. Schedules carry their own UTC offset, a `not_before` floor and a catch-up window, fire once per local day (the day
 is marked before the run), and are opt-in. Each native run records one finding (what went wrong) and one lesson (what to do
 differently) that feed the next run's prompt; the owner can add or drop lessons by number.

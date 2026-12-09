@@ -1,6 +1,6 @@
 # Traceability: source documents → code → tests
 
-Sources: **WP** = Nine Written Posts Workflow, **SV** = Nine Statics & Carousels Workflow, **MRA** = MRA Agent Skills Playbook.
+Sources: **WP** = Written Posts Workflow, **SV** = Statics & Carousels Workflow (both run for MRA with MRA brand settings in each skill's `skill.json`), **MRA** = MRA Agent Skills Playbook.
 Run everything with `cargo test` (about 15 s, zero model tokens). `conformance.rs` = one test per rule, `stress.rs` = fuzz / clock / concurrency / hostile input / soak.
 
 Status: ✅ enforced by code and tested · 👤 a human check (the daemon lists it, cannot see it) · 🖥 happens outside zerobrain (needs your machine) · ⚠️ known limit.
@@ -17,9 +17,10 @@ Status: ✅ enforced by code and tested · 👤 a human check (the daemon lists 
 | Each LinkedIn post in its own copy box | `Outcome::render` | `wp_06` | ✅ |
 | Don't repeat last week's topics; lean on winners | `run_daily` avoid / winners lists | `wp_07`, soak | ✅ |
 | Posts log columns; weekly top 3 per platform; note posts that led to leads | `PostLog`, `weekly_report` | `wp_08` | ✅ |
-| "More 3 for LinkedIn" / "5 more for X" | `/skill nine-written-posts more <platform> [n]` | `wp_09` | ✅ |
-| Voice (Hormozi, Nine's words, contrast) and rules in every prompt | `SKILL.md`, `rules_text` | `wp_10` | ✅ sent; ⚠️ whether the model obeys is measured by the live eval |
-| Sounds like Nine; true; spread through the day; reply to first comments | footer text only | n/a | 👤 |
+| "More 3 for LinkedIn" / "5 more for X" | `/skill mra-written-posts more <platform> [n]` | `wp_09` | ✅ |
+| MRA voice (benchmarks, worked lines, legal wording) and every hard rule in every prompt | `SKILL.md`, `rules_text` | `wp_10` | ✅ sent; ⚠️ whether the model obeys is measured by the live eval |
+| MRA rules: banned words incl. legal ones, required disclaimer allowed and unlocks rates, link CTA on every post, no hashtags on Threads, X 220 | `validate` with `allowed_phrases`, `disclaimer`, `cta_required`, `hashtags: none` | `mra_rules_from_the_brand_settings` | ✅ |
+| Sounds like MRA; true; spread through the day; reply to first comments | footer text only | n/a | 👤 |
 
 ## Statics and carousels
 
@@ -29,11 +30,11 @@ Status: ✅ enforced by code and tested · 👤 a human check (the daemon lists 
 | Check the format first (Oct 10 was a video) | `blocking_problems` | `sv_05` | ✅ |
 | Stat needs its source; carousel slide count confirmed | `blocking_problems` | `sv_06` | ✅ |
 | Approve the text before any image | `prompt` requires `approved` | `sv_10` | ✅ |
-| Master prompt, own post: every block, one word in Cyber Green, palette hexes, fonts, logo, inset, silhouettes, 1450×1450 | `master_prompt` | `sv_01` | ✅ |
+| Master prompt, own post: every block, one word in the accent colour, palette hexes, must-appear colour, fonts, logo, footer (no phone number), inset, 1080×1350 | `master_prompt` | `sv_01`, `sv_03b` | ✅ |
 | Client concept: no PDF, no RULES block, references' style and colours, say what stays | `master_prompt` (Client) | `sv_02` | ✅ |
 | Carousel additions (one set, products, stickers, black/white/green only, every slide) | `master_prompt` | `sv_03` | ✅ |
 | All revision prompts (10 static + 5 carousel), one change per round, pick one of two images, start a new chat | `REVISIONS`, `revise` | `sv_04` | ✅ |
-| 1450×1450 on every image, one image per static, slide count = plan, date_topic file name | `check_dir` | `sv_09`, fuzz of headers | ✅ |
+| Brand size (MRA 1080×1350) on every image, one image per static, slide count = plan, date_topic file name | `check_dir` | `sv_09`, fuzz of headers | ✅ |
 | Final checks: spelling, fonts, colours, logo, hands, labels, consistency, swipe | `manual_checklist`, `review` (Claude looks) | `sv_08` | 👤 / 🖥 Claude review |
 | Image generation, references, Canva fixes, logging in the calendar | n/a | n/a | 🖥 ChatGPT, by hand |
 

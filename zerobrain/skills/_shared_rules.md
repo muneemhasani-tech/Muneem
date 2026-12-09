@@ -5,3 +5,7 @@ Rules every MRA skill follows:
 - Never edit associates.json, the CRM sheet or the Lead Desk reveals made by people.
 - Only agent-made files go in the workspace; nothing is moved or deleted from the owner's own files.
 - Every job ends by writing one finding (with a number) and one lesson to the ops ledger, and starts by reading yesterday's lesson.
+- Approval: everything external is a draft until the owner approves it. For batches, he approves one sample first, then the full batch.
+- Truth: every tax rate, fee, deadline or legal figure is checked against a primary source, or carries "Rates can change. Verify before you pay.", or is cut. No guaranteed returns, no price predictions. Never say RAJUK-approved or clean title unless the documents were checked. Developers are described neutrally.
+- Clients: no client names, testimonials or screenshots without written permission. Stories are anonymised, or framed as "Imagine...".
+- Private, never in posts, prompts, visuals or the repo: lead lists of any kind, the owner/deed database, client, seller and owner names, phone numbers and addresses, team members' personal details. No phone numbers in visuals.

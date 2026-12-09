@@ -57,13 +57,13 @@ impl LlmProvider for Failing {
 }
 
 pub fn x_post_s(salt: &str, i: usize) -> String {
-    format!("alpha{salt}{i} bravo{salt}{i} charlie{salt}{i} delta{salt}{i} echo{salt}{i} foxtrot{salt}{i}.")
+    format!("alpha{salt}{i} bravo{salt}{i} charlie{salt}{i} delta{salt}{i} echo{salt}{i} foxtrot{salt}{i}.\nmrarealestatebd.com")
 }
 pub fn threads_post_s(salt: &str, i: usize) -> String {
-    format!("hook{salt}{i} one{salt}{i} two{salt}{i} three{salt}{i}.\n\nblock{salt}{i} four{salt}{i} five{salt}{i} six{salt}{i} seven{salt}{i}.\n\nfinal{salt}{i} eight{salt}{i} nine{salt}{i} ten{salt}{i} eleven{salt}{i}.")
+    format!("hook{salt}{i} one{salt}{i} two{salt}{i} three{salt}{i}.\n\nblock{salt}{i} four{salt}{i} five{salt}{i} six{salt}{i} seven{salt}{i}.\n\nfinal{salt}{i} eight{salt}{i} niner{salt}{i} ten{salt}{i} eleven{salt}{i}.\n\nmrarealestatebd.com")
 }
 pub fn linkedin_post_s(salt: &str, i: usize) -> String {
-    format!("open{salt}{i} sharp{salt}{i} line{salt}{i} here{salt}{i}.\n\npara{salt}{i} about{salt}{i} zeta{salt}{i} detail{salt}{i} more{salt}{i}.\n\nanother{salt}{i} paragraph{salt}{i} on{salt}{i} eta{salt}{i} lesson{salt}{i}.\n\n#sales #leads #nine")
+    format!("open{salt}{i} sharp{salt}{i} line{salt}{i} here{salt}{i}.\n\npara{salt}{i} about{salt}{i} zeta{salt}{i} detail{salt}{i} more{salt}{i}.\n\nanother{salt}{i} paragraph{salt}{i} on{salt}{i} eta{salt}{i} lesson{salt}{i}.\n\nmrarealestatebd.com\n\n#dhaka #property #mra")
 }
 pub fn x_post(i: usize) -> String {
     x_post_s("", i)

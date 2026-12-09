@@ -155,7 +155,8 @@ impl Daemon {
         self.store.log("skill", crate::brain::store::Origin::Owner, &format!("{name} {}", if from_phrase { "(phrase)" } else { args }), true);
         match skill.meta.kind.as_str() {
             "native:posts" => {
-                let rules = Rules::from_params(&skill.meta.params)?;
+                let mut rules = Rules::from_params(&skill.meta.params)?;
+                rules.skill = name.to_string();
                 let log = PostLog::new(&skill.dir);
                 let a = if from_phrase { "" } else { args };
                 let (sub, rest) = a.split_once(char::is_whitespace).map(|(x, y)| (x, y.trim())).unwrap_or((a, ""));

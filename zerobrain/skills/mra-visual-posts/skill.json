@@ -1,0 +1,24 @@
+{
+  "name": "mra-visual-posts",
+  "version": 2,
+  "desc": "MRA's Instagram statics and carousels: calendar entry to approved brief, master prompt, revision prompts, final image checks.",
+  "kind": "native:visual",
+  "phrases": ["mra static", "mra carousel", "static brief", "carousel brief"],
+  "params": {
+    "brand": "MRA Real Estate",
+    "width": 1080,
+    "height": 1350,
+    "calendar_path": null,
+    "colors": "Navy #0B163E (background), White #FFFFFF (text) and Gold #C8922A (accent)",
+    "must_appear": "Navy #0B163E as the main background colour",
+    "accent": "Gold #C8922A",
+    "secondary_example": "",
+    "headline_font": "Playfair Display",
+    "body_font": "Poppins",
+    "logo": "white house mark with 'MRA' and 'REAL ESTATE', as a transparent cutout in the top-right corner with clear space around it; never recoloured",
+    "footer": "mrarealestatebd.com and contact@mrarealestatebd.com only, small, at the bottom; never a phone number",
+    "design_doc": null,
+    "style": "Clean, calm and trustworthy, like a serious property advisor. It must look graphically designed, not AI-generated. No clutter, no random stickers or extra shapes. Show real Dhaka property cues: buildings, plots, deeds, keys, maps.",
+    "avoid": "No phone numbers, no client names, no realistic human faces (use silhouettes, hands, documents or buildings). No flowcharts or graphs."
+  }
+}

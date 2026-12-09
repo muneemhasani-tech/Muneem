@@ -87,7 +87,7 @@ fn wp_05_platform_shapes() {
 #[tokio::test]
 async fn wp_06_linkedin_each_in_its_own_message() {
     let e = env_with(|_| {});
-    e.daemon.handle_text("give me posts for nine").await;
+    e.daemon.handle_text("give me posts for mra").await;
     let li = e.said().into_iter().filter(|m| m.starts_with("LinkedIn")).count();
     assert_eq!(li, 3);
     assert!(e.said().iter().filter(|m| m.starts_with("X:") || m.starts_with("Threads:")).count() == 2);
@@ -96,7 +96,7 @@ async fn wp_06_linkedin_each_in_its_own_message() {
 #[tokio::test]
 async fn wp_07_recent_topics_are_passed_as_do_not_repeat_and_winners_fed_back() {
     let (_d, reg) = bundled();
-    let skill = reg.get("nine-written-posts").unwrap().clone();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
     let dir = tempfile::tempdir().unwrap();
     let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
     let today = day("2026-10-09");
@@ -140,32 +140,34 @@ fn wp_08_log_has_the_documents_columns_and_weekly_top3_per_platform() {
 #[tokio::test]
 async fn wp_09_more_for_one_platform_only() {
     let e = env_with(|_| {});
-    e.daemon.handle_text("/skill nine-written-posts").await;
-    let before = PostLog::new(&e.skills_dir.join("nine-written-posts")).all().len();
+    e.daemon.handle_text("/skill mra-written-posts").await;
+    let before = PostLog::new(&e.skills_dir.join("mra-written-posts")).all().len();
     // the scripted model keeps returning the same day, so use a fresh model that returns new LinkedIn posts
     let more = serde_json::json!({"linkedin": (0..3).map(|i| serde_json::json!({"topic": format!("new li {i}"), "text": linkedin_post(100 + i)})).collect::<Vec<_>>()}).to_string();
     let e2 = env_full(|_| {}, &[], Scripted::new(vec![more], "{}"));
-    e2.daemon.handle_text("/skill nine-written-posts more linkedin 3").await;
-    let all = PostLog::new(&e2.skills_dir.join("nine-written-posts")).all();
+    e2.daemon.handle_text("/skill mra-written-posts more linkedin 3").await;
+    let all = PostLog::new(&e2.skills_dir.join("mra-written-posts")).all();
     assert_eq!(all.len(), 3);
     assert!(all.iter().all(|r| r.platform == "linkedin"));
     assert!(before == 13);
-    e2.daemon.handle_text("/skill nine-written-posts more tiktok").await;
+    e2.daemon.handle_text("/skill mra-written-posts more tiktok").await;
     assert!(e2.last().contains("usage"));
 }
 
 #[test]
 fn wp_10_voice_and_rules_reach_the_model_in_every_prompt() {
     let (_d, reg) = bundled();
-    let skill = reg.get("nine-written-posts").unwrap();
-    for w in ["Hormozi", "momentum", "founder-led", "phase next", "Weak brands chase customers"] {
+    let skill = reg.get("mra-written-posts").unwrap();
+    for w in ["Every deed checked", "khas", "Price the unit, not the block", "Last price is 1.70cr", "Same area. Same block", "Bashundhara"] {
         assert!(skill.body.contains(w), "SKILL.md must carry the voice: {w}");
     }
-    let msgs = posts::build_daily_prompt(skill, &rules(), &[], &[], &[]);
+    let r = Rules::from_params(&skill.meta.params).unwrap();
+    let msgs = posts::build_daily_prompt(skill, &r, &[], &[], &[]);
     let all: String = msgs.iter().map(|m| m.content.clone()).collect();
-    for w in ["NO em dashes", "280", "500", "hashtags", "made-up statistics", "client results", "Never use", "might"] {
+    for w in ["posts for MRA Real Estate", "NO em dashes", "221", "501", "No hashtags at all on: Threads", "made-up statistics", "client results", "Never use", "premium", "mrarealestatebd.com", "Rates can change. Verify before you pay.", "never invent a price"] {
         assert!(all.contains(w), "prompt missing {w}");
     }
+    assert!(!all.contains("No hedging (") && !all.contains("Nine"), "empty hedges list prints nothing");
 }
 
 // ================= Statics & carousels =================
@@ -186,40 +188,63 @@ fn carousel_brief() -> Brief {
     Brief { slides: (1..=3).map(|i| Slide { headline: format!("Slide {i} headline"), points: "p".into(), look: "l".into(), audience_thought: "a".into(), meaning: "m".into() }).collect(), ..brief() }
 }
 
+fn mra_brand() -> Brand {
+    let (_d, reg) = bundled();
+    let mut b = Brand::from_params(&reg.get("mra-visual-posts").unwrap().meta.params);
+    b.skill = "mra-visual-posts".into();
+    b
+}
+
 #[test]
 fn sv_01_own_static_prompt_has_every_block_from_the_document() {
-    let p = visual::master_prompt(Kind::Static, Mode::Own, &brief(), "zoomed full-bleed cans, 3x3 grid", &Brand::from_params(&serde_json::json!({})));
+    let p = visual::master_prompt(Kind::Static, Mode::Own, &brief(), "zoomed full-bleed towers, 3x3 grid", &mra_brand());
     for w in [
-        "Create an Instagram static post for nine", "use exactly this text, nothing else", "Headline: Social isn't just where people discover drinks. (make one key word Cyber Green)", "Subline", "Points: 1. SEE", "5. BUY",
-        "Key statement", "Stat: +18.2% YoY", "source: NIQ", "zoomed full-bleed cans", "Clean, minimal, premium", "not AI-generated", "human silhouettes", "RULES", "#000000", "#FFFFFF", "#C5DA01",
-        "ONE secondary colour", "one large flat shape", "Cyber Green must appear", "Gabarito", "Aribau", "No serif or italic", "top-right", "inset from the edges", "1450 x 1450", "1:1", "every element has a meaning",
+        "Create an Instagram static post for MRA Real Estate", "use exactly this text, nothing else", "Headline: Social isn't just where people discover drinks. (make one key word Gold #C8922A)", "Subline", "Points: 1. SEE", "5. BUY",
+        "Key statement", "Stat: +18.2% YoY", "source: NIQ", "zoomed full-bleed towers", "not AI-generated", "silhouettes", "BRAND RULES", "#0B163E", "#FFFFFF", "#C8922A",
+        "No other colours", "Navy #0B163E as the main background colour must appear", "Playfair Display", "Poppins", "top-right", "MRA", "REAL ESTATE",
+        "Footer: mrarealestatebd.com and contact@mrarealestatebd.com only", "never a phone number", "No phone numbers", "inset from the edges", "1080 x 1350 px, 4:5 portrait", "every element has a meaning",
     ] {
         assert!(p.contains(w), "own static prompt missing '{w}':\n{p}");
+    }
+    for w in ["serif or italic", "1:1", "Cyber Green", "nine", "Gabarito", "Design System", "attached"] {
+        assert!(!p.contains(w) || (w == "attached" && p.contains("attached references")), "own prompt must not carry '{w}':\n{p}");
     }
 }
 
 #[test]
-fn sv_02_client_prompt_has_no_rules_block_and_no_nine_palette() {
-    let p = visual::master_prompt(Kind::Static, Mode::Client, &brief(), "", &Brand::from_params(&serde_json::json!({})));
-    assert!(!p.contains("RULES") && !p.contains("#C5DA01") && !p.contains("Gabarito") && !p.contains("Design System"), "{p}");
+fn sv_02_client_prompt_has_no_rules_block_and_no_brand_palette() {
+    let p = visual::master_prompt(Kind::Static, Mode::Client, &brief(), "", &mra_brand());
+    assert!(!p.contains("RULES") && !p.contains("#0B163E") && !p.contains("Playfair") && !p.contains("Footer:"), "{p}");
     assert!(p.contains("CLIENT CONCEPT") && p.contains("must stay the same") && p.contains("references' style and colours"));
-    assert!(!p.contains("key word Cyber Green"));
+    assert!(!p.contains("key word Gold"));
 }
 
 #[test]
 fn sv_03_carousel_prompt_additions() {
-    let own = visual::master_prompt(Kind::Carousel, Mode::Own, &carousel_brief(), "", &Brand::from_params(&serde_json::json!({})));
-    for w in ["Create all 3 slides", "as one set", "same style, colours, fonts and logo position", "Show the products", "stickers", "only black, white and Cyber Green", "for every slide", "Slide 3"] {
+    let own = visual::master_prompt(Kind::Carousel, Mode::Own, &carousel_brief(), "", &mra_brand());
+    for w in ["Create all 3 slides", "as one set", "same style, colours, fonts and logo position", "visual that expresses it", "strictly from the brand rules", "for every slide", "Slide 3"] {
         assert!(own.contains(w), "carousel prompt missing '{w}'");
     }
-    let client = visual::master_prompt(Kind::Carousel, Mode::Client, &carousel_brief(), "", &Brand::from_params(&serde_json::json!({})));
-    assert!(!client.contains("only black, white and Cyber Green") && !client.contains("RULES"));
+    let client = visual::master_prompt(Kind::Carousel, Mode::Client, &carousel_brief(), "", &mra_brand());
+    assert!(!client.contains("strictly from the brand rules") && !client.contains("RULES"));
+}
+
+#[test]
+fn sv_03b_neutral_defaults_carry_no_old_brand() {
+    let b = Brand::from_params(&serde_json::json!({}));
+    let p = visual::master_prompt(Kind::Static, Mode::Own, &brief(), "", &b);
+    for w in ["nine", "Cyber Green", "Gabarito", "Aribau", "#C5DA01", "key word"] {
+        assert!(!p.to_lowercase().contains(&w.to_lowercase()), "default prompt carries '{w}'");
+    }
+    assert!(p.contains("1080 x 1080 px, 1:1 square"));
+    let sq = Brand::from_params(&serde_json::json!({"size": 1450}));
+    assert!(sq.size_text() == "1450 x 1450 px, 1:1 square");
 }
 
 #[test]
 fn sv_04_every_revision_prompt_in_the_document_is_reachable_by_its_problem() {
     for (q, expect) in [
-        ("it changed the shoe I wanted kept", "changed things"),
+        ("it changed the building I wanted kept", "changed things"),
         ("this looks messy and crowded", "messy"),
         ("the layout feels plain", "plain"),
         ("the grid needs rhythm", "rhythm"),
@@ -229,13 +254,14 @@ fn sv_04_every_revision_prompt_in_the_document_is_reachable_by_its_problem() {
         ("something is in the wrong place, the logo", "wrong place"),
         ("the faces look AI-made", "Faces"),
         ("the points are unclear", "unclear"),
-        ("the poster looks torn and off-white", "poster"),
+        ("the card frame looks off", "card or frame"),
         ("slides look the same", "slides look the same"),
         ("it looks busy, make it classy", "busy"),
         ("lock the style", "lock"),
         ("it turned into a menu", "menu"),
+        ("the footer shows a phone number", "Footer"),
     ] {
-        let r = visual::revise(q);
+        let r = visual::revise(q, &mra_brand());
         assert!(r.contains(expect), "'{q}' -> {r}");
         assert!(r.contains("ONE thing per round"), "every answer repeats the one-change rule");
     }
@@ -244,7 +270,7 @@ fn sv_04_every_revision_prompt_in_the_document_is_reachable_by_its_problem() {
 #[tokio::test]
 async fn sv_05_wrong_format_day_is_refused_and_nothing_is_saved() {
     let (d, reg) = bundled();
-    let skill = reg.get("nine-visual-posts").unwrap().clone();
+    let skill = reg.get("mra-visual-posts").unwrap().clone();
     let video = serde_json::json!({"format_found":"video","idea":"i","headline":"H","slides":[]}).to_string();
     let llm = Scripted::new(vec![], &video);
     let roots = vec![];
@@ -253,7 +279,7 @@ async fn sv_05_wrong_format_day_is_refused_and_nothing_is_saved() {
         visual::Out::Messages(m) => assert!(m[0].contains("Cannot make a brief") && m[0].contains("video"), "{m:?}"),
         _ => panic!(),
     }
-    assert!(!d.path().join("nine-visual-posts/work").exists() || std::fs::read_dir(d.path().join("nine-visual-posts/work")).unwrap().count() == 0);
+    assert!(!d.path().join("mra-visual-posts/work").exists() || std::fs::read_dir(d.path().join("mra-visual-posts/work")).unwrap().count() == 0);
 }
 
 #[test]
@@ -283,13 +309,13 @@ fn sv_07_invented_copy_is_flagged_against_the_calendar() {
 
 #[test]
 fn sv_08_final_checklists_cover_the_documents_items() {
-    let s = visual::manual_checklist(Kind::Static);
-    for w in ["100% zoom", "spelled", "stat and its source", "Gabarito", "Cyber Green", "secondary colour", "top-right", "inset", "warped hands", "silhouettes", "Canva/Figma"] {
+    let s = visual::manual_checklist(Kind::Static, &mra_brand());
+    for w in ["100% zoom", "spelled", "price or rate", "Playfair Display", "Poppins", "Navy #0B163E", "No other colours", "top-right", "inset", "no phone number anywhere", "contact@mrarealestatebd.com", "warped hands", "realistic faces", "client names", "Canva/Figma"] {
         assert!(s.contains(w), "static checklist missing '{w}'");
     }
     assert!(!s.contains("swipe"));
-    let c = visual::manual_checklist(Kind::Carousel);
-    for w in ["same poster shape", "no slide in a different style", "sources shown", "swipe through all slides"] {
+    let c = visual::manual_checklist(Kind::Carousel, &mra_brand());
+    for w in ["same card shape", "no slide in a different style", "sources shown", "swipe through all slides"] {
         assert!(c.contains(w), "carousel checklist missing '{w}'");
     }
 }
@@ -297,28 +323,28 @@ fn sv_08_final_checklists_cover_the_documents_items() {
 #[test]
 fn sv_09_size_count_naming() {
     let d = tempfile::tempdir().unwrap();
-    png(&d.path().join("2026-10-09_social-to-purchase.png"), 1450, 1450);
-    let r = visual::check_dir(d.path(), Kind::Static, None, 1450).unwrap();
+    png(&d.path().join("2026-10-09_social-to-purchase.png"), 1080, 1350);
+    let r = visual::check_dir(d.path(), Kind::Static, None, 1080, 1350).unwrap();
     assert!(r.ok && !r.lines.iter().any(|l| l.contains("name it")));
     std::fs::rename(d.path().join("2026-10-09_social-to-purchase.png"), d.path().join("final.png")).unwrap();
-    let r = visual::check_dir(d.path(), Kind::Static, None, 1450).unwrap();
+    let r = visual::check_dir(d.path(), Kind::Static, None, 1080, 1350).unwrap();
     assert!(r.lines.iter().any(|l| l.contains("name it like")), "date_topic naming is suggested");
     let c = tempfile::tempdir().unwrap();
     for i in 1..=3 {
-        png(&c.path().join(format!("slide{i}.png")), 1450, 1450);
+        png(&c.path().join(format!("slide{i}.png")), 1080, 1350);
     }
-    assert!(visual::check_dir(c.path(), Kind::Carousel, Some(3), 1450).unwrap().ok);
-    assert!(!visual::check_dir(c.path(), Kind::Carousel, Some(4), 1450).unwrap().ok, "slide count must match the approved plan");
-    png(&c.path().join("slide2.png"), 1450, 1080);
-    let r = visual::check_dir(c.path(), Kind::Carousel, Some(3), 1450).unwrap();
-    assert!(!r.ok && r.lines.iter().any(|l| l.contains("slide2.png") && l.contains("1450x1080")), "every slide is checked: {:?}", r.lines);
+    assert!(visual::check_dir(c.path(), Kind::Carousel, Some(3), 1080, 1350).unwrap().ok);
+    assert!(!visual::check_dir(c.path(), Kind::Carousel, Some(4), 1080, 1350).unwrap().ok, "slide count must match the approved plan");
+    png(&c.path().join("slide2.png"), 1080, 1080);
+    let r = visual::check_dir(c.path(), Kind::Carousel, Some(3), 1080, 1350).unwrap();
+    assert!(!r.ok && r.lines.iter().any(|l| l.contains("slide2.png") && l.contains("1080x1080") && l.contains("1080x1350")), "every slide is checked: {:?}", r.lines);
 }
 
 #[tokio::test]
 async fn sv_10_approval_comes_before_images() {
     let e = env_full(|_| {}, &[], Scripted::new(vec![], &serde_json::json!({"format_found":"static","headline":"Reply fast","idea":"i"}).to_string()));
-    e.daemon.handle_text("/skill nine-visual-posts brief static 2026-10-09 Oct 9 Static: Reply fast").await;
-    e.daemon.handle_text("/skill nine-visual-posts prompt 2026-10-09 static own").await;
+    e.daemon.handle_text("/skill mra-visual-posts brief static 2026-10-09 Oct 9 Static: Reply fast").await;
+    e.daemon.handle_text("/skill mra-visual-posts prompt 2026-10-09 static own").await;
     assert!(e.last().contains("approve the brief text first"), "{}", e.last());
 }
 
@@ -418,7 +444,7 @@ fn mra_09_by_hand_phrases_from_the_playbook() {
     assert_eq!(reg.match_phrase("run the scout").unwrap().meta.name, "mra-property-scout");
     assert_eq!(reg.match_phrase("reveal today's numbers").unwrap().meta.name, "mra-chrome-helper");
     assert!(reg.match_phrase("today's posts were bad").is_none() && reg.match_phrase("todays posts were bad, rewrite them").is_none());
-    assert!(reg.match_phrase("please give me posts for nine now").is_some() && reg.match_phrase("today's posts").is_some());
+    assert!(reg.match_phrase("please give me posts for mra now").is_some() && reg.match_phrase("today's posts").is_some());
     assert!(reg.match_phrase("what did the property scout find about Gulshan prices?").is_none(), "a question that merely mentions it is not a command");
     let _: Option<NaiveDate> = None;
     let _ = Arc::new(0);
