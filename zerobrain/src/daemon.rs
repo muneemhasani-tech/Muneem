@@ -83,6 +83,13 @@ impl Daemon {
     /// each under its own token budget (see `brain::context`).
     pub fn context_for(&self, query: &str) -> String {
         let mut text = assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &Budgets::default()).text;
+        let grounding = crate::brain::reference::grounding_for(&self.cfg.data_dir, query);
+        if !grounding.is_empty() {
+            text.push_str("
+
+");
+            text.push_str(&grounding);
+        }
         let idx = self.skills.lock().unwrap().index_text(250);
         if !idx.is_empty() {
             text.push_str("\n\n## Skills you can point the owner to\n");

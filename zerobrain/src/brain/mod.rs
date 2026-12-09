@@ -11,5 +11,6 @@
 //! Nothing attacker-controlled is stored verbatim: forwarded/untrusted messages are logged by size only.
 
 pub mod context;
+pub mod reference;
 pub mod store;
 pub mod tokens;

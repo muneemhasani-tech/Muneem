@@ -4,6 +4,7 @@ pub mod broker;
 pub mod config;
 pub mod daemon;
 pub mod dispatch;
+pub mod eval;
 pub mod executor;
 pub mod hashmem;
 pub mod router;
