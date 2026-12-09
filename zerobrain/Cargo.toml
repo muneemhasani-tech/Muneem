@@ -5,7 +5,7 @@ edition = "2021"
 description = "Ultra-light Telegram gateway + scheduler (Fast Brain) that delegates heavy work to Claude Code via AGENT_MEMORY.md"
 
 [dependencies]
-tokio = { version = "1", default-features = false, features = ["rt", "macros", "time", "process", "fs", "sync", "signal", "io-util"] }
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "time", "process", "fs", "sync", "signal", "io-util", "net"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
