@@ -8,6 +8,8 @@ User=muneem
 # ROUTER_KEY, LLAMA_SWAP_LOCK, LAPTOP_* (chmod 600)
 EnvironmentFile=/home/muneem/zb/router.env
 # Gemini fallback: only LLM_BASE_URL / LLM_MODEL / LLM_API_KEY are read from zerobrain's .env
+# Windows curl.exe / powershell.exe through WSL interop (not on the default service PATH)
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/mnt/c/Windows/System32:/mnt/c/Windows/System32/WindowsPowerShell/v1.0
 Environment=FALLBACK_ENV_FILE=/home/muneem/Muneem/zerobrain/.env
 ExecStart=/home/muneem/zb/bin/llm-router
 Restart=on-failure
