@@ -271,7 +271,8 @@ pub fn master_prompt(kind: Kind, mode: Mode, b: &Brief, notes: &str, brand: &Bra
     };
     p.push_str("CONTENT (use exactly this text, nothing else):\n");
     if !b.headline.is_empty() {
-        p.push_str(&format!("- Headline: {}{}\n", b.headline, if mode == Mode::Own { ", with one key word in Cyber Green" } else { "" }));
+        let suffix = if mode == Mode::Own { " (make one key word Cyber Green)" } else { "" };
+        p.push_str(&format!("- Headline: {}{}\n", b.headline, suffix));
     }
     if !b.subline.is_empty() {
         p.push_str(&format!("- Subline: {}\n", b.subline));

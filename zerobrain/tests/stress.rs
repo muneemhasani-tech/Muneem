@@ -403,7 +403,9 @@ async fn soak_60_days_of_daily_runs_stay_fast_and_the_prompt_stays_bounded() {
     assert_eq!(log.all().len(), 13 * 60);
     assert!(lessons.all().len() >= 120);
     assert!(last_prompt < 12_000, "prompt grew to {last_prompt} bytes after 60 days");
-    assert!(t0.elapsed() < std::time::Duration::from_secs(10), "60 simulated days took {:?}", t0.elapsed());
+    // unoptimised debug builds on a laptop run ~5-10x slower than release
+    let limit = std::time::Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 });
+    assert!(t0.elapsed() < limit, "60 simulated days took {:?} (limit {limit:?})", t0.elapsed());
     let size = std::fs::metadata(dir.path().join("posts_log.jsonl")).unwrap().len();
     assert!(size < 1_000_000, "60 days of log = {size} bytes");
 }

@@ -48,11 +48,21 @@ pub fn strip_code_prefix(text: &str) -> Option<String> {
     Some(rest.trim().to_string())
 }
 
+const SMALL_TALK: &[&str] = &[
+    "hi", "hello", "hey", "hiya", "yo", "salam", "salaam", "assalamualaikum", "assalamu alaikum", "good morning",
+    "good afternoon", "good evening", "good night", "thanks", "thank you", "thx", "ok", "okay", "cool", "nice",
+    "great", "how are you", "what's up", "whats up", "sup",
+];
+
 pub fn rules(text: &str) -> Option<Route> {
     if let Some(d) = strip_code_prefix(text) {
         return Some(if d.is_empty() { Route::Ask } else { Route::Delegate(d) });
     }
     let l = text.to_lowercase();
+    let bare = l.trim().trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
+    if SMALL_TALK.contains(&bare) {
+        return Some(Route::SelfHandle);
+    }
     if l.starts_with("remind me") || l.contains("remind me ") {
         return Some(Route::SelfHandle);
     }
@@ -109,6 +119,14 @@ mod tests {
         assert!(matches!(rules("git push origin main"), Some(Route::Delegate(_))));
         assert_eq!(rules("remind me to refactor tomorrow at 9"), Some(Route::SelfHandle));
         assert_eq!(rules("how's the disk?"), None);
+    }
+
+    #[test]
+    fn small_talk_is_answered_without_the_classifier() {
+        for t in ["hello", "Hello!", " hi ", "Thanks.", "good morning", "Assalamualaikum"] {
+            assert_eq!(rules(t), Some(Route::SelfHandle), "{t:?}");
+        }
+        assert_eq!(rules("hello, can you check the disk?"), None, "real requests still go to triage");
     }
 
     #[test]

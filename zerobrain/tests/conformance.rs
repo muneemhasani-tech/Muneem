@@ -190,7 +190,7 @@ fn carousel_brief() -> Brief {
 fn sv_01_own_static_prompt_has_every_block_from_the_document() {
     let p = visual::master_prompt(Kind::Static, Mode::Own, &brief(), "zoomed full-bleed cans, 3x3 grid", &Brand::from_params(&serde_json::json!({})));
     for w in [
-        "Create an Instagram static post for nine", "use exactly this text, nothing else", "Headline: Social isn't just where people discover drinks., with one key word in Cyber Green", "Subline", "Points: 1. SEE", "5. BUY",
+        "Create an Instagram static post for nine", "use exactly this text, nothing else", "Headline: Social isn't just where people discover drinks. (make one key word Cyber Green)", "Subline", "Points: 1. SEE", "5. BUY",
         "Key statement", "Stat: +18.2% YoY", "source: NIQ", "zoomed full-bleed cans", "Clean, minimal, premium", "not AI-generated", "human silhouettes", "RULES", "#000000", "#FFFFFF", "#C5DA01",
         "ONE secondary colour", "one large flat shape", "Cyber Green must appear", "Gabarito", "Aribau", "No serif or italic", "top-right", "inset from the edges", "1450 x 1450", "1:1", "every element has a meaning",
     ] {
@@ -203,7 +203,7 @@ fn sv_02_client_prompt_has_no_rules_block_and_no_nine_palette() {
     let p = visual::master_prompt(Kind::Static, Mode::Client, &brief(), "", &Brand::from_params(&serde_json::json!({})));
     assert!(!p.contains("RULES") && !p.contains("#C5DA01") && !p.contains("Gabarito") && !p.contains("Design System"), "{p}");
     assert!(p.contains("CLIENT CONCEPT") && p.contains("must stay the same") && p.contains("references' style and colours"));
-    assert!(!p.contains("with one key word in Cyber Green"));
+    assert!(!p.contains("key word Cyber Green"));
 }
 
 #[test]

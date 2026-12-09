@@ -158,6 +158,14 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn template_tells_an_interactive_claude_the_final_status_words() {
+        // Claude Code started in a task workspace never sees zerobrain's CLAUDE.md, only this file.
+        assert!(TEMPLATE.contains("Status: COMPLETED") && TEMPLATE.contains("Status: FAILED"));
+        let d = crate::memory::markdown::Document::parse(TEMPLATE).unwrap();
+        assert!(d.tasks().next().is_none());
+    }
+
+    #[test]
     fn concurrent_updates_both_survive() {
         let dir = tempfile::tempdir().unwrap();
         let b = Arc::new(FsBridge::new(&dir.path().join("AGENT_MEMORY.md")).unwrap());

@@ -94,7 +94,16 @@ impl LlmProvider for OpenAiCompat {
             if !self.api_key.is_empty() {
                 rb = rb.bearer_auth(&self.api_key);
             }
-            let resp = rb.send().await.context("LLM request failed")?;
+            let resp = match rb.send().await {
+                Ok(r) => r,
+                // timeouts and dropped connections are usually transient (slow thinking models, flaky links)
+                Err(e) if attempt < 4 && (e.is_timeout() || e.is_connect() || e.is_request()) => {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    delay *= 2;
+                    continue;
+                }
+                Err(e) => return Err(anyhow::Error::new(e).context("LLM request failed")),
+            };
             let status = resp.status();
             if status.as_u16() == 429 || status.is_server_error() {
                 if attempt == 4 {
