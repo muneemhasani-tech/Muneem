@@ -8,7 +8,10 @@ pub struct Config {
     pub user_id: i64,
     pub llm_base_url: String,
     pub llm_api_key: String,
+    /// Comma-separated model chain for heavy work (daily posts, visual briefs); first that answers wins.
     pub llm_model: String,
+    /// Comma-separated model chain for chat and tools (cheap, high-quota models). Empty = same as llm_model.
+    pub llm_model_light: String,
     pub memory_path: PathBuf,
     pub data_dir: PathBuf,
     pub headless: bool,
@@ -169,6 +172,7 @@ impl Config {
             llm_base_url: req("LLM_BASE_URL")?.trim_end_matches('/').to_string(),
             llm_api_key: opt("LLM_API_KEY", ""),
             llm_model: req("LLM_MODEL")?,
+            llm_model_light: opt("LLM_MODEL_LIGHT", ""),
             memory_path,
             data_dir,
             headless,

@@ -549,18 +549,18 @@ async fn cold_run(cold: usize) -> (Vec<String>, usize, std::time::Duration) {
 /// then "still loading, try again shortly" with no third attempt and no hang.
 #[tokio::test(start_paused = true)]
 async fn stress4_cold_start_exhaustion_acks_retries_once_then_gives_up() {
-    // triage, first answer and the retry are all cold
+    // the first answer and the retry are both cold (no separate triage call any more)
     let (said, calls, waited) = cold_run(usize::MAX).await;
     assert_eq!(said, vec![zerobrain::daemon::WARMING_UP.to_string(), zerobrain::daemon::STILL_LOADING.to_string()]);
-    assert_eq!(calls, 3, "triage + first try + exactly one retry");
+    assert_eq!(calls, 2, "first try + exactly one retry");
     assert!(waited >= std::time::Duration::from_secs(60) && waited < std::time::Duration::from_secs(61), "waited Retry-After once: {waited:?}");
 }
 
 #[tokio::test(start_paused = true)]
 async fn cold_start_then_warm_answers_after_one_retry() {
-    let (said, calls, waited) = cold_run(2).await;
+    let (said, calls, waited) = cold_run(1).await;
     assert_eq!(said, vec![zerobrain::daemon::WARMING_UP.to_string(), "model is warm now".to_string()]);
-    assert_eq!(calls, 3);
+    assert_eq!(calls, 2);
     assert!(waited >= std::time::Duration::from_secs(60));
 }
 
@@ -568,7 +568,7 @@ async fn cold_start_then_warm_answers_after_one_retry() {
 async fn warm_model_never_says_warming_up() {
     let (said, calls, waited) = cold_run(0).await;
     assert_eq!(said, vec!["model is warm now".to_string()]);
-    assert_eq!(calls, 2);
+    assert_eq!(calls, 1, "one model call per message");
     assert!(waited < std::time::Duration::from_secs(1));
 }
 

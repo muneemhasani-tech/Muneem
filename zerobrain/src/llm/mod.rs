@@ -1,3 +1,4 @@
+pub mod chain;
 pub mod openai_compat;
 
 use anyhow::Result;
@@ -65,6 +66,23 @@ impl std::fmt::Display for ColdStart {
 }
 
 impl std::error::Error for ColdStart {}
+
+/// The model's daily free quota is used up (Gemini 429 with a per-day quota id). Retrying the same model is
+/// pointless until it resets, so the client returns at once and a `ModelChain` moves on to its next model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuotaExhausted;
+
+impl std::fmt::Display for QuotaExhausted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "daily model quota used up")
+    }
+}
+
+impl std::error::Error for QuotaExhausted {}
+
+pub fn is_quota_exhausted(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<QuotaExhausted>().is_some())
+}
 
 /// `Some(seconds)` if this error (or anything it wraps) is a cold start.
 pub fn cold_start_of(e: &anyhow::Error) -> Option<u64> {

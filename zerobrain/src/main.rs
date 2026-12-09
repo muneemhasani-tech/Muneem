@@ -39,7 +39,27 @@ async fn main() -> Result<()> {
         eprintln!("receiving messages through zerobrain-edge");
     }
     let ledger = Arc::new(zerobrain::brain::tokens::Ledger::open(&cfg.data_dir, cfg.tz_offset_minutes));
-    let llm = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(Arc::new(OpenAiCompat::new(http, &cfg.llm_base_url, &cfg.llm_api_key, &cfg.llm_model)?), ledger));
+    // Model chains: the first model that answers wins; a model whose free daily quota is used up is skipped.
+    // Heavy work (posts, visual briefs) uses LLM_MODEL; chat and tools use LLM_MODEL_LIGHT (default: the same).
+    let build_chain = |list: &str| -> Result<Arc<dyn zerobrain::llm::LlmProvider>> {
+        let names = zerobrain::llm::chain::parse_models(list);
+        if names.is_empty() {
+            return Err(anyhow!("LLM_MODEL / LLM_MODEL_LIGHT name no model"));
+        }
+        if names.len() == 1 {
+            return Ok(Arc::new(OpenAiCompat::new(http.clone(), &cfg.llm_base_url, &cfg.llm_api_key, &names[0])?));
+        }
+        let mut links: Vec<(String, Arc<dyn zerobrain::llm::LlmProvider>)> = Vec::new();
+        for n in names {
+            links.push((n.clone(), Arc::new(OpenAiCompat::new(http.clone(), &cfg.llm_base_url, &cfg.llm_api_key, &n)?.with_attempts(2))));
+        }
+        Ok(Arc::new(zerobrain::llm::chain::ModelChain::new(links)))
+    };
+    let heavy_list = cfg.llm_model.clone();
+    let light_list = if cfg.llm_model_light.trim().is_empty() { heavy_list.clone() } else { cfg.llm_model_light.clone() };
+    eprintln!("models: chat = {light_list}; posts = {heavy_list}");
+    let llm = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&heavy_list)?, ledger.clone()));
+    let llm_light = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&light_list)?, ledger));
 
     let mut roots = cfg.workspace_allowlist.clone();
     roots.push(cfg.default_workspace.clone());
@@ -73,7 +93,7 @@ async fn main() -> Result<()> {
     if !cfg.browser_domains.is_empty() {
         tools.push(Arc::new(zerobrain::tools::browser::BrowserReadTool::new(cfg.browser_domains.clone())));
     }
-    let agent = Arc::new(Agent::new(llm.clone(), tools, cfg.secrets()));
+    let agent = Arc::new(Agent::new(llm_light, tools, cfg.secrets()));
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());
 

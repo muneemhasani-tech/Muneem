@@ -42,11 +42,18 @@ impl MockNotifier {
 
 struct MockLlm {
     classify: Mutex<String>,
+    /// What a chat (non-JSON) turn answers; "DELEGATE_TO_CLAUDE" = hand over.
+    chat: Mutex<String>,
+    chat_calls: Mutex<usize>,
 }
 #[async_trait]
 impl LlmProvider for MockLlm {
     async fn chat(&self, req: ChatRequest) -> Result<Message> {
-        Ok(Message::new("assistant", &if req.json_mode { self.classify.lock().unwrap().clone() } else { "pong".to_string() }))
+        if req.json_mode {
+            return Ok(Message::new("assistant", &self.classify.lock().unwrap().clone()));
+        }
+        *self.chat_calls.lock().unwrap() += 1;
+        Ok(Message::new("assistant", &self.chat.lock().unwrap().clone()))
     }
 }
 
@@ -105,7 +112,7 @@ fn setup(headless: bool, claude_body: &str, timeout: u64) -> Env {
     let sched = Arc::new(Scheduler::load(&data, 0, 10).unwrap());
     let state = Arc::new(Mutex::new(State::in_memory()));
     let notes = Arc::new(MockNotifier::default());
-    let llm = Arc::new(MockLlm { classify: Mutex::new(r#"{"route":"self","confidence":0.9}"#.into()) });
+    let llm = Arc::new(MockLlm { classify: Mutex::new(r#"{"route":"self","confidence":0.9}"#.into()), chat: Mutex::new("pong".into()), chat_calls: Mutex::new(0) });
     let agent = Arc::new(Agent::new(llm.clone(), vec![], cfg.secrets()));
     let daemon = Daemon::new(cfg, bridge.clone(), llm.clone(), agent, notes.clone(), sched.clone(), state.clone());
     Env { _dir: dir, root, mem, ws, daemon, notes, llm, bridge, state, sched }
@@ -330,18 +337,20 @@ async fn failed_notification_is_retried_not_lost_or_duplicated() {
 #[tokio::test]
 async fn routing_commands_and_unsure_flow() {
     let e = setup(false, "exit 0", 30);
-    e.daemon.handle_text("hello there").await; // LLM says self(0.9) -> chat reply
+    e.daemon.handle_text("hello there, how is the market").await; // one chat call answers it (no triage call)
     assert_eq!(e.notes.all().last().unwrap(), "pong");
+    assert_eq!(*e.llm.chat_calls.lock().unwrap(), 1, "one model call per message");
     assert_eq!(e.bridge.load().unwrap().tasks().count(), 0);
     e.daemon.handle_text("/code").await;
     assert!(e.notes.all().last().unwrap().contains("Usage"));
-    *e.llm.classify.lock().unwrap() = r#"{"route":"delegate","confidence":0.3}"#.into();
-    e.daemon.handle_text("something ambiguous about foo").await;
-    assert!(e.notes.all().last().unwrap().contains("/claude"));
-    e.daemon.handle_text("/claude").await;
+    // the agent hands over in the same call: the owner's verbatim text becomes the task
+    *e.llm.chat.lock().unwrap() = "DELEGATE_TO_CLAUDE".into();
+    e.daemon.handle_text("look into the foo module for me").await;
+    assert_eq!(*e.llm.chat_calls.lock().unwrap(), 2);
     let doc = e.bridge.load().unwrap();
-    assert_eq!(doc.tasks().last().unwrap().directive, "something ambiguous about foo", "verbatim text, never LLM-rewritten");
+    assert_eq!(doc.tasks().last().unwrap().directive, "look into the foo module for me", "verbatim text, never LLM-rewritten");
     assert_eq!(doc.tasks().last().unwrap().author, Author::TelegramUser);
+    assert!(!e.notes.all().iter().any(|m| m.contains("DELEGATE_TO_CLAUDE")), "the marker never reaches the owner");
     e.daemon.handle_text("/claude").await;
     assert!(e.notes.all().last().unwrap().contains("Nothing pending"));
     // LLM down => ask, never guess.

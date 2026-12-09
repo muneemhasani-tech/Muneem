@@ -8,6 +8,14 @@ pub struct OpenAiCompat {
     base_url: String,
     api_key: String,
     model: String,
+    /// HTTP attempts for 429/5xx/timeouts (4 alone; fewer inside a ModelChain, which has other models to try).
+    attempts: u32,
+}
+
+/// A 429 that means "today's quota for this model is gone" (Gemini names the per-day quota in the body),
+/// as opposed to a per-minute limit, which is worth waiting for.
+pub fn is_daily_quota_body(body: &str) -> bool {
+    body.contains("PerDay")
 }
 
 impl OpenAiCompat {
@@ -17,7 +25,17 @@ impl OpenAiCompat {
             base_url: base_url.trim_end_matches('/').into(),
             api_key: api_key.into(),
             model: model.into(),
+            attempts: 4,
         })
+    }
+
+    pub fn with_attempts(mut self, n: u32) -> Self {
+        self.attempts = n.max(1);
+        self
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     pub fn build_body(&self, req: &ChatRequest) -> Value {
@@ -96,7 +114,8 @@ impl LlmProvider for OpenAiCompat {
         let body = self.build_body(&req);
         let url = format!("{}/chat/completions", self.base_url);
         let mut delay = 2u64;
-        for attempt in 1..=4 {
+        let last = self.attempts;
+        for attempt in 1..=last {
             let mut rb = self.http.post(&url).timeout(Duration::from_secs(90)).json(&body);
             if !self.api_key.is_empty() {
                 rb = rb.bearer_auth(&self.api_key);
@@ -104,7 +123,7 @@ impl LlmProvider for OpenAiCompat {
             let resp = match rb.send().await {
                 Ok(r) => r,
                 // timeouts and dropped connections are usually transient (slow thinking models, flaky links)
-                Err(e) if attempt < 4 && (e.is_timeout() || e.is_connect() || e.is_request()) => {
+                Err(e) if attempt < last && (e.is_timeout() || e.is_connect() || e.is_request()) => {
                     tokio::time::sleep(Duration::from_secs(delay)).await;
                     delay *= 2;
                     continue;
@@ -119,8 +138,21 @@ impl LlmProvider for OpenAiCompat {
                     return Err(anyhow::Error::new(super::ColdStart { retry_after_secs: secs }));
                 }
             }
-            if status.as_u16() == 429 || status.is_server_error() {
-                if attempt == 4 {
+            if status.as_u16() == 429 {
+                let body = resp.text().await.unwrap_or_default();
+                if is_daily_quota_body(&body) {
+                    return Err(anyhow::Error::new(super::QuotaExhausted).context(format!("{} quota used up for today", self.model)));
+                }
+                if attempt == last {
+                    return Err(anyhow!("LLM throttled/unavailable ({status}) after retries"));
+                }
+                let wait = retry_after.unwrap_or(delay).min(30);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                delay *= 2;
+                continue;
+            }
+            if status.is_server_error() {
+                if attempt == last {
                     return Err(anyhow!("LLM throttled/unavailable ({status}) after retries"));
                 }
                 let wait = retry_after.unwrap_or(delay).min(30);
@@ -153,6 +185,12 @@ mod tests {
         let plain = OpenAiCompat::parse_response(&json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"x","arguments":"{}"}}]}}]})).unwrap();
         let body = c.build_body(&ChatRequest { messages: vec![plain], ..Default::default() });
         assert!(body.pointer("/messages/0/tool_calls/0/extra_content").is_none());
+    }
+
+    #[test]
+    fn only_a_per_day_quota_counts_as_used_up() {
+        assert!(is_daily_quota_body(r#"{"error":{"code":429,"details":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}}"#));
+        assert!(!is_daily_quota_body(r#"{"error":{"code":429,"details":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]}}"#));
     }
 
     #[test]

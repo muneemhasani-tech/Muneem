@@ -238,10 +238,13 @@ impl Daemon {
         if let Some(name) = hit {
             return self.run_skill_and_reply(&name, text, true).await;
         }
-        match triage::triage(&*self.llm, text).await {
-            Route::Delegate(d) => self.do_delegate(&d).await,
-            Route::SelfHandle => self.do_self(text).await,
-            Route::Ask => {
+        // Free rules first (commands, /code, small talk, obvious code work). Everything else goes straight to the
+        // agent, which answers or hands over in the same model call: no separate triage call.
+        match triage::rules(text) {
+            Some(Route::Delegate(d)) => self.do_delegate(&d).await,
+            Some(Route::SelfHandle) => self.do_self(text).await,
+            None => self.do_self_or_delegate(text).await,
+            Some(Route::Ask) => {
                 let target = triage::strip_code_prefix(text).filter(|s| !s.is_empty());
                 if text.trim() == "/code" || text.starts_with("/code ") && target.is_none() {
                     return self.reply("Usage: /code <what you want Claude Code to do>").await;
@@ -278,6 +281,20 @@ impl Daemon {
                 self.reply(&m).await
             }
             Err(e) => self.reply(&format!("❌ could not queue: {e}")).await,
+        }
+    }
+
+    /// One model call: the agent answers, or replies with the hand-over marker and the owner's verbatim text
+    /// becomes a Claude Code task (never an LLM rewrite).
+    async fn do_self_or_delegate(&self, text: &str) {
+        let ctx = self.context_for(text);
+        let r = self.with_warmup(|| self.agent.respond_or_delegate(text, &ctx)).await;
+        match r {
+            Ok(crate::agent::Turn::Delegate) => self.do_delegate(text.trim()).await,
+            Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => self.reply(&a).await,
+            Ok(_) => self.reply("(no answer)").await,
+            Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
+            Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,
         }
     }
 
