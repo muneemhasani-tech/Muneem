@@ -20,7 +20,7 @@ async fn main() -> Result<()> {
     let cfg = Arc::new(Config::from_env().context("configuration (see .env.example)")?);
     // The secrets now live only in `cfg`; keep them out of the process environment (child
     // processes, /proc/<pid>/environ).
-    for k in ["TELEGRAM_BOT_TOKEN", "LLM_API_KEY"] {
+    for k in ["TELEGRAM_BOT_TOKEN", "LLM_API_KEY", "EDGE_KEY"] {
         std::env::remove_var(k);
     }
 
@@ -33,7 +33,11 @@ async fn main() -> Result<()> {
     let scheduler = Arc::new(Scheduler::load(&cfg.data_dir, cfg.tz_offset_minutes, cfg.catchup_minutes)?);
     let state = Arc::new(Mutex::new(State::load(&cfg.data_dir)));
     let http = reqwest::Client::new(); // one TLS config + pool shared by Telegram and the LLM
-    let tg = Arc::new(Telegram::new(http.clone(), &cfg.bot_token, cfg.user_id)?);
+    let edge = cfg.edge.as_ref().map(|e| (e.url.as_str(), e.key.as_str()));
+    let tg = Arc::new(Telegram::with_edge(http.clone(), &cfg.bot_token, cfg.user_id, edge)?);
+    if tg.via_edge() {
+        eprintln!("receiving messages through zerobrain-edge");
+    }
     let ledger = Arc::new(zerobrain::brain::tokens::Ledger::open(&cfg.data_dir, cfg.tz_offset_minutes));
     let llm = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(Arc::new(OpenAiCompat::new(http, &cfg.llm_base_url, &cfg.llm_api_key, &cfg.llm_model)?), ledger));
 

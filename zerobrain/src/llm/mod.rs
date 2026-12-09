@@ -11,6 +11,10 @@ pub struct ToolCall {
     pub name: String,
     /// Raw JSON string, as returned by the model.
     pub arguments: String,
+    /// Provider data that must be sent back unchanged with this call (Gemini's `extra_content`, which
+    /// carries the thought signature: without it the follow-up request is rejected with HTTP 400).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default)]

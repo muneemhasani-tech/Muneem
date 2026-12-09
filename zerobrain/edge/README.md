@@ -17,3 +17,17 @@ npm run sim                   # end-to-end: needs `node test/mock.mjs` and `npx 
 npm run deploy
 ```
 Reset the local test database before `npm run sim`: `npx wrangler d1 execute zerobrain-edge-test --local -c wrangler.test.toml --command "DELETE FROM updates; DELETE FROM kv;"`.
+
+## Live cutover and rollback
+
+The test bot uses `wrangler.toml`; the live bot gets its own Worker and D1 database (`wrangler.live.toml`),
+created by the cutover. Both scripts run from Git Bash on the laptop and print names, never secret values.
+
+- `bash edge/cutover.sh`: checks that the live `.env` token really is @work_MRA_Insectech_bot, creates and deploys
+  the live Worker, stores its secrets, stops zerobrain, sets the webhook (pending messages are kept), installs the
+  new binary and appends `EDGE_URL`/`EDGE_KEY` to the live `.env` (both backed up first), starts zerobrain and checks
+  it receives through the Worker. Any failure after the webhook is set runs the rollback by itself.
+- `bash edge/rollback.sh`: waits until the laptop has collected every queued message (`/health` `waiting:0`, up to
+  3 minutes), deletes the webhook, removes `EDGE_*` from the live `.env` and restarts zerobrain on direct polling.
+
+Both were rehearsed end to end on the test bot (`ZB_*` variables point them at a rehearsal systemd unit).

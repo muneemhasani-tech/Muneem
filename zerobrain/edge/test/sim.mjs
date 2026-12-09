@@ -66,6 +66,15 @@ await hook(msg("arrives during poll"));
 const t0 = Date.now(); j = await (await p).json();
 check("long poll returns the new message", j.result.length === 1 && j.result[0].message.text === "arrives during poll", `${Date.now() - t0}ms`);
 
+// a message re-queued with an id below the laptop's offset (failed cloud reply, Telegram retry) is still delivered
+const arrived = j.result[0].update_id; // left unconfirmed on purpose: the sweep scenario below needs it
+const low = { ...msg("re-queued below the offset"), update_id: 500 };
+await hook(low);
+j = await (await pull(arrived)).json();
+check("re-queued row below the offset still reaches the laptop", j.result.some((u) => u.update_id === 500), JSON.stringify(j.result.map((u) => u.update_id)));
+j = await (await pull(arrived)).json();
+check("...and is not handed out twice once confirmed", !j.result.some((u) => u.update_id === 500));
+
 // laptop goes off mid-way with an unacked message: the sweep (cron) answers it
 await sleep(6000);
 const ff = await fetch(`${W}/__scheduled?cron=*+*+*+*+*`); s = await settle();

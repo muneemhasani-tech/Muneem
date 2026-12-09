@@ -37,6 +37,16 @@ pub struct Config {
     pub browser_domains: Vec<String>,
     /// Where skill folders live (default `<data dir>/skills`).
     pub skills_dir: PathBuf,
+    /// Receive Telegram messages from the zerobrain-edge Worker instead of Telegram itself
+    /// (the Worker holds the webhook, so it also answers while the laptop is off). Sending stays direct.
+    pub edge: Option<EdgeConfig>,
+}
+
+#[derive(Clone)]
+pub struct EdgeConfig {
+    /// e.g. https://zerobrain-edge.example.workers.dev (no trailing slash)
+    pub url: String,
+    pub key: String,
 }
 
 #[derive(Clone)]
@@ -137,6 +147,21 @@ impl Config {
             .map(|d| d.trim().trim_start_matches('.').to_lowercase())
             .filter(|d| !d.is_empty())
             .collect();
+        let edge = match (v.get("EDGE_URL").filter(|s| !s.trim().is_empty()), v.get("EDGE_KEY").filter(|s| !s.trim().is_empty())) {
+            (None, None) => None,
+            (Some(url), Some(key)) => {
+                let url = url.trim().trim_end_matches('/').to_string();
+                if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") && !url.starts_with("http://localhost") {
+                    return Err(anyhow!("EDGE_URL must be https:// (or a local http://127.0.0.1 test address)"));
+                }
+                let key = key.trim().to_string();
+                if key.len() < 16 {
+                    return Err(anyhow!("EDGE_KEY must be at least 16 characters"));
+                }
+                Some(EdgeConfig { url, key })
+            }
+            _ => return Err(anyhow!("EDGE_URL and EDGE_KEY must be set together (or both left empty)")),
+        };
         let skills_dir = v.get("SKILLS_DIR").filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.join("skills"));
         Ok(Config {
             bot_token: req("TELEGRAM_BOT_TOKEN")?,
@@ -168,12 +193,16 @@ impl Config {
             imap,
             computer_run,
             browser_domains,
+            edge,
         })
     }
 
     /// Secret values that must never reach the LLM, Telegram or logs.
     pub fn secrets(&self) -> Vec<String> {
         let mut v: Vec<&String> = vec![&self.bot_token, &self.llm_api_key];
+        if let Some(e) = &self.edge {
+            v.push(&e.key);
+        }
         if let Some(e) = &self.email {
             v.push(&e.password);
         }
@@ -316,6 +345,27 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn edge_is_both_or_neither_and_its_key_is_secret() {
+        assert!(Config::from_map(&base()).unwrap().edge.is_none());
+        let with = |pairs: &[(&str, &str)]| {
+            let mut m = base();
+            for (k, v) in pairs {
+                m.insert(k.to_string(), v.to_string());
+            }
+            Config::from_map(&m)
+        };
+        assert!(with(&[("EDGE_URL", "https://e.workers.dev")]).is_err());
+        assert!(with(&[("EDGE_KEY", "0123456789abcdef")]).is_err());
+        assert!(with(&[("EDGE_URL", "http://e.workers.dev"), ("EDGE_KEY", "0123456789abcdef")]).is_err());
+        assert!(with(&[("EDGE_URL", "https://e.workers.dev"), ("EDGE_KEY", "short")]).is_err());
+        let c = with(&[("EDGE_URL", " https://e.workers.dev/ "), ("EDGE_KEY", "0123456789abcdef")]).unwrap();
+        let e = c.edge.as_ref().unwrap();
+        assert_eq!(e.url, "https://e.workers.dev");
+        assert!(c.secrets().contains(&"0123456789abcdef".to_string()));
+        assert!(with(&[("EDGE_URL", "http://127.0.0.1:8787"), ("EDGE_KEY", "0123456789abcdef")]).is_ok());
     }
 
     #[test]

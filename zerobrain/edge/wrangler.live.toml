@@ -1,0 +1,24 @@
+# LIVE bot (@work_MRA_Insectech_bot). Only cutover.sh deploys this; wrangler.toml stays the test bot.
+name = "zerobrain-edge-live"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zerobrain-edge-live"
+database_id = "SET_BY_CUTOVER"
+
+[ai]
+binding = "AI"
+
+[vars]
+LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+LLM_MODEL = "gemini-3.5-flash"
+WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct"
+LAPTOP_TIMEOUT_S = "90"
+SWEEP_AFTER_S = "60"
+
+# Secrets (never in this file): TELEGRAM_BOT_TOKEN, TELEGRAM_USER_ID, WEBHOOK_SECRET, EDGE_KEY, LLM_API_KEY

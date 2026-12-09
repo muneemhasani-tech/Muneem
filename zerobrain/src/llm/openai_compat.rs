@@ -30,7 +30,13 @@ impl OpenAiCompat {
                     v["tool_calls"] = m
                         .tool_calls
                         .iter()
-                        .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}))
+                        .map(|c| {
+                            let mut call = json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}});
+                            if let Some(x) = &c.extra {
+                                call["extra_content"] = x.clone();
+                            }
+                            call
+                        })
                         .collect();
                 }
                 if let Some(id) = &m.tool_call_id {
@@ -70,6 +76,7 @@ impl OpenAiCompat {
                             Some(other) => other.to_string(),
                             None => "{}".into(),
                         },
+                        extra: c.get("extra_content").filter(|x| !x.is_null()).cloned(),
                     })
                     .collect()
             })
@@ -134,6 +141,19 @@ impl LlmProvider for OpenAiCompat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_thought_signature_is_sent_back_with_the_tool_call() {
+        let v = json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"a","type":"function","function":{"name":"shell","arguments":"{}"},"extra_content":{"google":{"thought_signature":"SIG"}}}]}}]});
+        let m = OpenAiCompat::parse_response(&v).unwrap();
+        let c = OpenAiCompat::new(reqwest::Client::new(), "http://x", "", "m").unwrap();
+        let body = c.build_body(&ChatRequest { messages: vec![m], ..Default::default() });
+        assert_eq!(body.pointer("/messages/0/tool_calls/0/extra_content/google/thought_signature"), Some(&json!("SIG")));
+        // providers that send nothing get nothing extra
+        let plain = OpenAiCompat::parse_response(&json!({"choices":[{"message":{"tool_calls":[{"id":"a","function":{"name":"x","arguments":"{}"}}]}}]})).unwrap();
+        let body = c.build_body(&ChatRequest { messages: vec![plain], ..Default::default() });
+        assert!(body.pointer("/messages/0/tool_calls/0/extra_content").is_none());
+    }
 
     #[test]
     fn parses_tool_calls_and_text() {

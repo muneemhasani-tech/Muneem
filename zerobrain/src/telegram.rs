@@ -6,7 +6,10 @@ use std::time::Duration;
 
 pub struct Telegram {
     http: reqwest::Client,
+    /// Telegram Bot API, for sending.
     base: String,
+    /// Where updates are collected: Telegram itself, or the zerobrain-edge Worker (same getUpdates API).
+    poll_base: String,
     chat_id: i64,
 }
 
@@ -65,20 +68,33 @@ pub fn split_message(text: &str, max: usize) -> Vec<String> {
 
 impl Telegram {
     pub fn new(http: reqwest::Client, token: &str, user_id: i64) -> Result<Telegram> {
-        Ok(Telegram {
-            http,
-            base: format!("https://api.telegram.org/bot{token}"),
-            chat_id: user_id,
-        })
+        Telegram::with_edge(http, token, user_id, None)
+    }
+
+    /// `edge` = (Worker URL, EDGE_KEY): collect updates from the Worker. There is deliberately no fallback
+    /// to Telegram's getUpdates: while the Worker holds the webhook Telegram refuses it anyway.
+    pub fn with_edge(http: reqwest::Client, token: &str, user_id: i64, edge: Option<(&str, &str)>) -> Result<Telegram> {
+        let base = format!("https://api.telegram.org/bot{token}");
+        let poll_base = match edge {
+            None => base.clone(),
+            Some((url, key)) => format!("{}/bot{}", url.trim_end_matches('/'), key),
+        };
+        Ok(Telegram { http, base, poll_base, chat_id: user_id })
+    }
+
+    /// True when updates come from the zerobrain-edge Worker.
+    pub fn via_edge(&self) -> bool {
+        self.poll_base != self.base
     }
 
     /// Long-poll. Returns raw updates; the caller advances the offset.
     pub async fn get_updates(&self, offset: i64) -> Result<Vec<Value>> {
         let v: Value = self
             .http
-            .post(format!("{}/getUpdates", self.base))
+            .post(format!("{}/getUpdates", self.poll_base))
             .timeout(Duration::from_secs(70))
-            .json(&json!({"offset": offset, "timeout": 50, "allowed_updates": ["message"]}))
+            // the Worker caps its long poll at 25 s; Telegram allows 50
+            .json(&json!({"offset": offset, "timeout": if self.via_edge() { 25 } else { 50 }, "allowed_updates": ["message"]}))
             .send()
             .await
             .map_err(|e| anyhow!("telegram poll failed: {}", e.without_url()))?
@@ -146,6 +162,18 @@ mod tests {
         let uni = "é".repeat(5000);
         assert_eq!(split_message(&uni, 4000).concat(), uni);
         assert!(split_message("", 4000).is_empty());
+    }
+
+    #[test]
+    fn edge_changes_only_where_updates_come_from() {
+        let h = reqwest::Client::new();
+        let t = Telegram::new(h.clone(), "123:abc", 1).unwrap();
+        assert!(!t.via_edge());
+        assert_eq!(t.poll_base, "https://api.telegram.org/bot123:abc");
+        let e = Telegram::with_edge(h, "123:abc", 1, Some(("https://e.workers.dev/", "0123456789abcdef"))).unwrap();
+        assert!(e.via_edge());
+        assert_eq!(e.poll_base, "https://e.workers.dev/bot0123456789abcdef");
+        assert_eq!(e.base, "https://api.telegram.org/bot123:abc");
     }
 
     #[test]

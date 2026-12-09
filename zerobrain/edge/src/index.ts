@@ -21,6 +21,7 @@ export interface Env {
   TELEGRAM_API_BASE?: string; // tests point this at a mock
   LAPTOP_TIMEOUT_S?: string;
   SWEEP_AFTER_S?: string;
+  HANDED_GRACE_S?: string;
 }
 
 const now = () => Date.now();
@@ -50,7 +51,7 @@ async function lastSeen(env: Env): Promise<number | null> {
   return v ? Number(v) : null;
 }
 async function heldCount(env: Env): Promise<number> {
-  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM updates WHERE state IN ('queued','held')").first<{ n: number }>();
+  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM updates WHERE state IN ('queued','held','handed')").first<{ n: number }>();
   return r?.n ?? 0;
 }
 
@@ -176,11 +177,19 @@ async function onGetUpdates(req: Request, env: Env, url: URL): Promise<Response>
   const offset = Number(p.offset ?? url.searchParams.get("offset") ?? 0);
   const waitS = Math.min(Number(p.timeout ?? url.searchParams.get("timeout") ?? 0), 25);
   await kvSet(env, "laptop_seen", String(now()));
-  if (offset > 0) await env.DB.prepare("UPDATE updates SET state = 'delivered' WHERE update_id < ? AND state IN ('queued','held')").bind(offset).run();
+  // Like Telegram: an offset confirms only what was handed out before. A row that went back to the queue
+  // (failed cloud reply, cut-off handler) is returned even below the offset, so it is never acked unseen.
+  if (offset > 0) await env.DB.prepare("UPDATE updates SET state = 'delivered' WHERE update_id < ? AND state = 'handed'").bind(offset).run();
   const deadline = now() + waitS * 1000;
   for (;;) {
-    const rows = await env.DB.prepare("SELECT body FROM updates WHERE update_id >= ? AND state IN ('queued','held') ORDER BY update_id LIMIT 100").bind(offset).all<{ body: string }>();
+    const rows = await env.DB.prepare(
+      "SELECT update_id, body FROM updates WHERE state IN ('queued','held') OR (state = 'handed' AND update_id >= ?) ORDER BY update_id LIMIT 100",
+    ).bind(offset).all<{ update_id: number; body: string }>();
     if (rows.results.length || now() >= deadline) {
+      if (rows.results.length) {
+        const ids = rows.results.map((r) => r.update_id);
+        await env.DB.prepare(`UPDATE updates SET state = 'handed', received_at = ? WHERE state IN ('queued','held') AND update_id IN (${ids.map(() => "?").join(",")})`).bind(now(), ...ids).run();
+      }
       return json({ ok: true, result: rows.results.map((r) => JSON.parse(r.body)) });
     }
     await new Promise((res) => setTimeout(res, 2500));
@@ -190,13 +199,18 @@ async function onGetUpdates(req: Request, env: Env, url: URL): Promise<Response>
 
 /** Every minute: messages the laptop stopped collecting (it went off mid-way) are handled in the cloud. */
 async function sweep(env: Env) {
-  if (laptopOnline(await lastSeen(env), now(), timeoutMs(env))) return;
-  const cutoff = now() - Number(env.SWEEP_AFTER_S || 60) * 1000;
-  // a background answer that was cut off (Worker stopped) goes back to the queue
+  // housekeeping runs whether or not the laptop is online
+  // a background answer that was cut off (Worker stopped) goes back to the queue (the laptop or the cloud takes it)
   await env.DB.prepare("UPDATE updates SET state = 'queued' WHERE state = 'edge_working' AND received_at < ?").bind(now() - 120_000).run();
+  await env.DB.prepare("DELETE FROM updates WHERE state IN ('delivered','edge_done','ignored') AND received_at < ?").bind(now() - 7 * 86400_000).run();
+  const seen = await lastSeen(env);
+  if (laptopOnline(seen, now(), timeoutMs(env))) return;
+  // handed out to a laptop that then went off without confirming: the cloud answers it instead. The 10-minute
+  // grace (HANDED_GRACE_S) covers a laptop that is merely busy with that message (e.g. waiting for a local model to load).
+  await env.DB.prepare("UPDATE updates SET state = 'queued' WHERE state = 'handed' AND received_at < ?").bind(now() - Number(env.HANDED_GRACE_S || 600) * 1000).run();
+  const cutoff = now() - Number(env.SWEEP_AFTER_S || 60) * 1000;
   const rows = await env.DB.prepare("SELECT update_id, body FROM updates WHERE state = 'queued' AND received_at < ? ORDER BY update_id LIMIT 5").bind(cutoff).all<{ update_id: number; body: string }>();
   for (const r of rows.results) await edgeHandle(env, r.update_id, JSON.parse(r.body));
-  await env.DB.prepare("DELETE FROM updates WHERE state IN ('delivered','edge_done','ignored') AND received_at < ?").bind(now() - 7 * 86400_000).run();
 }
 
 export default {

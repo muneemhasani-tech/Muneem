@@ -159,7 +159,7 @@ pub mod tests {
     pub fn tool_call(name: &str, args: &str) -> Message {
         Message {
             role: "assistant".into(),
-            tool_calls: vec![ToolCall { id: "c1".into(), name: name.into(), arguments: args.into() }],
+            tool_calls: vec![ToolCall { id: "c1".into(), name: name.into(), arguments: args.into(), extra: None }],
             ..Default::default()
         }
     }
