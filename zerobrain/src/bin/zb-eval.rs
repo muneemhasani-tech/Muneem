@@ -38,6 +38,9 @@ fn persistent(memory: &Option<PathBuf>) -> String {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let a = args();
+    if a.contains_key("retrieval") {
+        return retrieval(&a).await;
+    }
     let get = |k: &str| a.get(k).cloned().ok_or_else(|| anyhow!("--{k} is required"));
     let env = dotenvy::from_path_iter(get("env")?)?.collect::<Result<HashMap<_, _>, _>>()?;
     let base = env.get("LLM_BASE_URL").ok_or_else(|| anyhow!("LLM_BASE_URL missing in env file"))?;
@@ -65,6 +68,21 @@ async fn main() -> Result<()> {
 
     let http = reqwest::Client::new();
     let base_ctx = persistent(&memory);
+    // optional: the same word + meaning search the bot uses (--embed-base ...); word search alone otherwise
+    let retr = match a.get("embed-base") {
+        Some(base) => {
+            let style = zerobrain::brain::embed::Style::parse(a.get("embed-style").map(String::as_str).unwrap_or("gemma"))?;
+            let emb = zerobrain::brain::embed::Embedder::new(http.clone(), base, a.get("embed-transport").map(String::as_str).unwrap_or("http"), a.get("embed-model").map(String::as_str).unwrap_or("embeddinggemma"), style, Duration::from_secs(5))?;
+            let scratch = std::env::temp_dir().join(format!("zb-eval-index-{}", std::process::id()));
+            std::fs::create_dir_all(scratch.join("reference"))?;
+            let floor = a.get("embed-floor").and_then(|f| f.parse().ok()).unwrap_or(0.25);
+            let r = zerobrain::brain::reference::Retriever::new(emb, &scratch, floor);
+            let md = std::fs::read_to_string(data_dir.as_ref().ok_or_else(|| anyhow!("--embed-base needs --data-dir"))?.join("reference").join(zerobrain::brain::reference::FILE_NAME))?;
+            eprintln!("meaning search on: indexed {} sections", r.warm(&md).await?);
+            Some(r)
+        }
+        None => None,
+    };
     let mut summary: Vec<String> = Vec::new();
     let mut rows: Vec<String> = Vec::new();
     for model in &models {
@@ -75,7 +93,15 @@ async fn main() -> Result<()> {
             for c in &cases {
                 let mut ctx = base_ctx.clone();
                 if *mode == "grounded" {
-                    let g = zerobrain::brain::reference::grounding_for(data_dir.as_ref().unwrap(), &c.q);
+                    let g = match zerobrain::brain::reference::grounding_hybrid(data_dir.as_ref().unwrap(), &c.q, retr.as_ref()).await {
+                        Some((g, p)) => {
+                            if !p.method.starts_with("hybrid") && retr.is_some() {
+                                eprintln!("  {}: {}", c.id, p.method);
+                            }
+                            g
+                        }
+                        None => String::new(),
+                    };
                     if !g.is_empty() {
                         ctx.push_str("\n\n");
                         ctx.push_str(&g);
@@ -118,5 +144,92 @@ async fn main() -> Result<()> {
         std::fs::write(&f, rows.join("\n") + "\n")?;
         println!("answers: {}", f.display());
     }
+    Ok(())
+}
+
+/// Retrieval-only test (no Gemini calls): does word search, meaning search or both together put the right
+/// Data Center section in the top 3?
+///
+///   zb-eval --retrieval <cases.jsonl> --data-dir <dir> --embed-base <url> --embed-transport http|wincurl
+///           --embed-model <name> --embed-style gemma|nomic
+///
+/// Case line: {"q":"govt cut on a flat?","expect":["Fiscal baselines"]}  (expect [] = small talk: load nothing)
+async fn retrieval(a: &HashMap<String, String>) -> Result<()> {
+    use zerobrain::brain::embed::{Embedder, Style};
+    use zerobrain::brain::reference::{fuse, sections, word_pick, Retriever, FILE_NAME};
+    let get = |k: &str| a.get(k).cloned().ok_or_else(|| anyhow!("--{k} is required"));
+    let data_dir = PathBuf::from(get("data-dir")?);
+    let md = std::fs::read_to_string(data_dir.join("reference").join(FILE_NAME)).context("reference file")?;
+    let cases: Vec<serde_json::Value> = std::fs::read_to_string(get("retrieval")?)?
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let style = Style::parse(&get("embed-style")?)?;
+    let emb = Embedder::new(reqwest::Client::new(), &get("embed-base")?, a.get("embed-transport").map(String::as_str).unwrap_or("http"), &get("embed-model")?, style, Duration::from_secs(10))?;
+    // scratch index dir so the test never touches the bot's cache
+    let scratch = std::env::temp_dir().join(format!("zb-retrieval-{}", std::process::id()));
+    std::fs::create_dir_all(scratch.join("reference"))?;
+    let r = Retriever::new(emb, &scratch, 0.0);
+    let t = std::time::Instant::now();
+    let n = r.warm(&md).await?;
+    eprintln!("indexed {n} sections in {:.1}s", t.elapsed().as_secs_f64());
+    let secs = sections(&md);
+    let floors = [0.24f32, 0.25, 0.26, 0.27, 0.28, 0.3, 0.32, 0.35];
+    let (mut w_hit, mut answerable) = (0usize, 0usize);
+    let mut m_hit = vec![0usize; floors.len()];
+    let mut h_hit = vec![0usize; floors.len()];
+    let mut m_false = vec![0usize; floors.len()];
+    let mut h_false = vec![0usize; floors.len()];
+    let mut w_false = 0usize;
+    let mut q_ms = Vec::new();
+    for c in &cases {
+        let q = c["q"].as_str().unwrap_or_default();
+        let expect: Vec<String> = c["expect"].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        let hit = |hs: &[&str]| hs.iter().any(|h| expect.iter().any(|e| h.starts_with(e.as_str())));
+        let words = word_pick(&secs, q);
+        let wh: Vec<&str> = words.iter().map(|s| s.heading.as_str()).collect();
+        let t = std::time::Instant::now();
+        let meaning = r.meaning_pick(&secs, q).await?;
+        q_ms.push(t.elapsed().as_millis());
+        let top = meaning.first().map(|m| m.0).unwrap_or(0.0);
+        if expect.is_empty() {
+            w_false += (!words.is_empty()) as usize;
+        } else {
+            answerable += 1;
+            w_hit += hit(&wh) as usize;
+        }
+        for (i, f) in floors.iter().enumerate() {
+            let m: Vec<&zerobrain::brain::reference::Section> = meaning.iter().filter(|(v, _)| v >= f).map(|(_, s)| *s).collect();
+            let mh: Vec<&str> = m.iter().map(|s| s.heading.as_str()).collect();
+            let fused = fuse(&words, &m);
+            let hh: Vec<&str> = fused.iter().map(|s| s.heading.as_str()).collect();
+            if expect.is_empty() {
+                m_false[i] += (!m.is_empty()) as usize;
+                h_false[i] += (!fused.is_empty()) as usize;
+            } else {
+                m_hit[i] += hit(&mh) as usize;
+                h_hit[i] += hit(&hh) as usize;
+            }
+        }
+        let mh: Vec<&str> = meaning.iter().map(|(_, s)| s.heading.as_str()).collect();
+        println!(
+            "{:<58} words:{} meaning:{} top={:.2}",
+            q.chars().take(58).collect::<String>(),
+            if expect.is_empty() { if wh.is_empty() { "ok-none" } else { "LOADED" } } else if hit(&wh) { "HIT " } else { "miss" },
+            if expect.is_empty() { "-" } else if hit(&mh) { "HIT " } else { "miss" },
+            top
+        );
+    }
+    let none = cases.len() - answerable;
+    q_ms.sort();
+    println!("\n== retrieval report ({} answerable, {none} small talk) ==", answerable);
+    println!("words only          : {w_hit}/{answerable} in top 3, small talk loaded notes {w_false}/{none}");
+    for (i, f) in floors.iter().enumerate() {
+        println!("floor {f:.2}: meaning {}/{answerable} (small talk loaded {}/{none})   words+meaning {}/{answerable} (small talk loaded {}/{none})", m_hit[i], m_false[i], h_hit[i], h_false[i]);
+    }
+    println!("query time: median {} ms, max {} ms", q_ms.get(q_ms.len() / 2).copied().unwrap_or(0), q_ms.last().copied().unwrap_or(0));
+    let _ = std::fs::remove_dir_all(&scratch);
     Ok(())
 }

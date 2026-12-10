@@ -42,6 +42,10 @@ pub struct Daemon {
     pub pending_ask: Mutex<Option<String>>,
     /// Fired shortly after a pass was skipped because a block looked half-written.
     pub rearm: Arc<tokio::sync::Notify>,
+    /// Local meaning search over the Data Center (None = word search only).
+    pub retriever: std::sync::OnceLock<Arc<crate::brain::reference::Retriever>>,
+    indexing: Arc<std::sync::atomic::AtomicBool>,
+    pub calllog: Arc<crate::brain::calllog::CallLog>,
 }
 
 pub const WARMING_UP: &str = "⏳ warming up…";
@@ -49,7 +53,7 @@ pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -76,19 +80,63 @@ impl Daemon {
             eprintln!("skills: {w}");
         }
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()) })
+        let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), indexing: Default::default(), calllog })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
     /// each under its own token budget (see `brain::context`).
     pub fn context_for(&self, query: &str) -> String {
+        self.context_with(query, &crate::brain::reference::grounding_for(&self.cfg.data_dir, query))
+    }
+
+    /// Owner turns: same context, but the Data Center notes come from word + meaning search when the local
+    /// embedder answers (word search alone otherwise). Also returns which notes were used, for the call log.
+    pub async fn owner_context(&self, query: &str) -> (String, Option<crate::brain::reference::Picked>) {
+        let retr = self.retriever.get().cloned();
+        match crate::brain::reference::grounding_hybrid(&self.cfg.data_dir, query, retr.as_deref()).await {
+            None => (self.context_with(query, ""), None),
+            Some((g, p)) => {
+                if p.method.contains("not ready") {
+                    self.start_indexing();
+                }
+                (self.context_with(query, &g), Some(p))
+            }
+        }
+    }
+
+    /// Build the meaning index in the background (once at a time); word search covers the gap.
+    pub fn start_indexing(&self) {
+        let Some(r) = self.retriever.get().cloned() else { return };
+        if self.indexing.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let flag = self.indexing.clone();
+        let path = self.cfg.data_dir.join("reference").join(crate::brain::reference::FILE_NAME);
+        tokio::spawn(async move {
+            if let Ok(md) = std::fs::read_to_string(&path) {
+                match r.warm(&md).await {
+                    Ok(0) => {}
+                    Ok(n) => eprintln!("meaning search: indexed {n} Data Center sections"),
+                    Err(e) => eprintln!("meaning search: indexing failed, word search only for now: {e}"),
+                }
+            }
+            flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+
+    fn log_turn(&self, q: &str, a: &str, outcome: &str, notes: Option<&crate::brain::reference::Picked>) {
+        let (h, m) = notes.map(|p| (p.headings.clone(), p.method.clone())).unwrap_or_else(|| (vec![], "no reference file".into()));
+        self.calllog.turn(q, a, outcome, self.agent.last_model().as_deref(), &h, &m);
+    }
+
+    fn context_with(&self, query: &str, grounding: &str) -> String {
         let mut text = assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &Budgets::default()).text;
-        let grounding = crate::brain::reference::grounding_for(&self.cfg.data_dir, query);
         if !grounding.is_empty() {
             text.push_str("
 
 ");
-            text.push_str(&grounding);
+            text.push_str(grounding);
         }
         let idx = self.skills.lock().unwrap().index_text(250);
         if !idx.is_empty() {
@@ -204,6 +252,15 @@ impl Daemon {
                 let s = match self.scheduler.remove(arg) { Ok(true) => format!("cancelled {arg}"), Ok(false) => format!("no job '{arg}'"), Err(e) => e.to_string() };
                 return self.reply(&s).await;
             }
+            "/wrong" => {
+                if arg.is_empty() {
+                    return self.reply("Usage: /wrong <what the right answer is>  (attaches to my last answer)").await;
+                }
+                return match self.calllog.wrong(arg) {
+                    Ok(_) => self.reply("📝 noted against my last answer. It goes into the report card and future training notes; it does not change today's answers.").await,
+                    Err(e) => self.reply(&format!("❌ {e}")).await,
+                };
+            }
             "/remember" => {
                 let r = parse_remember_args(arg).and_then(|(name, text)| self.store.remember(name.as_deref(), &[], &text).map(|slug| (slug, text)));
                 return match r {
@@ -294,11 +351,18 @@ impl Daemon {
     /// One model call: the agent answers, or replies with the hand-over marker and the owner's verbatim text
     /// becomes a Claude Code task (never an LLM rewrite).
     async fn do_self_or_delegate(&self, text: &str) {
-        let ctx = self.context_for(text);
+        let (ctx, notes) = self.owner_context(text).await;
         let r = self.with_warmup(|| self.agent.respond_or_delegate(text, &ctx)).await;
         match r {
-            Ok(crate::agent::Turn::Delegate) => self.do_delegate(text.trim()).await,
-            Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => self.reply(&crate::brain::reference::with_rate_disclaimer(&a)).await,
+            Ok(crate::agent::Turn::Delegate) => {
+                self.log_turn(text, "", "handed to Claude Code", notes.as_ref());
+                self.do_delegate(text.trim()).await
+            }
+            Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => {
+                let a = crate::brain::reference::with_rate_disclaimer(&a);
+                self.log_turn(text, &a, "answered", notes.as_ref());
+                self.reply(&a).await
+            }
             Ok(_) => self.reply("(no answer)").await,
             Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
             Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,
@@ -306,10 +370,14 @@ impl Daemon {
     }
 
     async fn do_self(&self, text: &str) {
-        let ctx = self.context_for(text);
+        let (ctx, notes) = self.owner_context(text).await;
         let r = self.with_warmup(|| self.agent.respond(text, &ctx)).await;
         match r {
-            Ok(a) if !a.is_empty() => self.reply(&crate::brain::reference::with_rate_disclaimer(&a)).await,
+            Ok(a) if !a.is_empty() => {
+                let a = crate::brain::reference::with_rate_disclaimer(&a);
+                self.log_turn(text, &a, "answered", notes.as_ref());
+                self.reply(&a).await
+            }
             Ok(_) => self.reply("(no answer)").await,
             Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
             Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,

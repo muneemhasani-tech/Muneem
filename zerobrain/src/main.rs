@@ -100,6 +100,13 @@ async fn main() -> Result<()> {
     if cfg.headless && std::env::var("CLAUDE_RUNS_AS_OTHER_USER").map_or(true, |v| !v.eq_ignore_ascii_case("true")) {
         eprintln!("WARNING: headless Claude runs as the same user as this daemon and can read its secrets (acknowledged via CLAUDE_CAN_READ_DAEMON_SECRETS)");
     }
+    if !cfg.embed_base.trim().is_empty() {
+        let style = zerobrain::brain::embed::Style::parse(&cfg.embed_style)?;
+        let emb = zerobrain::brain::embed::Embedder::new(reqwest::Client::new(), &cfg.embed_base, &cfg.embed_transport, &cfg.embed_model, style, Duration::from_secs(2))?;
+        let _ = daemon.retriever.set(Arc::new(zerobrain::brain::reference::Retriever::new(emb, &cfg.data_dir, cfg.embed_floor)));
+        eprintln!("meaning search: {} via {} ({}), floor {}", cfg.embed_model, cfg.embed_base, cfg.embed_transport, cfg.embed_floor);
+        daemon.start_indexing();
+    }
     daemon.boot().await?;
     eprintln!("zerobrain up: memory={} headless={}", cfg.memory_path.display(), cfg.headless);
 

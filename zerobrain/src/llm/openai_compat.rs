@@ -110,6 +110,9 @@ impl OpenAiCompat {
 
 #[async_trait]
 impl LlmProvider for OpenAiCompat {
+    fn last_model(&self) -> Option<String> {
+        Some(self.model().to_string())
+    }
     async fn chat(&self, req: ChatRequest) -> Result<Message> {
         let body = self.build_body(&req);
         let url = format!("{}/chat/completions", self.base_url);

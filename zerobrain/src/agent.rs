@@ -56,6 +56,11 @@ fn system_prompt(context: &str, allow_delegate: bool) -> String {
 }
 
 impl Agent {
+    /// The model that gave the last answer, when the provider knows (for the call log).
+    pub fn last_model(&self) -> Option<String> {
+        self.llm.last_model()
+    }
+
     pub fn new(llm: Arc<dyn LlmProvider>, tools: Vec<Arc<dyn Tool>>, secrets: Vec<String>) -> Agent {
         Agent::with_broker(llm, tools, secrets, Arc::new(Broker::standard()))
     }

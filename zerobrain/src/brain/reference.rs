@@ -140,19 +140,19 @@ pub fn rank<'a>(secs: &'a [Section], query: &str) -> Vec<(f64, &'a Section)> {
     scored
 }
 
-/// The context block for a question: best sections, whole where they fit, under `BUDGET` tokens.
-/// Empty when nothing matches (the model then answers without notes).
-pub fn context_from(md: &str, query: &str) -> String {
-    let secs = sections(md);
-    let ranked = rank(&secs, query);
-    let Some(best) = ranked.first().map(|r| r.0) else { return String::new() };
+/// Word search: the best sections that clear the weak-tail cutoff, at most `TOP_K`.
+pub fn word_pick<'a>(secs: &'a [Section], query: &str) -> Vec<&'a Section> {
+    let ranked = rank(secs, query);
+    let Some(best) = ranked.first().map(|r| r.0) else { return vec![] };
+    // weak tail matches add noise, not knowledge
+    ranked.into_iter().take(TOP_K).take_while(|(score, _)| *score >= best * 0.35).map(|(_, s)| s).collect()
+}
+
+/// Picked sections, whole where they fit, under `BUDGET` tokens.
+pub fn render(picked: &[&Section]) -> String {
     let mut out = String::new();
     let mut used = 0usize;
-    for (score, s) in ranked.into_iter().take(TOP_K) {
-        // weak tail matches add noise, not knowledge
-        if score < best * 0.35 {
-            break;
-        }
+    for s in picked {
         let body = clip_tokens(s.body.trim(), PER_SECTION);
         let block = format!("### {}\n{}\n\n", s.heading, body);
         let t = estimate(&block) as usize;
@@ -163,6 +163,136 @@ pub fn context_from(md: &str, query: &str) -> String {
         out.push_str(&block);
     }
     out.trim_end().to_string()
+}
+
+/// The context block for a question (word search only). Empty when nothing matches.
+pub fn context_from(md: &str, query: &str) -> String {
+    let secs = sections(md);
+    render(&word_pick(&secs, query))
+}
+
+/// Meaning results first (they found the right note 28/30 vs 20/30 for words on paraphrased questions,
+/// 2026-12-10), word results fill any empty slots. Rank fusion was tried and scored lower: wrong word hits
+/// pushed right meaning hits out of the top 3.
+pub fn fuse<'a>(word: &[&'a Section], meaning: &[&'a Section]) -> Vec<&'a Section> {
+    let mut out: Vec<&'a Section> = Vec::new();
+    for s in meaning.iter().chain(word) {
+        if out.len() < TOP_K && !out.iter().any(|x| x.heading == s.heading) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Meaning search over the allowed sections with a cached index of section vectors.
+pub struct Retriever {
+    pub embedder: super::embed::Embedder,
+    cache: std::sync::Mutex<std::collections::HashMap<String, Vec<f32>>>,
+    cache_path: std::path::PathBuf,
+    /// Below this similarity a section is not a match (small talk must load nothing).
+    pub floor: f32,
+}
+
+impl Retriever {
+    pub fn new(embedder: super::embed::Embedder, data_dir: &Path, floor: f32) -> Retriever {
+        let safe: String = embedder.model().chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
+        let cache_path = data_dir.join("reference").join(format!(".embeddings-{safe}.json"));
+        let cache = std::fs::read_to_string(&cache_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Retriever { embedder, cache: std::sync::Mutex::new(cache), cache_path, floor }
+    }
+
+    fn key(&self, s: &Section) -> String {
+        crate::hashmem::manifest::sha256_hex(&self.embedder.doc_text(&s.heading, &s.body))
+    }
+
+    /// Are all sections of this file indexed?
+    pub fn ready(&self, md: &str) -> bool {
+        let c = self.cache.lock().unwrap();
+        sections(md).iter().all(|s| c.contains_key(&self.key(s)))
+    }
+
+    /// Index every section not yet cached (slow the first time: run it in the background), then save.
+    pub async fn warm(&self, md: &str) -> anyhow::Result<usize> {
+        let secs = sections(md);
+        let missing: Vec<&Section> = {
+            let c = self.cache.lock().unwrap();
+            secs.iter().filter(|s| !c.contains_key(&self.key(s))).collect()
+        };
+        if missing.is_empty() {
+            return Ok(0);
+        }
+        let slow = self.embedder.with_timeout(std::time::Duration::from_secs(120));
+        let mut done = 0;
+        for chunk in missing.chunks(4) {
+            let texts: Vec<String> = chunk.iter().map(|s| self.embedder.doc_text(&s.heading, &s.body)).collect();
+            let vecs = slow.embed(&texts).await?;
+            let mut c = self.cache.lock().unwrap();
+            for (s, v) in chunk.iter().zip(vecs) {
+                c.insert(self.key(s), v);
+                done += 1;
+            }
+        }
+        // keep only vectors of the current file, then save privately
+        let keep: BTreeSet<String> = secs.iter().map(|s| self.key(s)).collect();
+        let snapshot = {
+            let mut c = self.cache.lock().unwrap();
+            c.retain(|k, _| keep.contains(k));
+            serde_json::to_string(&*c)?
+        };
+        let tmp = self.cache_path.with_extension("tmp");
+        std::fs::write(&tmp, snapshot)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp, &self.cache_path)?;
+        Ok(done)
+    }
+
+    /// Sections above the similarity floor, best first, at most `TOP_K`, with their similarity.
+    /// Errors when the index is not ready or the embedder does not answer in time.
+    pub async fn meaning_pick<'a>(&self, secs: &'a [Section], query: &str) -> anyhow::Result<Vec<(f32, &'a Section)>> {
+        let keys: Vec<String> = secs.iter().map(|s| self.key(s)).collect();
+        if !{
+            let c = self.cache.lock().unwrap();
+            keys.iter().all(|k| c.contains_key(k))
+        } {
+            anyhow::bail!("meaning index not ready");
+        }
+        let q = self.embedder.embed(&[self.embedder.query_text(query)]).await?.remove(0);
+        let c = self.cache.lock().unwrap();
+        let mut scored: Vec<(f32, &Section)> = secs.iter().zip(&keys).map(|(s, k)| (super::embed::cosine(&q, &c[k]), s)).filter(|(v, _)| *v >= self.floor).collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(TOP_K);
+        Ok(scored)
+    }
+}
+
+/// Which notes were picked for a question, and how.
+pub struct Picked {
+    pub text: String,
+    pub headings: Vec<String>,
+    /// "hybrid", "words" (no embedder) or "words (meaning search unavailable: ...)".
+    pub method: String,
+}
+
+/// Word search, plus meaning search when a retriever is given and answers; any embedder problem falls back
+/// to word search alone (the bot never waits on, or fails because of, the local model).
+pub async fn pick(md: &str, query: &str, retr: Option<&Retriever>) -> Picked {
+    let secs = sections(md);
+    let words = word_pick(&secs, query);
+    let (chosen, method) = match retr {
+        None => (words, "words".to_string()),
+        Some(r) => match r.meaning_pick(&secs, query).await {
+            Ok(m) => {
+                let meaning: Vec<&Section> = m.iter().map(|(_, s)| *s).collect();
+                (fuse(&words, &meaning), "hybrid".to_string())
+            }
+            Err(e) => (words, format!("words (meaning search unavailable: {e})")),
+        },
+    };
+    Picked { text: render(&chosen), headings: chosen.iter().map(|s| s.heading.clone()).collect(), method }
 }
 
 pub const RULE: &str = "Use these notes for MRA facts: prices, taxes, fees, legal steps, brand and content rules. If a rate, fee, price or legal step you are asked about is not in these notes, say it is not in your notes, then give general guidance clearly marked unverified. Never present a tax rate or legal figure as settled unless it is in these notes, and add \"Rates can change. Verify before you pay.\" to any tax or fee figure. Privacy: never put phone numbers, lead lists, client, \
@@ -199,6 +329,19 @@ pub fn grounding_from(md: &str, query: &str) -> String {
 /// Same, reading `<data_dir>/reference/MRA_DATA_CENTER.md`.
 pub fn grounding_for(data_dir: &Path, query: &str) -> String {
     std::fs::read_to_string(data_dir.join("reference").join(FILE_NAME)).map(|md| grounding_from(&md, query)).unwrap_or_default()
+}
+
+pub fn wrap_grounding(notes: &str) -> String {
+    let notes = if notes.is_empty() { "(no notes match this message)" } else { notes };
+    format!("## MRA reference (owner's Data Center, trusted)\n{RULE}\n\n{notes}")
+}
+
+/// Hybrid version for owner turns: the grounding block plus which headings were used and how.
+/// `None` when the owner has no reference file.
+pub async fn grounding_hybrid(data_dir: &Path, query: &str, retr: Option<&Retriever>) -> Option<(String, Picked)> {
+    let md = std::fs::read_to_string(data_dir.join("reference").join(FILE_NAME)).ok()?;
+    let p = pick(&md, query, retr).await;
+    Some((wrap_grounding(&p.text), p))
 }
 
 #[cfg(test)]
@@ -255,6 +398,30 @@ mod tests {
         assert_eq!(with_rate_disclaimer(already), already);
         assert_eq!(with_rate_disclaimer("Saves rose 20% this week."), "Saves rose 20% this week.");
         assert_eq!(with_rate_disclaimer("Ask about the fee."), "Ask about the fee.");
+    }
+
+    #[tokio::test]
+    async fn a_dead_embedder_falls_back_to_word_search() {
+        let d = tempfile::tempdir().unwrap();
+        let e = super::super::embed::Embedder::new(reqwest::Client::new(), "http://127.0.0.1:9/v1", "http", "m", super::super::embed::Style::Gemma, std::time::Duration::from_millis(300)).unwrap();
+        let r = Retriever::new(e, d.path(), 0.25);
+        assert!(r.warm(DOC).await.is_err());
+        let p = pick(DOC, "stamp duty on a flat", Some(&r)).await;
+        assert!(p.method.starts_with("words (meaning search unavailable"), "{}", p.method);
+        assert!(p.headings.iter().any(|h| h.starts_with("Fiscal")));
+        let p = pick(DOC, "stamp duty on a flat", None).await;
+        assert_eq!(p.method, "words");
+    }
+
+    #[test]
+    fn meaning_results_come_first_and_words_fill_the_rest() {
+        let secs = sections(DOC);
+        let by = |h: &str| secs.iter().find(|s| s.heading.starts_with(h)).unwrap();
+        let (fiscal, red, legal) = (by("Fiscal"), by("Red"), by("8. Legal"));
+        let f = fuse(&[red, fiscal], &[legal]);
+        assert_eq!(f.iter().map(|s| &s.heading[..4]).collect::<Vec<_>>(), vec!["8. L", "Red ", "Fisc"]);
+        assert_eq!(fuse(&[red], &[red]).len(), 1, "no duplicates");
+        assert_eq!(fuse(&[], &[]).len(), 0);
     }
 
     #[test]

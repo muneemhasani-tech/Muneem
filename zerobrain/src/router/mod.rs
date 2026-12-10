@@ -234,6 +234,17 @@ impl Upstream for HttpUpstream {
     }
 }
 
+/// Windows' curl.exe by full path: a systemd service has no Windows folders on its PATH, so a bare
+/// "curl.exe" is not found there (checked 2026-12-10). Falls back to PATH lookup elsewhere.
+pub fn curl_exe() -> &'static str {
+    const FULL: &str = "/mnt/c/Windows/System32/curl.exe";
+    if std::path::Path::new(FULL).exists() {
+        FULL
+    } else {
+        "curl.exe"
+    }
+}
+
 /// Windows' curl.exe through WSL interop: reaches 127.0.0.1 on the Windows side without opening a firewall port.
 pub struct WinCurlUpstream {
     base: String,
@@ -252,7 +263,7 @@ impl WinCurlUpstream {
             args.extend(["-H", "Content-Type: application/json", "--data-binary", "@-"]);
         }
         args.push(url.as_str());
-        let mut child = tokio::process::Command::new("curl.exe").args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn().context("curl.exe (WSL interop)")?;
+        let mut child = tokio::process::Command::new(curl_exe()).args(&args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn().context("curl.exe (WSL interop)")?;
         let mut stdin = child.stdin.take().unwrap();
         if let Some(b) = body {
             stdin.write_all(b).await?;

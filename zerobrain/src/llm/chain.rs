@@ -14,6 +14,7 @@ pub struct ModelChain {
     links: Vec<(String, Arc<dyn LlmProvider>)>,
     skip_until: Mutex<Vec<Option<Instant>>>,
     skip_for: Duration,
+    last: Mutex<Option<String>>,
 }
 
 impl ModelChain {
@@ -24,7 +25,7 @@ impl ModelChain {
     pub fn with_skip(links: Vec<(String, Arc<dyn LlmProvider>)>, skip_for: Duration) -> ModelChain {
         assert!(!links.is_empty(), "a model chain needs at least one model");
         let n = links.len();
-        ModelChain { links, skip_until: Mutex::new(vec![None; n]), skip_for }
+        ModelChain { links, skip_until: Mutex::new(vec![None; n]), skip_for, last: Mutex::new(None) }
     }
 
     pub fn names(&self) -> Vec<&str> {
@@ -39,6 +40,9 @@ pub fn parse_models(list: &str) -> Vec<String> {
 
 #[async_trait]
 impl LlmProvider for ModelChain {
+    fn last_model(&self) -> Option<String> {
+        self.last.lock().unwrap().clone()
+    }
     async fn chat(&self, req: ChatRequest) -> Result<Message> {
         let now = Instant::now();
         let skipped: Vec<bool> = self.skip_until.lock().unwrap().iter().map(|s| s.is_some_and(|t| t > now)).collect();
@@ -52,6 +56,7 @@ impl LlmProvider for ModelChain {
             match llm.chat(req.clone()).await {
                 Ok(m) => {
                     self.skip_until.lock().unwrap()[i] = None;
+                    *self.last.lock().unwrap() = Some(name.clone());
                     return Ok(m);
                 }
                 // a loading local model is not a failure to route around: the caller says "warming up"

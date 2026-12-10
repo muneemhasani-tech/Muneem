@@ -183,6 +183,9 @@ fn msg_tokens(m: &Message) -> u64 {
 
 #[async_trait]
 impl LlmProvider for MeteredLlm {
+    fn last_model(&self) -> Option<String> {
+        self.inner.last_model()
+    }
     async fn chat(&self, req: ChatRequest) -> Result<Message> {
         let input: u64 = req.messages.iter().map(msg_tokens).sum::<u64>() + req.tools.iter().map(|t| estimate(&t.description) + estimate(&t.parameters.to_string())).sum::<u64>();
         let class = if req.json_mode { "triage" } else { "chat" };

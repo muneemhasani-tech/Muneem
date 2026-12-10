@@ -50,6 +50,10 @@ pub struct ChatRequest {
 #[async_trait]
 pub trait LlmProvider: Send + Sync {
     async fn chat(&self, req: ChatRequest) -> Result<Message>;
+    /// The model that produced the last successful answer, when known (for the call log).
+    fn last_model(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The model endpoint answered `503` with `Retry-After` (llm-router: the laptop model is loading).
