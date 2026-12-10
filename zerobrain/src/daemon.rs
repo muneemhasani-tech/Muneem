@@ -298,7 +298,7 @@ impl Daemon {
         let r = self.with_warmup(|| self.agent.respond_or_delegate(text, &ctx)).await;
         match r {
             Ok(crate::agent::Turn::Delegate) => self.do_delegate(text.trim()).await,
-            Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => self.reply(&a).await,
+            Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => self.reply(&crate::brain::reference::with_rate_disclaimer(&a)).await,
             Ok(_) => self.reply("(no answer)").await,
             Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
             Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,
@@ -309,7 +309,7 @@ impl Daemon {
         let ctx = self.context_for(text);
         let r = self.with_warmup(|| self.agent.respond(text, &ctx)).await;
         match r {
-            Ok(a) if !a.is_empty() => self.reply(&a).await,
+            Ok(a) if !a.is_empty() => self.reply(&crate::brain::reference::with_rate_disclaimer(&a)).await,
             Ok(_) => self.reply("(no answer)").await,
             Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
             Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,

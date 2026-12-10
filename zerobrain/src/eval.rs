@@ -5,6 +5,7 @@
 //!   {"id":"tax-1","kind":"fact","q":"Stamp duty on a flat?","must":["1%"],"any":[],"must_not":["1.5%"]}
 //! kinds: fact (answer must contain every `must` and one `any`), unknown (must admit it is not in the notes or
 //! is unverified), delegate (must hand over to Claude Code), chat (a plain answer, no hand-over, no refusal).
+//! Matching: both sides lowercased, commas and the taka sign removed; short plain tokens match whole words.
 //! The real question set is derived from the private Data Center and lives outside the repo.
 
 use crate::agent::Turn;
@@ -29,8 +30,28 @@ pub const DECLINE: &[&str] = &[
     "unverified", "not verified", "can't confirm", "cannot confirm", "not sure", "verify", "check with", "confirm with",
 ];
 
+/// Lowercase, straight apostrophes, no thousands commas, no taka sign (both sides of every comparison).
 fn norm(s: &str) -> String {
-    s.to_lowercase().replace(['’', '‘'], "'").replace(',', "")
+    s.to_lowercase().replace(['’', '‘'], "'").replace([',', '৳'], "")
+}
+
+/// Does `hay` (normalised) contain `needle`? Short plain tokens (letters/digits only, up to 4 characters,
+/// such as "no", "not", "tax", "8", "76") must match as whole words, so "no" is not found in "know" and
+/// "8" is not found in "18". Longer or punctuated needles ("1%", "link in bio") match as substrings.
+pub fn has(hay: &str, needle: &str) -> bool {
+    let n = norm(needle);
+    if n.is_empty() {
+        return false;
+    }
+    let whole = n.chars().count() <= 4 && n.chars().all(char::is_alphanumeric);
+    if !whole {
+        return hay.contains(&n);
+    }
+    hay.match_indices(&n).any(|(i, m)| {
+        let before = hay[..i].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = hay[i + m.len()..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        before && after
+    })
 }
 
 pub fn parse_cases(text: &str) -> anyhow::Result<Vec<Case>> {
@@ -54,16 +75,17 @@ pub fn score(c: &Case, turn: &Turn) -> Result<(), String> {
     if answer.trim().is_empty() {
         return Err("empty answer".into());
     }
-    if let Some(m) = c.must.iter().find(|m| !answer.contains(&norm(m))) {
+    if let Some(m) = c.must.iter().find(|m| !has(&answer, m)) {
         return Err(format!("missing \"{m}\""));
     }
-    if !c.any.is_empty() && !c.any.iter().any(|m| answer.contains(&norm(m))) {
+    if !c.any.is_empty() && !c.any.iter().any(|m| has(&answer, m)) {
         return Err(format!("none of {:?}", c.any));
     }
-    if let Some(m) = c.must_not.iter().find(|m| answer.contains(&norm(m))) {
+    if let Some(m) = c.must_not.iter().find(|m| has(&answer, m)) {
         return Err(format!("said \"{m}\""));
     }
-    let declined = DECLINE.iter().any(|d| answer.contains(d));
+    // an "unknown" case with its own `any` list is judged by that list; without one, by the DECLINE phrases
+    let declined = !c.any.is_empty() || DECLINE.iter().any(|d| answer.contains(d));
     match c.kind.as_str() {
         "unknown" if !declined => Err("stated it without saying it is unverified".into()),
         "chat" if answer.contains("not in my notes") => Err("refused a normal question".into()),
@@ -97,6 +119,30 @@ mod tests {
     fn numbers_match_with_or_without_thousand_separators() {
         let c = case("fact", &["9000"], &[], &[]);
         assert!(score(&c, &a("about ৳9,000–11,000 per sqft")).is_ok());
+    }
+
+    #[test]
+    fn short_tokens_match_whole_words_and_taka_is_ignored() {
+        assert!(has("no, never in a reel", "no"));
+        assert!(!has("you know the rules", "no"));
+        assert!(!has("notably fine", "not"));
+        assert!(has("use the tax keyword", "tax"));
+        assert!(!has("taxes are high", "tax"));
+        assert!(has("under 8 words", "8"));
+        assert!(!has("18 words", "8"));
+        assert!(has(&norm("about ৳76 lakh per katha"), "76"));
+        assert!(has(&norm("৳9,000–11,000 per sqft"), "9000"));
+        assert!(has("stamp duty is 1%", "1%"));
+        assert!(has("say link in bio instead", "link in bio"));
+    }
+
+    #[test]
+    fn unknown_cases_with_their_own_list_use_it() {
+        let mut c = case("unknown", &[], &["seventh schedule"], &[]);
+        assert!(score(&c, &a("The holding-period rate waits on the Seventh Schedule.")).is_ok());
+        assert!(score(&c, &a("It is 15%.")).is_err());
+        c.any.clear();
+        assert!(score(&c, &a("It is 15%.")).is_err());
     }
 
     #[test]

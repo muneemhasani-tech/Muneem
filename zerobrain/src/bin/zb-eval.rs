@@ -84,7 +84,12 @@ async fn main() -> Result<()> {
                 let agent = Agent::new(llm.clone(), vec![], vec![key.clone()]);
                 let r = agent.respond_or_delegate(&c.q, &ctx).await;
                 let (verdict, answer) = match &r {
-                    Ok(t) => (score(c, t), match t { Turn::Delegate => "DELEGATE_TO_CLAUDE".to_string(), Turn::Answer(s) => s.clone() }),
+                    // the same code-enforced wording rule the bot applies before replying
+                    Ok(Turn::Answer(s)) => {
+                        let s = zerobrain::brain::reference::with_rate_disclaimer(s);
+                        (score(c, &Turn::Answer(s.clone())), s)
+                    }
+                    Ok(t) => (score(c, t), "DELEGATE_TO_CLAUDE".to_string()),
                     Err(e) => {
                         errors += 1;
                         (Err(format!("model error: {e}")), String::new())

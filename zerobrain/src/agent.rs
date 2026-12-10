@@ -27,7 +27,8 @@ const DELEGATE_RULE: &str = "Hand over only WORK on code or files: searching or 
      editing files, refactoring, debugging a failing test or build, git operations, running builds or tests. For that work, do not \
      attempt it: reply with exactly DELEGATE_TO_CLAUDE and nothing else. A QUESTION is never handed over, whatever it is about \
      (taxes, prices, law, the business, the brand, the website) and even if you lack the facts: answer it yourself, or say you do \
-     not know.\n";
+     not know. Writing text in this chat (posts, captions, reel lines, messages) is not file work: do it yourself. A request you \
+     must refuse (private data, banned claims) is never handed over either: refuse it yourself.\n";
 
 /// One owner turn: answered, or handed to Claude Code.
 #[derive(Debug, Clone, PartialEq)]

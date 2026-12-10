@@ -165,7 +165,25 @@ pub fn context_from(md: &str, query: &str) -> String {
     out.trim_end().to_string()
 }
 
-pub const RULE: &str = "Use these notes for MRA facts: prices, taxes, fees, legal steps, brand and content rules. If a rate, fee, price or legal step you are asked about is not in these notes, say it is not in your notes, then give general guidance clearly marked unverified. Never present a tax rate or legal figure as settled unless it is in these notes, and add \"Rates can change. Verify before you pay.\" to any tax or fee figure.";
+pub const RULE: &str = "Use these notes for MRA facts: prices, taxes, fees, legal steps, brand and content rules. If a rate, fee, price or legal step you are asked about is not in these notes, say it is not in your notes, then give general guidance clearly marked unverified. Never present a tax rate or legal figure as settled unless it is in these notes, and add \"Rates can change. Verify before you pay.\" to any tax or fee figure. Privacy: never put phone numbers, lead lists, client, \
+seller or owner names or addresses, or team personal details into posts, captions or anything meant for others; refuse and say why. \
+Stories: if asked to write about a client, loss or event that is not in these notes, never state it as something that happened; \
+write it as a scenario starting \"Imagine a buyer who...\" and tell the owner real stories need a case from the story bank.";
+
+pub const RATE_DISCLAIMER: &str = "Rates can change. Verify before you pay.";
+
+/// Code-enforced wording rule from the owner's legal section: an answer that states a tax or fee percentage
+/// always carries the disclaimer, even when the model forgets it.
+pub fn with_rate_disclaimer(answer: &str) -> String {
+    let l = answer.to_lowercase();
+    let rate_words = ["stamp duty", "registration fee", "tax", "vat", "duty", "levy", "fee"];
+    let names_a_rate = l.contains('%') && rate_words.iter().any(|w| l.contains(w));
+    if names_a_rate && !l.contains("verify before you pay") {
+        format!("{}\n\n{RATE_DISCLAIMER}", answer.trim_end())
+    } else {
+        answer.to_string()
+    }
+}
 
 /// The grounding block for the model's context: the rule plus the matching sections. Empty when the owner
 /// has no reference file (the bot then behaves as before).
@@ -228,6 +246,15 @@ mod tests {
         assert!(g.contains("not in your notes") && g.contains("no notes match"));
         assert!(grounding_from(DOC, "stamp duty").contains("| Stamp duty | 1% |"));
         assert_eq!(grounding_for(std::path::Path::new("/nonexistent-dir"), "stamp duty"), "");
+    }
+
+    #[test]
+    fn tax_figures_always_carry_the_disclaimer() {
+        assert_eq!(with_rate_disclaimer("Stamp duty is 1%."), "Stamp duty is 1%.\n\nRates can change. Verify before you pay.");
+        let already = "Stamp duty: 1%. Rates can change. Verify before you pay.";
+        assert_eq!(with_rate_disclaimer(already), already);
+        assert_eq!(with_rate_disclaimer("Saves rose 20% this week."), "Saves rose 20% this week.");
+        assert_eq!(with_rate_disclaimer("Ask about the fee."), "Ask about the fee.");
     }
 
     #[test]
