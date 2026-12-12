@@ -10,15 +10,33 @@ pub struct Telegram {
     base: String,
     /// Where updates are collected: Telegram itself, or the zerobrain-edge Worker (same getUpdates API).
     poll_base: String,
+    /// The Worker's key, sent in the x-edge-key header (never in a URL, which logs can record).
+    edge_key: Option<String>,
     chat_id: i64,
 }
 
-/// Only a private chat with the configured user id is ever accepted. Everything else
-/// (other users, groups, channels, edited messages, non-text) yields `None`, silently.
+/// Only the owner, in his private chat with the bot, is ever accepted. Everything else (other users, groups,
+/// channels, service messages) yields `None`, silently. Text, media (voice, photo, document... with or without
+/// a caption), edited messages and inline-button presses are accepted.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Incoming {
+    /// Message text, a media caption, or a button's callback data ("" for media without a caption).
     pub text: String,
-    /// Forwarded messages carry someone else's words: never treat them as commands.
+    /// Forwarded messages carry someone else's words: they are refused, never acted on.
     pub forwarded: bool,
+    pub edited: bool,
+    /// Kind of attachment (voice, photo, document, ...), if any.
+    pub media: Option<String>,
+    /// callback_query id when the owner pressed an inline button.
+    pub callback: Option<String>,
+}
+
+pub const MEDIA_KEYS: &[&str] = &["voice", "audio", "photo", "document", "video", "video_note", "animation", "sticker", "location", "venue", "contact", "poll"];
+/// Update types zerobrain handles (Telegram getUpdates / setWebhook allowed_updates).
+pub const ALLOWED_UPDATES: &[&str] = &["message", "edited_message", "callback_query"];
+
+fn owner_chat(chat: Option<&Value>, user_id: i64) -> bool {
+    chat.and_then(|c| c.get("type")).and_then(Value::as_str) == Some("private") && chat.and_then(|c| c.get("id")).and_then(Value::as_i64) == Some(user_id)
 }
 
 pub fn extract_text(update: &Value, user_id: i64) -> Option<String> {
@@ -26,19 +44,49 @@ pub fn extract_text(update: &Value, user_id: i64) -> Option<String> {
 }
 
 pub fn extract(update: &Value, user_id: i64) -> Option<Incoming> {
-    let m = update.get("message")?;
-    if m.pointer("/from/id")?.as_i64()? != user_id {
+    if let Some(cq) = update.get("callback_query") {
+        if cq.pointer("/from/id")?.as_i64()? != user_id {
+            return None;
+        }
+        if let Some(m) = cq.get("message") {
+            if !owner_chat(m.get("chat"), user_id) {
+                return None;
+            }
+        }
+        let text = cq.get("data").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = cq.get("id").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
+        return Some(Incoming { text, forwarded: false, edited: false, media: None, callback: Some(id) });
+    }
+    let (m, edited) = match update.get("message") {
+        Some(m) => (m, false),
+        None => (update.get("edited_message")?, true),
+    };
+    if m.pointer("/from/id")?.as_i64()? != user_id || !owner_chat(m.get("chat"), user_id) {
         return None;
     }
-    if m.pointer("/chat/type")?.as_str()? != "private" || m.pointer("/chat/id")?.as_i64()? != user_id {
-        return None;
+    let media = MEDIA_KEYS.iter().find(|k| m.get(**k).is_some()).map(|k| k.to_string());
+    let text = m.get("text").or_else(|| m.get("caption")).and_then(Value::as_str).unwrap_or("").to_string();
+    if text.is_empty() && media.is_none() {
+        return None; // service messages (pins, joins...) carry nothing to act on
     }
-    let text = m.get("text")?.as_str()?.to_string();
     let forwarded = ["forward_origin", "forward_from", "forward_date", "forward_from_chat", "forward_sender_name", "is_automatic_forward"]
         .iter()
         .any(|k| m.get(*k).is_some());
-    Some(Incoming { text, forwarded })
+    Some(Incoming { text, forwarded, edited, media, callback: None })
 }
+
+/// How an attachment kind reads in a sentence ("voice" -> "voice note").
+pub fn media_name(kind: &str) -> String {
+    match kind {
+        "voice" => "voice note".into(),
+        "video_note" => "video message".into(),
+        "animation" => "GIF".into(),
+        k => k.replace('_', " "),
+    }
+}
+
+/// The reply to a forwarded message: the same refusal the cloud Worker gives.
+pub const FORWARD_REFUSAL: &str = "Forwarded messages are not acted on. Copy the text into your own message if you want me to work on it.";
 
 /// Split at 4000 chars (Telegram limit is 4096), preferring line breaks.
 pub fn split_message(text: &str, max: usize) -> Vec<String> {
@@ -75,26 +123,59 @@ impl Telegram {
     /// to Telegram's getUpdates: while the Worker holds the webhook Telegram refuses it anyway.
     pub fn with_edge(http: reqwest::Client, token: &str, user_id: i64, edge: Option<(&str, &str)>) -> Result<Telegram> {
         let base = format!("https://api.telegram.org/bot{token}");
-        let poll_base = match edge {
-            None => base.clone(),
-            Some((url, key)) => format!("{}/bot{}", url.trim_end_matches('/'), key),
+        let (poll_base, edge_key) = match edge {
+            None => (base.clone(), None),
+            Some((url, key)) => (format!("{}/edge", url.trim_end_matches('/')), Some(key.to_string())),
         };
-        Ok(Telegram { http, base, poll_base, chat_id: user_id })
+        Ok(Telegram { http, base, poll_base, edge_key, chat_id: user_id })
     }
 
     /// True when updates come from the zerobrain-edge Worker.
     pub fn via_edge(&self) -> bool {
-        self.poll_base != self.base
+        self.edge_key.is_some()
+    }
+
+    fn with_key(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.edge_key {
+            Some(k) => rb.header("x-edge-key", k),
+            None => rb,
+        }
+    }
+
+    /// The brain's heartbeat to the Worker (proves zerobrain itself, not just its poller, is alive). Returns the
+    /// cloud's own replies with an id above `after`, so the laptop's memory has the whole conversation.
+    pub async fn heartbeat(&self, after: i64) -> Result<Vec<Value>> {
+        if !self.via_edge() {
+            return Ok(vec![]);
+        }
+        let v: Value = self
+            .with_key(self.http.post(format!("{}/heartbeat", self.poll_base)))
+            .timeout(Duration::from_secs(20))
+            .json(&json!({ "after": after }))
+            .send()
+            .await
+            .map_err(|e| anyhow!("edge heartbeat failed: {}", e.without_url()))?
+            .json()
+            .await
+            .map_err(|e| anyhow!("edge heartbeat bad body: {}", e.without_url()))?;
+        if v["ok"] != true {
+            return Err(anyhow!("edge heartbeat refused: {}", v["description"]));
+        }
+        Ok(v["log"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Stops the spinner on an inline button the owner pressed (best effort).
+    pub async fn answer_callback(&self, id: &str) {
+        let _ = self.http.post(format!("{}/answerCallbackQuery", self.base)).timeout(Duration::from_secs(10)).json(&json!({ "callback_query_id": id })).send().await;
     }
 
     /// Long-poll. Returns raw updates; the caller advances the offset.
     pub async fn get_updates(&self, offset: i64) -> Result<Vec<Value>> {
         let v: Value = self
-            .http
-            .post(format!("{}/getUpdates", self.poll_base))
+            .with_key(self.http.post(format!("{}/getUpdates", self.poll_base)))
             .timeout(Duration::from_secs(70))
             // the Worker caps its long poll at 25 s; Telegram allows 50
-            .json(&json!({"offset": offset, "timeout": if self.via_edge() { 25 } else { 50 }, "allowed_updates": ["message"]}))
+            .json(&json!({"offset": offset, "timeout": if self.via_edge() { 25 } else { 50 }, "allowed_updates": ALLOWED_UPDATES}))
             .send()
             .await
             .map_err(|e| anyhow!("telegram poll failed: {}", e.without_url()))?
@@ -167,7 +248,7 @@ mod tests {
         assert_eq!(extract_text(&upd(7, 7, "private", Some("hi")), me), None, "stranger");
         assert_eq!(extract_text(&upd(42, -100, "supergroup", Some("hi")), me), None, "group");
         assert_eq!(extract_text(&upd(7, 42, "private", Some("hi")), me), None, "spoofed chat id");
-        assert_eq!(extract_text(&upd(42, 42, "private", None), me), None, "photo etc.");
+        assert_eq!(extract_text(&upd(42, 42, "private", None), me), None, "nothing to act on");
         assert_eq!(extract_text(&json!({"update_id":2,"edited_message":{}}), me), None);
         assert_eq!(extract_text(&json!({"message":{"chat":{}}}), me), None);
     }
@@ -192,8 +273,32 @@ mod tests {
         assert_eq!(t.poll_base, "https://api.telegram.org/bot123:abc");
         let e = Telegram::with_edge(h, "123:abc", 1, Some(("https://e.workers.dev/", "0123456789abcdef"))).unwrap();
         assert!(e.via_edge());
-        assert_eq!(e.poll_base, "https://e.workers.dev/bot0123456789abcdef");
+        assert_eq!(e.poll_base, "https://e.workers.dev/edge", "the key is never part of a URL");
+        assert_eq!(e.edge_key.as_deref(), Some("0123456789abcdef"));
         assert_eq!(e.base, "https://api.telegram.org/bot123:abc");
+    }
+
+    #[test]
+    fn media_edits_and_buttons_from_the_owner_pass() {
+        let mut v = upd(42, 42, "private", None);
+        v["message"]["voice"] = json!({"file_id": "x"});
+        assert_eq!(extract(&v, 42).unwrap().media.as_deref(), Some("voice"));
+        let mut p = upd(42, 42, "private", None);
+        p["message"]["photo"] = json!([{}]);
+        p["message"]["caption"] = json!("this plot?");
+        let i = extract(&p, 42).unwrap();
+        assert_eq!((i.text.as_str(), i.media.as_deref()), ("this plot?", Some("photo")));
+        let ed = json!({"update_id": 3, "edited_message": {"from":{"id":42},"chat":{"id":42,"type":"private"},"text":"fixed"}});
+        let i = extract(&ed, 42).unwrap();
+        assert!(i.edited && i.text == "fixed");
+        let cq = |from: i64, chat: i64| json!({"update_id": 4, "callback_query": {"id": "cb1", "from": {"id": from}, "data": "approve:1", "message": {"chat": {"id": chat, "type": "private"}}}});
+        let i = extract(&cq(42, 42), 42).unwrap();
+        assert_eq!((i.text.as_str(), i.callback.as_deref()), ("approve:1", Some("cb1")));
+        assert!(extract(&cq(7, 42), 42).is_none(), "stranger's button");
+        assert!(extract(&cq(42, -100), 42).is_none(), "button in a group");
+        let mut s = upd(7, 7, "private", None);
+        s["message"]["voice"] = json!({});
+        assert!(extract(&s, 42).is_none(), "stranger's voice note");
     }
 
     #[test]

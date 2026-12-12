@@ -28,6 +28,9 @@ pub struct State {
     pub hold_counts: BTreeMap<String, u32>,
     #[serde(default)]
     pub hold_times: Vec<i64>,
+    /// Last cloud-reply log id (zerobrain-edge) copied into memory.
+    #[serde(default)]
+    pub edge_log_after: i64,
     /// Unix timestamps of recent headless spawns (rate limit).
     #[serde(default)]
     pub spawn_times: Vec<i64>,

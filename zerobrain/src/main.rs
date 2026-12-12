@@ -140,6 +140,45 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Brain heartbeat to the cloud Worker every 30 s. It stops while a message has been in progress for over
+    // 5 minutes (a stuck brain), so the Worker answers instead of waiting. Each beat brings back the replies the
+    // cloud gave while the laptop was away; they go into memory so the conversation has no gaps.
+    let busy_since = Arc::new(std::sync::atomic::AtomicI64::new(0));
+    if tg.via_edge() {
+        let (tg, d, st, busy) = (tg.clone(), daemon.clone(), state.clone(), busy_since.clone());
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                let b = busy.load(std::sync::atomic::Ordering::SeqCst);
+                if b > 0 && chrono::Utc::now().timestamp() - b > 300 {
+                    eprintln!("edge heartbeat paused: one message has been in progress for over 5 min");
+                    continue;
+                }
+                let after = st.lock().unwrap().edge_log_after;
+                match tg.heartbeat(after).await {
+                    Ok(log) => {
+                        let mut last = after;
+                        for e in &log {
+                            let q = e["question"].as_str().unwrap_or("");
+                            let a = e["reply"].as_str().unwrap_or("");
+                            d.store.log("cloud_question", zerobrain::brain::store::Origin::Owner, q, false);
+                            d.store.log("cloud_reply", zerobrain::brain::store::Origin::System, a, false);
+                            last = last.max(e["id"].as_i64().unwrap_or(last));
+                        }
+                        if last > after {
+                            let mut s = st.lock().unwrap();
+                            s.edge_log_after = last;
+                            s.save().ok();
+                            eprintln!("edge: {} cloud repl(ies) added to memory", log.len());
+                        }
+                    }
+                    Err(e) => eprintln!("{e}"),
+                }
+            }
+        });
+    }
+
     // Telegram long-poll loop (owner only).
     let user = cfg.user_id;
     let mut backoff = 1u64;
@@ -160,11 +199,22 @@ async fn main() -> Result<()> {
                             s.save().ok();
                         }
                         if let Some(m) = extract(&u, user) {
+                            busy_since.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::SeqCst);
+                            if let Some(id) = &m.callback {
+                                tg.answer_callback(id).await;
+                            }
                             if m.forwarded {
-                                daemon.handle_forwarded(&m.text).await;
+                                // someone else's words: refused, never acted on (the cloud Worker does the same)
+                                daemon.handle_forwarded().await;
+                            } else if let Some(kind) = m.media.as_deref().filter(|_| m.text.trim().is_empty()) {
+                                daemon.reply_pub(&format!("I can't open a {} yet. Please type what you need.", zerobrain::telegram::media_name(kind))).await;
                             } else {
+                                if let Some(kind) = &m.media {
+                                    daemon.reply_pub(&format!("(I can't see the attached {}; answering your caption only.)", zerobrain::telegram::media_name(kind))).await;
+                                }
                                 daemon.handle_text(&m.text).await;
                             }
+                            busy_since.store(0, std::sync::atomic::Ordering::SeqCst);
                         }
                     }
                 }

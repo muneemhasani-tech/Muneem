@@ -97,7 +97,7 @@ await sweepNow(); await sleep(800); c = await calls();
 check("...only once", !c.some((x) => x.m === "setWebhook"), JSON.stringify(c));
 
 await hook(media({ voice: { file_id: "v1", duration: 3 } })); s = await settle();
-check("laptop off: voice note held for the laptop, owner told", s.length === 1 && s[0].includes("Your voice is queued"), JSON.stringify(s));
+check("laptop off: voice note held for the laptop, owner told", s.length === 1 && s[0].includes("Your voice note is queued"), JSON.stringify(s));
 await hook(media({ photo: [{ file_id: "p" }], caption: "is this plot ok?" })); s = await settle();
 check("laptop off: photo with caption held (cloud cannot see it)", s.length === 1 && s[0].includes("Your photo is queued"), JSON.stringify(s));
 await hook({ update_id: ++id, callback_query: { id: "cb-9", from: { id: 42 }, data: "approve:TASK-1", message: { chat: { id: 42, type: "private" } } } }); s = await settle();

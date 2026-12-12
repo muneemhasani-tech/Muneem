@@ -100,9 +100,14 @@ export function statusText(lastSeen: number | null, now: number, timeoutMs: numb
 export const HELP_TEXT = "☁️ Cloud mode (laptop off).\n/status: laptop state and queue.\nPlain questions: answered here.\nCommands, skills and Claude Code jobs: queued, they run when the laptop is back.";
 
 export function heldText(n: number, inc?: Incoming): string {
-  const what = inc?.media ? `Your ${inc.media.replace("_", " ")} is` : inc?.callback !== null && inc?.callback !== undefined ? "Your button press is" : "";
+  const what = inc?.media ? `Your ${mediaName(inc.media)} is` : inc?.callback !== null && inc?.callback !== undefined ? "Your button press is" : "";
   const head = what ? `📥 ${what} queued for the laptop (${n} waiting).` : `📥 Queued for the laptop (${n} waiting).`;
   return `${head} It runs automatically when the laptop is back on.`;
+}
+
+/** How an attachment kind reads in a sentence ("voice" -> "voice note"). Same as telegram.rs media_name. */
+export function mediaName(kind: string): string {
+  return ({ voice: "voice note", video_note: "video message", animation: "GIF" } as Record<string, string>)[kind] ?? kind.replace("_", " ");
 }
 
 export const FORWARD_REFUSAL = "Forwarded messages are not acted on. Copy the text into your own message if you want me to work on it.";

@@ -56,7 +56,7 @@ describe("routing", () => {
     expect(route({ ...base, text: "  " }).kind).toBe("hold");
     expect(route({ ...base, text: "stamp duty?", edited: true }).kind).toBe("chat");
     expect(route({ ...base, media: "voice", forwarded: true }).kind).toBe("ignore_forward");
-    expect(heldText(2, { ...base, media: "voice" })).toContain("Your voice is queued");
+    expect(heldText(2, { ...base, media: "voice" })).toContain("Your voice note is queued");
     expect(heldText(2, { ...base, callback: "x" })).toContain("button press");
   });
   it("covers all four ventures", () => {
