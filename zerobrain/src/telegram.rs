@@ -108,21 +108,41 @@ impl Telegram {
     }
 }
 
+impl Telegram {
+    async fn post_message(&self, body: Value) -> Result<(reqwest::StatusCode, String)> {
+        let r = self
+            .http
+            .post(format!("{}/sendMessage", self.base))
+            .timeout(Duration::from_secs(30))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram send failed: {}", e.without_url()))?;
+        let st = r.status();
+        let text = if st.is_success() { String::new() } else { r.text().await.unwrap_or_default() };
+        Ok((st, text))
+    }
+}
+
 #[async_trait]
 impl Notifier for Telegram {
     async fn send(&self, text: &str) -> Result<()> {
-        for part in split_message(text, 4000) {
-            let r = self
-                .http
-                .post(format!("{}/sendMessage", self.base))
-                .timeout(Duration::from_secs(30))
-                .json(&json!({"chat_id": self.chat_id, "text": part, "disable_web_page_preview": true}))
-                .send()
-                .await
-                .map_err(|e| anyhow!("telegram send failed: {}", e.without_url()))?;
-            if !r.status().is_success() {
-                return Err(anyhow!("telegram send HTTP {}", r.status()));
+        // 3500 leaves room for the tags the formatting adds (Telegram's limit is 4096)
+        for part in split_message(text, 3500) {
+            let html = crate::tgformat::to_html(&part);
+            let r = self.post_message(json!({"chat_id": self.chat_id, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true})).await?;
+            if r.0.is_success() {
+                continue;
             }
+            // Telegram refused the formatting: send the same words without marks rather than fail
+            if r.0.as_u16() == 400 && r.1.contains("parse entities") {
+                let p = self.post_message(json!({"chat_id": self.chat_id, "text": crate::tgformat::plain(&part), "disable_web_page_preview": true})).await?;
+                if p.0.is_success() {
+                    continue;
+                }
+                return Err(anyhow!("telegram send HTTP {}", p.0));
+            }
+            return Err(anyhow!("telegram send HTTP {}", r.0));
         }
         Ok(())
     }

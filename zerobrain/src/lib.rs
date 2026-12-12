@@ -16,6 +16,7 @@ pub mod skillrun;
 pub mod skills;
 pub mod state;
 pub mod telegram;
+pub mod tgformat;
 pub mod tools;
 pub mod triage;
 pub mod watcher;

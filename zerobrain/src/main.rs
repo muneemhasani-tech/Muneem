@@ -103,8 +103,8 @@ async fn main() -> Result<()> {
     if !cfg.embed_base.trim().is_empty() {
         let style = zerobrain::brain::embed::Style::parse(&cfg.embed_style)?;
         let emb = zerobrain::brain::embed::Embedder::new(reqwest::Client::new(), &cfg.embed_base, &cfg.embed_transport, &cfg.embed_model, style, Duration::from_secs(2))?;
-        let _ = daemon.retriever.set(Arc::new(zerobrain::brain::reference::Retriever::new(emb, &cfg.data_dir, cfg.embed_floor)));
-        eprintln!("meaning search: {} via {} ({}), floor {}", cfg.embed_model, cfg.embed_base, cfg.embed_transport, cfg.embed_floor);
+        let _ = daemon.retriever.set(Arc::new(zerobrain::brain::reference::Retriever::new(emb, &cfg.data_dir, cfg.embed_floor).with_margin(cfg.embed_margin)));
+        eprintln!("meaning search: {} via {} ({}), floor {}, margin {}", cfg.embed_model, cfg.embed_base, cfg.embed_transport, cfg.embed_floor, cfg.embed_margin);
         daemon.start_indexing();
     }
     daemon.boot().await?;

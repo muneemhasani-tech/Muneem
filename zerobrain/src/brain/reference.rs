@@ -191,14 +191,22 @@ pub struct Retriever {
     cache_path: std::path::PathBuf,
     /// Below this similarity a section is not a match (small talk must load nothing).
     pub floor: f32,
+    /// How far the best section must stand above the median section. A real question matches one note
+    /// clearly better than the rest; "Tasks", "status" or "thanks" match everything about equally.
+    pub min_margin: f32,
 }
 
 impl Retriever {
+    pub fn with_margin(mut self, m: f32) -> Retriever {
+        self.min_margin = m;
+        self
+    }
+
     pub fn new(embedder: super::embed::Embedder, data_dir: &Path, floor: f32) -> Retriever {
         let safe: String = embedder.model().chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '.' { c } else { '_' }).collect();
         let cache_path = data_dir.join("reference").join(format!(".embeddings-{safe}.json"));
         let cache = std::fs::read_to_string(&cache_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        Retriever { embedder, cache: std::sync::Mutex::new(cache), cache_path, floor }
+        Retriever { embedder, cache: std::sync::Mutex::new(cache), cache_path, floor, min_margin: 0.0 }
     }
 
     fn key(&self, s: &Section) -> String {
@@ -250,9 +258,8 @@ impl Retriever {
         Ok(done)
     }
 
-    /// Sections above the similarity floor, best first, at most `TOP_K`, with their similarity.
-    /// Errors when the index is not ready or the embedder does not answer in time.
-    pub async fn meaning_pick<'a>(&self, secs: &'a [Section], query: &str) -> anyhow::Result<Vec<(f32, &'a Section)>> {
+    /// Similarity of the query to every section, in section order.
+    pub async fn scores(&self, secs: &[Section], query: &str) -> anyhow::Result<Vec<f32>> {
         let keys: Vec<String> = secs.iter().map(|s| self.key(s)).collect();
         if !{
             let c = self.cache.lock().unwrap();
@@ -262,11 +269,30 @@ impl Retriever {
         }
         let q = self.embedder.embed(&[self.embedder.query_text(query)]).await?.remove(0);
         let c = self.cache.lock().unwrap();
-        let mut scored: Vec<(f32, &Section)> = secs.iter().zip(&keys).map(|(s, k)| (super::embed::cosine(&q, &c[k]), s)).filter(|(v, _)| *v >= self.floor).collect();
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        scored.truncate(TOP_K);
-        Ok(scored)
+        Ok(keys.iter().map(|k| super::embed::cosine(&q, &c[k])).collect())
     }
+
+    /// Sections above the similarity floor, best first, at most `TOP_K`, with their similarity.
+    /// Errors when the index is not ready or the embedder does not answer in time.
+    pub async fn meaning_pick<'a>(&self, secs: &'a [Section], query: &str) -> anyhow::Result<Vec<(f32, &'a Section)>> {
+        let all = self.scores(secs, query).await?;
+        Ok(select(&all, secs, self.floor, self.min_margin))
+    }
+}
+
+/// Sections at or above `floor`, best first, at most `TOP_K`; none at all when the best one does not
+/// stand at least `min_margin` above the median section (the message is not about any note in particular).
+pub fn select<'a>(scores: &[f32], secs: &'a [Section], floor: f32, min_margin: f32) -> Vec<(f32, &'a Section)> {
+    let mut sorted = scores.to_vec();
+    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let (Some(&top), Some(&median)) = (sorted.first(), sorted.get(sorted.len() / 2)) else { return vec![] };
+    if top - median < min_margin {
+        return vec![];
+    }
+    let mut v: Vec<(f32, &Section)> = scores.iter().copied().zip(secs).filter(|(x, _)| *x >= floor).collect();
+    v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    v.truncate(TOP_K);
+    v
 }
 
 /// Which notes were picked for a question, and how.
@@ -285,6 +311,8 @@ pub async fn pick(md: &str, query: &str, retr: Option<&Retriever>) -> Picked {
     let (chosen, method) = match retr {
         None => (words, "words".to_string()),
         Some(r) => match r.meaning_pick(&secs, query).await {
+            // meaning search decides whether the message needs notes at all; words only fill free slots
+            Ok(m) if m.is_empty() => (vec![], "hybrid (no note needed)".to_string()),
             Ok(m) => {
                 let meaning: Vec<&Section> = m.iter().map(|(_, s)| *s).collect();
                 (fuse(&words, &meaning), "hybrid".to_string())
@@ -411,6 +439,23 @@ mod tests {
         assert!(p.headings.iter().any(|h| h.starts_with("Fiscal")));
         let p = pick(DOC, "stamp duty on a flat", None).await;
         assert_eq!(p.method, "words");
+    }
+
+    #[test]
+    fn a_message_that_matches_everything_equally_loads_nothing() {
+        let secs = sections(DOC);
+        let n = secs.len();
+        // flat: every section about as similar (a command like "Tasks")
+        let flat: Vec<f32> = (0..n).map(|i| 0.36 + 0.001 * i as f32).collect();
+        assert!(select(&flat, &secs, 0.25, 0.14).is_empty());
+        // peaked: one section stands out (a real question)
+        let mut peaked = vec![0.15; n];
+        peaked[1] = 0.40;
+        let s = select(&peaked, &secs, 0.25, 0.14);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].1.heading, secs[1].heading);
+        // no margin rule: the old behaviour
+        assert_eq!(select(&flat, &secs, 0.25, 0.0).len(), TOP_K.min(n));
     }
 
     #[test]
