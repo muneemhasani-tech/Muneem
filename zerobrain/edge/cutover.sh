@@ -43,8 +43,9 @@ npx wrangler deploy -c $CFG 2>&1 | tee /dev/stderr | grep -q "Current Version" |
 URL=$(npx wrangler deployments list -c $CFG 2>/dev/null | grep -oE 'https://[a-z0-9.-]+workers\.dev' | head -1)
 [ -n "$URL" ] || URL="https://$(grep -E '^name' $CFG | cut -d'"' -f2).zerobrain-edge.workers.dev"
 # a new workers.dev address can take a minute or two to come online after its first deploy
-for i in $(seq 1 24); do curl -s -m 10 "$URL/health" | grep -q '"ok":true' && break; sleep 5; done
-curl -s -m 10 "$URL/health" | grep -q '"ok":true' || die "the live Worker does not answer at $URL/health"
+# /health needs the key (set in step 3): a 401 already proves the Worker answers
+for i in $(seq 1 24); do [ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$URL/health")" = 401 ] && break; sleep 5; done
+[ "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$URL/health")" = 401 ] || die "the live Worker does not answer at $URL/health"
 echo "live Worker: $URL"
 
 echo "== 3. secrets"
@@ -58,7 +59,7 @@ echo "webhook secret: right 200, wrong 403"
 
 echo "== 4. switch (zerobrain stops for about a minute; messages sent meanwhile wait at Telegram, then the Worker)"
 wsl_root "systemctl stop $UNIT" || die "could not stop zerobrain"
-R=$(curl -s -X POST "https://api.telegram.org/bot$TOKEN/setWebhook" --data-urlencode "url=$URL/tg/webhook" --data-urlencode "secret_token=$WS" --data-urlencode 'allowed_updates=["message"]')
+R=$(curl -s -X POST "https://api.telegram.org/bot$TOKEN/setWebhook" --data-urlencode "url=$URL/tg/webhook" --data-urlencode "secret_token=$WS" --data-urlencode 'allowed_updates=["message","edited_message","callback_query"]')
 echo "setWebhook: $R" | redact
 if ! echo "$R" | grep -q '"ok":true'; then wsl_root "systemctl start $UNIT"; die "setWebhook failed; zerobrain restarted unchanged"; fi
 fail() { echo "FAILED: $*  -> rolling back"; bash ./rollback.sh --no-drain; exit 1; }
@@ -67,5 +68,5 @@ printf 'EDGE_URL=%s\nEDGE_KEY=%s\n' "$URL" "$KEY" | wsl.exe -d Ubuntu -u root --
 wsl_root "systemctl start $UNIT" || fail "zerobrain did not start"
 sleep 12
 wsl_root "systemctl is-active $UNIT >/dev/null && tail -20 $LOG | grep -q 'receiving messages through zerobrain-edge'" || fail "zerobrain is not polling the Worker"
-curl -s "$URL/health" | grep -q '"laptop_online":true' || fail "the Worker does not see the laptop"
+curl -s -H "x-edge-key: $KEY" "$URL/health" | grep -q '"laptop_online":true' || fail "the Worker does not see the laptop"
 echo "== DONE: live bot receives through $URL. Backups: .env.pre-edge-$STAMP, zerobrain.pre-edge-$STAMP. Undo: bash edge/rollback.sh"

@@ -4,7 +4,12 @@ let id = 1000, fails = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const msg = (text, from = 42, chat = 42, extra = {}) => ({ update_id: ++id, message: { message_id: id, from: { id: from }, chat: { id: chat, type: "private" }, text, ...extra } });
 const hook = (u, secret = "test-webhook-secret") => fetch(`${W}/tg/webhook`, { method: "POST", headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": secret }, body: JSON.stringify(u) });
-const pull = (offset, timeout = 0, key = "test-edge-key") => fetch(`${W}/bot${key}/getUpdates`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ offset, timeout }) });
+const KEY = "test-edge-key";
+const pull = (offset, timeout = 0, key = KEY) => fetch(`${W}/edge/getUpdates`, { method: "POST", headers: { "content-type": "application/json", "x-edge-key": key }, body: JSON.stringify({ offset, timeout }) });
+const beat = (after = 0, key = KEY) => fetch(`${W}/edge/heartbeat`, { method: "POST", headers: { "content-type": "application/json", "x-edge-key": key }, body: JSON.stringify({ after }) });
+const calls = async () => (await fetch(`${M}/_calls`)).json();
+const sweepNow = () => fetch(`${W}/__scheduled?cron=*+*+*+*+*`);
+const media = (extra) => ({ update_id: ++id, message: { message_id: id, from: { id: 42 }, chat: { id: 42, type: "private" }, ...extra } });
 const sent = async () => (await fetch(`${M}/_sent`)).json();
 // replies are sent in the background after the webhook returns: collect until `n` arrived, then a short quiet period
 const settle = async (n = 1, maxMs = 5000) => {
@@ -19,6 +24,8 @@ const check = (name, ok, detail = "") => { console.log(`${ok ? "PASS" : "FAIL"} 
 await sent();
 check("wrong webhook secret -> 403", (await hook(msg("hi"), "nope")).status === 403);
 check("wrong edge key -> 401", (await pull(0, 0, "nope")).status === 401);
+check("key in the URL path is not accepted any more", (await fetch(`${W}/bot${KEY}/getUpdates`, { method: "POST" })).status === 404);
+check("/health without the key -> 401", (await fetch(`${W}/health`)).status === 401);
 await sleep(5200); // laptop "seen" by the 401? no: rejected before marking; wait out any earlier session
 
 let r = await hook(msg("what is stamp duty?"));
@@ -80,8 +87,64 @@ await sleep(6000);
 const ff = await fetch(`${W}/__scheduled?cron=*+*+*+*+*`); s = await settle();
 check("sweep: laptop left mid-way -> cloud answers stale message", ff.ok && s.length === 1 && s[0].includes("arrives during poll"), JSON.stringify(s));
 
-const h = await (await fetch(`${W}/health`)).json();
-check("/health", h.ok === true && h.laptop_online === false, JSON.stringify(h));
+// ---- fixes of 2026-12-13 ----
+// the sweep above already ran once: it must have re-registered the webhook (the mock starts at ["message"])
+await sweepNow(); await sleep(800);
+let c = await calls();
+const sw = c.find((x) => x.m === "setWebhook");
+check("sweep re-registers the webhook for edits and buttons, keeping the secret", sw && JSON.stringify(sw.allowed) === JSON.stringify(["message", "edited_message", "callback_query"]) && sw.secret, JSON.stringify(c));
+await sweepNow(); await sleep(800); c = await calls();
+check("...only once", !c.some((x) => x.m === "setWebhook"), JSON.stringify(c));
+
+await hook(media({ voice: { file_id: "v1", duration: 3 } })); s = await settle();
+check("laptop off: voice note held for the laptop, owner told", s.length === 1 && s[0].includes("Your voice is queued"), JSON.stringify(s));
+await hook(media({ photo: [{ file_id: "p" }], caption: "is this plot ok?" })); s = await settle();
+check("laptop off: photo with caption held (cloud cannot see it)", s.length === 1 && s[0].includes("Your photo is queued"), JSON.stringify(s));
+await hook({ update_id: ++id, callback_query: { id: "cb-9", from: { id: 42 }, data: "approve:TASK-1", message: { chat: { id: 42, type: "private" } } } }); s = await settle();
+c = await calls();
+check("laptop off: button press held, spinner stopped", s.length === 1 && s[0].includes("button press") && c.some((x) => x.m === "answerCallbackQuery" && x.id === "cb-9"), JSON.stringify([s, c]));
+await hook({ update_id: ++id, callback_query: { id: "cb-x", from: { id: 7 }, data: "approve:TASK-1" } }); s = await settle(0, 0); await sleep(1000);
+check("stranger's button press ignored", (await sent()).length === 0);
+await hook({ update_id: ++id, edited_message: { message_id: 5, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "what is registration fee?" } }); s = await settle();
+check("laptop off: edited message answered", s.length === 1 && s[0].includes("answer to: what is registration fee?"), JSON.stringify(s));
+
+await hook(msg("give me a long list")); s = await settle(2);
+check("long reply split, nothing cut", s.length === 3 && s.join("\n").includes("point 249:") && s.every((x) => x.length <= 4000), `${s.length} parts`);
+
+await fetch(`${M}/_llm/429once`);
+await hook(msg("what is land tax?")); s = await settle();
+check("429 on the primary model is retried", s.length === 1 && s[0].includes("answer to: what is land tax?"), JSON.stringify(s));
+
+// the laptop gets the held media/button updates, Telegram-shaped
+j = await (await pull(0)).json();
+check("laptop receives voice, photo and button press", ["voice", "photo"].every((k) => j.result.some((u) => u.message && k in u.message)) && j.result.some((u) => u.callback_query), JSON.stringify(j.result.map((u) => Object.keys(u.message || u))));
+const ack = j.result.at(-1).update_id + 1;
+await pull(ack);
+
+// cloud replies reach the laptop through the heartbeat
+let hb = await (await beat(0)).json();
+const qs = hb.log.map((l) => l.question);
+check("heartbeat hands the laptop the cloud's replies", hb.ok && qs.includes("what is stamp duty?") && hb.log.some((l) => l.reply.includes("answer to: what is stamp duty?")) && qs.includes("(a forwarded message)") && !qs.some((q) => q.includes("rm -rf")), JSON.stringify(qs));
+const lastLog = hb.log.at(-1).id;
+hb = await (await beat(lastLog)).json();
+check("...and only new ones after `after`", hb.log.length === 0);
+check("heartbeat with a wrong key -> 401", (await beat(0, "nope")).status === 401);
+
+// poller alive but brain dead: the cloud answers instead of waiting for the 10-minute grace
+await beat(lastLog); // brain alive now
+await pull(ack); // poller alive
+await hook(msg("laptop on, brain alive")); await sleep(1200); s = await sent();
+check("poller + brain alive: cloud stays silent", s.length === 0, JSON.stringify(s));
+j = await (await pull(ack)).json(); // handed to the laptop, then the brain dies
+await sleep(5500); // brain heartbeat goes stale (LAPTOP_TIMEOUT_S = 5); the poller keeps polling
+await pull(ack); await pull(ack);
+await sweepNow(); s = await settle();
+check("poller alive but brain silent: cloud answers the handed message", s.length === 1 && s[0].includes("laptop on, brain alive"), JSON.stringify(s));
+await hook(msg("while brain is down")); s = await settle();
+check("...and answers new messages at once", s.length === 1 && s[0].includes("while brain is down"), JSON.stringify(s));
+
+const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
+check("/health with the key", h.ok === true && h.laptop_online === false && typeof h.sweep_at_ms === "number" && typeof h.brain_seen_ms === "number", JSON.stringify(h));
 
 console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
 process.exit(fails ? 1 : 0);

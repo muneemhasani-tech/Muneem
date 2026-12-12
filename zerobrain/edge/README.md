@@ -4,8 +4,11 @@ Cloudflare Worker (free plan) that is zerobrain's only Telegram receiver, so the
 
 - **Telegram → Worker:** webhook at `/tg/webhook` (checked with `x-telegram-bot-api-secret-token`); every owner message is stored in D1.
 - **Laptop off:** questions get a Gemini answer (Workers AI as backup), `/status` and `/help` are answered, commands and heavy jobs are held. The webhook returns at once and the reply is sent in the background; a message counts as done only after its reply went out (otherwise the cron sweep retries it).
-- **Laptop on:** zerobrain polls `/bot<EDGE_KEY>/getUpdates`, which mimics Telegram's API, and gets queued and held messages in order.
-- **Cron (every minute):** answers messages the laptop stopped collecting, re-queues cut-off replies, deletes rows older than 7 days.
+- **Laptop on:** zerobrain polls `POST /edge/getUpdates` (Telegram's getUpdates shape) with the key in the `x-edge-key` header (never in a URL), and gets queued and held messages in order: text, voice, photos, documents, captions, edits and button presses.
+- **Brain heartbeat:** zerobrain itself posts `/edge/heartbeat` every 30 s (paused if one message has been stuck for 5 min). A laptop counts as online only when it polls AND its brain beats; otherwise the cloud answers, and messages handed to a dead brain are re-answered after the sweep delay instead of the 10-minute grace. The heartbeat's answer carries the cloud's own replies (table `edge_log`, kept 30 days) so the laptop's memory has the whole conversation.
+- **Forwarded messages** are refused by the cloud and by the laptop alike.
+- `/health` needs the key too. Long replies are split into several messages; the cloud answer has a 25 s budget (primary model with one retry on 429/5xx, then Workers AI) so it always finishes inside `waitUntil`.
+- **Cron (every minute):** answers messages the laptop stopped collecting, re-queues cut-off replies, deletes rows older than 7 days, records `sweep_at` (shown in `/health`), and once makes sure the webhook delivers edits and button presses.
 
 Secrets (never in files): `TELEGRAM_BOT_TOKEN`, `TELEGRAM_USER_ID`, `WEBHOOK_SECRET`, `EDGE_KEY`, `LLM_API_KEY`. `setup-test-bot.ps1` sets them for the test bot from zerobrain's `.env` (pass `-FromClipboard` to read the bot token from the clipboard).
 

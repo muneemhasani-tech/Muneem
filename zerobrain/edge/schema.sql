@@ -7,3 +7,11 @@ CREATE TABLE IF NOT EXISTS updates (
 );
 CREATE INDEX IF NOT EXISTS updates_state ON updates(state, update_id);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+-- the cloud's own replies, handed to the laptop with its heartbeat so its memory has the whole conversation (kept 30 days)
+CREATE TABLE IF NOT EXISTS edge_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  update_id INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  question TEXT NOT NULL,
+  reply TEXT NOT NULL
+);

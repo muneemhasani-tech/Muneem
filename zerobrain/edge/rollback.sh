@@ -10,12 +10,13 @@ UNIT=${ZB_UNIT:-zerobrain}
 LOG=${ZB_LOG:-/home/muneem/zb/zerobrain.log}
 wsl_root() { wsl.exe -d Ubuntu -u root -- bash -c "$1"; }
 URL=$(wsl_root "grep -E '^EDGE_URL=' $LIVE_ENV | head -1 | cut -d= -f2- | tr -d '\r'")
+KEY=$(wsl_root "grep -E '^EDGE_KEY=' $LIVE_ENV | head -1 | cut -d= -f2- | tr -d '\r\"'")
 TOKEN=$(wsl_root "grep -E '^TELEGRAM_BOT_TOKEN=' $LIVE_ENV | head -1 | cut -d= -f2- | tr -d '\r\"'")
 [ -n "$TOKEN" ] || { echo "STOP: no TELEGRAM_BOT_TOKEN in the live .env"; exit 1; }
 if [ "${1:-}" != "--no-drain" ] && [ -n "$URL" ]; then
   echo "== draining: waiting for the laptop to collect queued messages (up to 3 min)"
   for i in $(seq 1 36); do
-    H=$(curl -s -m 10 "$URL/health"); echo "  $H"
+    H=$(curl -s -m 10 -H "x-edge-key: $KEY" "$URL/health"); echo "  $H"
     echo "$H" | grep -q '"waiting":0' && break
     sleep 5
   done
