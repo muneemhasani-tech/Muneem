@@ -140,6 +140,13 @@ async fn main() -> Result<()> {
         });
     }
 
+    // Shared memory: facts and chat turns in the cloud database, synced every 30 s and whenever a fact changes.
+    if let (Some(e), true) = (&cfg.edge, cfg.shared_memory) {
+        let sm = zerobrain::brain::shared::SharedMemory::new(http.clone(), &e.url, &e.key, daemon.store.clone(), daemon.agent.clone(), &cfg.data_dir, cfg.secrets());
+        let _ = daemon.shared.set(sm.clone());
+        tokio::spawn(sm.run());
+    }
+
     // Brain heartbeat to the cloud Worker every 30 s. It stops while a message has been in progress for over
     // 5 minutes (a stuck brain), so the Worker answers instead of waiting. Each beat brings back the replies the
     // cloud gave while the laptop was away; they go into memory so the conversation has no gaps.
@@ -159,12 +166,17 @@ async fn main() -> Result<()> {
                 match tg.heartbeat(after).await {
                     Ok(log) => {
                         let mut last = after;
-                        for e in &log {
+                        // when shared-memory sync is working it brings the cloud's turns itself: logging them here too would double them
+                        let synced = d.shared.get().is_some_and(|s| s.active());
+                        for e in log.iter().filter(|_| !synced) {
                             let q = e["question"].as_str().unwrap_or("");
                             let a = e["reply"].as_str().unwrap_or("");
                             d.store.log("cloud_question", zerobrain::brain::store::Origin::Owner, q, false);
                             d.store.log("cloud_reply", zerobrain::brain::store::Origin::System, a, false);
                             last = last.max(e["id"].as_i64().unwrap_or(last));
+                        }
+                        if synced {
+                            last = last.max(log.iter().filter_map(|e| e["id"].as_i64()).max().unwrap_or(last));
                         }
                         if last > after {
                             let mut s = st.lock().unwrap();

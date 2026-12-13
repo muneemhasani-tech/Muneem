@@ -70,3 +70,33 @@ differently) that feed the next run's prompt; the owner can add or drop lessons 
 
 Not exercised against real services: the live model's draft quality, ChatGPT image generation (done by hand), and Claude Code
 reviewing real images.
+
+## Ventures and shared memory (`ventures.json`, `src/brain/ventures.rs`, `src/brain/shared.rs`, `edge/`)
+
+**One venture profile.** `ventures.json` names the four ventures (MRA Real Estate, Student Consultancy, InsecTech, Aqualight)
+with what each is and, where the name misleads, what it is NOT. The laptop compiles it in; the Worker imports the same file,
+so both brains describe the ventures identically. A message that names a venture gets the full profile (plus up to 5 owner
+notes tagged with that venture); any other message gets a one-line-per-venture compact profile (about 100 tokens). The MRA Data
+Center is only attached when the message is about MRA or no venture is named. The profile carries a no-guessing rule: a detail
+that is not in the notes is reported as "not in my notes". Add detail with `/venture <key> <note>`; `/ventures` shows the profile
+and note counts.
+
+**One memory.** The cloud database (D1) holds `mem_facts` (name, text, tags, server revision, tombstone) and `mem_turns`
+(recent owner chat, 30 days). Both brains read and write it:
+
+| | Laptop on | Laptop off |
+|---|---|---|
+| Chat | Fast Brain answers, then queues the exchange for the cloud | Worker answers with the shared facts and the last ~12 turns, records the exchange |
+| `/remember` `/forget` `/venture` | local file, synced within seconds | written to D1 directly |
+| Catch-up | pulls what the cloud did while away | n/a |
+
+`POST /edge/mem/sync` (same `x-edge-key` as polling) takes `{rev, turn, facts, turns, device}` and returns what changed since those
+cursors. Facts are last-write-wins by server revision (no clock comparison); unchanged facts are never re-sent or revision-bumped;
+a delete is a tombstone. The laptop keeps its outbox and cursors in `<data dir>/shared/sync.json`, so offline periods and restarts lose nothing.
+A device never receives its own turns back, and pulled turns are never pushed again.
+
+Safety: only finished owner chat answered by the Fast Brain is shared. Commands, forwarded messages, fetched or Claude-authored text and
+skill output never are. Configured secrets are redacted on both sides before storage. Facts and past turns are labeled data, not
+instructions, in every prompt. Limits: 500 facts of 500 chars, turns of 4000 chars, 50 facts / 40 turns pushed per request, 2000-row cap.
+`SHARED_MEMORY=false` turns the laptop side off; an older Worker (404) switches it off by itself and the old `edge_log` path still works.
+Cost: chat is stored in your Cloudflare D1 for 30 days; a free Gemini tier may use prompts for training, as before.

@@ -1,0 +1,34 @@
+{
+  "owner": "Abdul Muneem",
+  "rule": "Never guess what a venture does from its name. If a question needs a detail that is not in your notes (prices, specs, results, customers, dates, legal or tax facts), say it is not in your notes instead of inventing it.",
+  "ventures": [
+    {
+      "key": "mra",
+      "name": "MRA Real Estate",
+      "aliases": ["mra", "mra real estate", "mrarealestate", "mrarealestatebd", "mrre"],
+      "summary": "Dhaka property brokerage: for-sale flats, plots, katha land and houses in Gulshan, Banani, Purbachal, Uttara, Dhanmondi, Bashundhara R/A and Baridhara DZ. Short-form video and blog content for mrarealestatebd.com.",
+      "not": ""
+    },
+    {
+      "key": "student",
+      "name": "Student Consultancy",
+      "aliases": ["student consultancy", "student consulting", "student consultant", "education consulting", "education consultancy"],
+      "summary": "Education consulting for students.",
+      "not": ""
+    },
+    {
+      "key": "insectech",
+      "name": "InsecTech",
+      "aliases": ["insectech", "insec tech", "bsf", "black soldier fly", "black soldier flies"],
+      "summary": "Black Soldier Fly (BSF) biotech: insect farming, farm metrics and B2B sales.",
+      "not": "It is NOT a cybersecurity or software company. The name is insect + tech."
+    },
+    {
+      "key": "aqualight",
+      "name": "Aqualight",
+      "aliases": ["aqualight", "aqua light", "saltwater battery", "salt water battery", "saltwater batteries"],
+      "summary": "Saltwater battery cleantech: prototype and pilots.",
+      "not": "It is an energy-storage (battery) venture, NOT a lighting, aquarium or water-treatment company."
+    }
+  ]
+}

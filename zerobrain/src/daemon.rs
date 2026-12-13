@@ -44,6 +44,8 @@ pub struct Daemon {
     pub rearm: Arc<tokio::sync::Notify>,
     /// Local meaning search over the Data Center (None = word search only).
     pub retriever: std::sync::OnceLock<Arc<crate::brain::reference::Retriever>>,
+    /// Shared memory client (set by main when the cloud Worker is in use).
+    pub shared: std::sync::OnceLock<Arc<crate::brain::shared::SharedMemory>>,
     indexing: Arc<std::sync::atomic::AtomicBool>,
     pub calllog: Arc<crate::brain::calllog::CallLog>,
 }
@@ -53,7 +55,7 @@ pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -81,7 +83,7 @@ impl Daemon {
         }
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), indexing: Default::default(), calllog })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), indexing: Default::default(), calllog })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -94,6 +96,10 @@ impl Daemon {
     /// embedder answers (word search alone otherwise). Also returns which notes were used, for the call log.
     pub async fn owner_context(&self, query: &str) -> (String, Option<crate::brain::reference::Picked>) {
         let retr = self.retriever.get().cloned();
+        if crate::brain::ventures::get().is_other_than_mra(query) {
+            // the Data Center is MRA's: never mix its notes into an answer about another venture
+            return (self.context_with(query, ""), None);
+        }
         match crate::brain::reference::grounding_hybrid(&self.cfg.data_dir, query, retr.as_deref()).await {
             None => (self.context_with(query, ""), None),
             Some((g, p)) => {
@@ -131,7 +137,18 @@ impl Daemon {
     }
 
     fn context_with(&self, query: &str, grounding: &str) -> String {
-        let mut text = assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &Budgets::default()).text;
+        let v = crate::brain::ventures::get();
+        let mut text = v.profile_for(query);
+        let notes = self.venture_notes(query);
+        if !notes.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&notes);
+        }
+        let rest = assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &Budgets::default()).text;
+        if !rest.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&rest);
+        }
         if !grounding.is_empty() {
             text.push_str("
 
@@ -144,6 +161,28 @@ impl Daemon {
             text.push_str(&idx);
         }
         text
+    }
+
+    /// Owner notes (shared facts tagged with a venture) for the ventures this message names, at most 5 each.
+    fn venture_notes(&self, query: &str) -> String {
+        let v = crate::brain::ventures::get();
+        let named = v.detect(query);
+        if named.is_empty() {
+            return String::new();
+        }
+        let facts = self.store.list_facts();
+        let mut out = String::new();
+        for ven in named {
+            let mine: Vec<_> = facts.iter().filter(|f| f.tags.contains(&ven.key)).take(5).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            out.push_str(&format!("## Your notes on {} (from the owner)\n", ven.name));
+            for f in mine {
+                out.push_str(&format!("- {}\n", clip(&f.text, 300)));
+            }
+        }
+        out
     }
 
     fn persistent_context(&self) -> String {
@@ -266,6 +305,7 @@ impl Daemon {
                 return match r {
                     Ok((slug, text)) => {
                         self.store.log("remembered", MemOrigin::Owner, &format!("{slug}: {text}"), true);
+                        self.share_nudge();
                         self.reply(&format!("🧠 remembered as '{slug}'")).await
                     }
                     Err(e) => self.reply(&format!("❌ {e}")).await,
@@ -273,7 +313,10 @@ impl Daemon {
             }
             "/forget" => {
                 let s = match self.store.forget(arg) {
-                    Ok(true) => format!("🗑 forgot '{arg}'"),
+                    Ok(true) => {
+                        self.share_nudge();
+                        format!("🗑 forgot '{arg}'")
+                    }
                     Ok(false) => format!("no fact named '{arg}' (see /memory)"),
                     Err(e) => format!("❌ {e}"),
                 };
@@ -287,6 +330,35 @@ impl Daemon {
                 return self.reply(&s).await;
             }
             "/skills" | "/skill" => return self.skill_command(arg).await,
+            "/ventures" => {
+                let v = crate::brain::ventures::get();
+                let mut s = v.profile();
+                for ven in &v.list {
+                    let n = self.store.list_facts().iter().filter(|f| f.tags.contains(&ven.key)).count();
+                    s.push_str(&format!("\n{}: {n} note(s). Add one: /venture {} <note>", ven.name, ven.key));
+                }
+                return self.reply(&s).await;
+            }
+            "/venture" => {
+                let v = crate::brain::ventures::get();
+                let (key, note) = arg.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((arg, ""));
+                let s = match v.find(key) {
+                    None => format!("Which venture? {}.\nUsage: /venture <key> <note>", v.list.iter().map(|x| x.key.as_str()).collect::<Vec<_>>().join(", ")),
+                    Some(ven) if note.is_empty() => format!("Usage: /venture {} <a short fact about {}>", ven.key, ven.name),
+                    Some(ven) => {
+                        let name = format!("{} {}", ven.key, note.split_whitespace().take(5).collect::<Vec<_>>().join(" "));
+                        match self.store.remember(Some(&name), &[ven.key.clone(), "venture".into()], note) {
+                            Ok(slug) => {
+                                self.store.log("remembered", MemOrigin::Owner, &format!("{slug}: {note}"), true);
+                                self.share_nudge();
+                                format!("🧠 noted for {} as '{slug}'", ven.name)
+                            }
+                            Err(e) => format!("❌ {e}"),
+                        }
+                    }
+                };
+                return self.reply(&s).await;
+            }
             "/usage" => return self.reply(&self.usage_report()).await,
             "/approve" => return self.approve(arg).await,
             "/deny" => return self.deny(arg).await,
@@ -350,11 +422,25 @@ impl Daemon {
             Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => {
                 let a = crate::brain::reference::with_rate_disclaimer(&a);
                 self.log_turn(text, &a, "answered", notes.as_ref());
+                self.share_turn(text, &a);
                 self.reply(&a).await
             }
             Ok(_) => self.reply("(no answer)").await,
             Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
             Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,
+        }
+    }
+
+    /// Shared memory: tell the cloud about a facts change, or hand it one finished owner chat exchange.
+    /// Only Fast Brain chat with the owner reaches here (never commands, forwarded or fetched text, or skill output).
+    fn share_nudge(&self) {
+        if let Some(s) = self.shared.get() {
+            s.nudge();
+        }
+    }
+    fn share_turn(&self, q: &str, a: &str) {
+        if let Some(s) = self.shared.get() {
+            s.push_turn(q, a);
         }
     }
 
@@ -365,6 +451,7 @@ impl Daemon {
             Ok(a) if !a.is_empty() => {
                 let a = crate::brain::reference::with_rate_disclaimer(&a);
                 self.log_turn(text, &a, "answered", notes.as_ref());
+                self.share_turn(text, &a);
                 self.reply(&a).await
             }
             Ok(_) => self.reply("(no answer)").await,

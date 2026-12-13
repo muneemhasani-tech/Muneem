@@ -143,6 +143,45 @@ check("poller alive but brain silent: cloud answers the handed message", s.lengt
 await hook(msg("while brain is down")); s = await settle();
 check("...and answers new messages at once", s.length === 1 && s[0].includes("while brain is down"), JSON.stringify(s));
 
+// ---- shared memory (D1): the laptop and the cloud read and write one memory ----
+const mem = (body, key = KEY) => fetch(`${W}/edge/mem/sync`, { method: "POST", headers: { "content-type": "application/json", "x-edge-key": key }, body: JSON.stringify(body) });
+const lastLlm = async () => (await fetch(`${M}/_lastllm`)).json();
+check("mem sync with a wrong key -> 401", (await mem({}, "nope")).status === 401);
+let m1 = await (await mem({ rev: 0, turn: 0, device: "laptop", facts: [{ slug: "insectech-price", text: "Larvae sell at 40 BDT per kg", tags: ["insectech", "venture"] }, { slug: "Bad Name", text: "x" }], turns: [{ role: "user", text: "earlier on the laptop: rent is 5000" }, { role: "assistant", text: "noted: rent is 5000" }] })).json();
+check("laptop pushes a fact and turns; a bad name is refused, not fatal", m1.ok && m1.rev >= 1 && m1.rejected.length === 1 && m1.rejected[0].why === "invalid name", JSON.stringify(m1));
+const m1b = await (await mem({ rev: m1.rev, turn: m1.turn, device: "laptop", facts: [{ slug: "insectech-price", text: "Larvae sell at 40 BDT per kg", tags: ["insectech", "venture"] }] })).json();
+check("re-sending an unchanged fact does not bump the revision", m1b.rev === m1.rev && m1b.facts.length === 0, JSON.stringify(m1b));
+
+await hook(msg("what do larvae sell for? insectech")); s = await settle();
+let ll = await lastLlm();
+check("cloud chat sees the laptop's fact and past turns", s.length === 1 && ll[0].content.includes("Larvae sell at 40 BDT per kg") && ll[0].content.includes("NOT a cybersecurity") && ll.some((x) => x.content.includes("rent is 5000")) && ll.at(-1).role === "user", JSON.stringify(ll).slice(0, 600));
+let m2 = await (await mem({ rev: m1.rev, turn: m1.turn, device: "laptop" })).json();
+check("laptop pulls the cloud's chat turns (both sides)", m2.turns.length === 2 && m2.turns[0].source === "cloud" && m2.turns[0].text.includes("what do larvae sell for") && m2.turns[1].role === "assistant", JSON.stringify(m2.turns));
+const m2b = await (await mem({ rev: m2.rev, turn: m2.turn, device: "laptop" })).json();
+check("...and only once", m2b.turns.length === 0 && m2b.facts.length === 0, JSON.stringify(m2b));
+const mt = await (await mem({ rev: 0, turn: 0, device: "tablet" })).json();
+check("a new device gets the facts and the recent turns of others (its own excluded)", mt.facts.some((f) => f.slug === "insectech-price") && mt.turns.length >= 2, JSON.stringify(mt).slice(0, 300));
+
+await hook(msg("/remember rent: pay on the 5th")); s = await settle();
+check("cloud /remember works", s.length === 1 && s[0].includes("remembered as 'rent'"), JSON.stringify(s));
+let m3 = await (await mem({ rev: m2b.rev, turn: m2b.turn, device: "laptop" })).json();
+check("the laptop pulls the cloud's fact", m3.facts.length === 1 && m3.facts[0].slug === "rent" && m3.facts[0].text === "pay on the 5th", JSON.stringify(m3.facts));
+await hook(msg("/venture aqualight prototype tested in March")); s = await settle();
+await hook(msg("/ventures")); s = await settle();
+check("cloud /venture + /ventures", s.length === 1 && s[0].includes("Aqualight: 1 note(s)") && s[0].includes("Black Soldier Fly"), JSON.stringify(s));
+await hook(msg("/forget rent")); s = await settle();
+let m4 = await (await mem({ rev: m3.rev, turn: m3.turn, device: "laptop" })).json();
+check("cloud /forget reaches the laptop as a tombstone", s[0].includes("forgot 'rent'") && m4.facts.some((f) => f.slug === "rent" && f.deleted === 1), JSON.stringify(m4.facts));
+await hook(msg("/forget rent")); s = await settle();
+check("forgetting twice is polite", s[0].includes("no fact named"), JSON.stringify(s));
+const m5 = await (await mem({ rev: m4.rev, turn: m4.turn, device: "laptop", turns: [{ role: "user", text: "my key is test-llm-key ok" }, { role: "assistant", text: "fine" }] })).json();
+const m6 = await (await mem({ rev: 0, turn: 0, device: "tablet" })).json();
+check("secrets are redacted in stored turns", m6.turns.some((t) => t.text.includes("my key is")) && !JSON.stringify(m6).includes("test-llm-key"), JSON.stringify(m6.turns.slice(-3)));
+const big = await mem({ rev: 0, turn: 0, device: "laptop", facts: [{ slug: "big", text: "x".repeat(600) }] });
+check("an over-long fact is refused", (await big.json()).rejected?.[0]?.why.startsWith("too long"));
+await hook(msg("forget it. ".repeat(3))); s = await settle();
+check("chat still works after all that", s.length === 1 && s[0].startsWith("☁️"), JSON.stringify(s));
+
 const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
 check("/health with the key", h.ok === true && h.laptop_online === false && typeof h.sweep_at_ms === "number" && typeof h.brain_seen_ms === "number", JSON.stringify(h));
 

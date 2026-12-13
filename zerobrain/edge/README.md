@@ -21,6 +21,14 @@ npm run deploy
 ```
 Reset the local test database before `npm run sim`: `npx wrangler d1 execute zerobrain-edge-test --local -c wrangler.test.toml --command "DELETE FROM updates; DELETE FROM kv;"`.
 
+## Shared memory
+
+The Worker keeps the owner's facts and recent chat turns in D1 (`mem_facts`, `mem_turns`, created automatically on first use,
+also listed in `schema.sql`). `POST /edge/mem/sync` (key-protected) is the laptop's sync; the cloud's own chat uses the same data, and
+`/remember`, `/forget`, `/memory`, `/ventures`, `/venture` work in cloud mode. `MEM_TURN_DAYS` (default 30) sets turn retention.
+The venture profile comes from `../ventures.json` (bundled at deploy time), shared with the laptop bot.
+`npm run sim` covers sync, cloud chat context, tombstones and redaction.
+
 ## Live cutover and rollback
 
 The test bot uses `wrangler.toml`; the live bot gets its own Worker and D1 database (`wrangler.live.toml`),

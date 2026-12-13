@@ -89,6 +89,27 @@ impl Agent {
         }
     }
 
+    /// Earlier chat turns the owner had somewhere else (the cloud Worker while the laptop was off): they join the short
+    /// history so the next answer knows them. Same-role neighbours are merged; the history stays bounded.
+    pub fn absorb_turns(&self, turns: &[(String, String)]) {
+        let mut h = self.history.lock().unwrap();
+        for (role, text) in turns {
+            let role = if role == "assistant" { "assistant" } else { "user" };
+            let text: String = text.chars().take(1200).collect();
+            match h.last_mut() {
+                Some(m) if m.role == role && m.tool_calls.is_empty() => {
+                    m.content.push('\n');
+                    m.content.push_str(&text);
+                }
+                _ => h.push(Message::new(role, &text)),
+            }
+        }
+        let n = h.len();
+        if n > HISTORY_MESSAGES {
+            h.drain(..n - HISTORY_MESSAGES);
+        }
+    }
+
     /// Chat turn that may hand the request to Claude Code instead of answering (one model call, no triage).
     pub async fn respond_or_delegate(&self, user_text: &str, context: &str) -> Result<Turn> {
         self.turn(user_text, context, true).await
@@ -242,6 +263,20 @@ pub mod tests {
         let llm = ScriptedLlm::new(vec![Message::new("assistant", "key is SECRET-VALUE-123")]);
         let a = Agent::new(llm, vec![], vec!["SECRET-VALUE-123".into()]);
         assert_eq!(a.respond("x", "").await.unwrap(), "key is [REDACTED]");
+    }
+
+    #[test]
+    fn absorbed_turns_merge_same_role_and_stay_bounded() {
+        let a = Agent::new(ScriptedLlm::new(vec![]), vec![], vec![]);
+        a.absorb_turns(&[("user".into(), "a".into()), ("user".into(), "b".into()), ("assistant".into(), "c".into())]);
+        {
+            let h = a.history.lock().unwrap();
+            assert_eq!(h.len(), 2);
+            assert_eq!(h[0].content, "a\nb");
+        }
+        let many: Vec<(String, String)> = (0..40).map(|i| (if i % 2 == 0 { "user" } else { "assistant" }.to_string(), format!("m{i}"))).collect();
+        a.absorb_turns(&many);
+        assert!(a.history.lock().unwrap().len() <= HISTORY_MESSAGES);
     }
 
     #[tokio::test]

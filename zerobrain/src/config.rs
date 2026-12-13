@@ -50,6 +50,8 @@ pub struct Config {
     /// Receive Telegram messages from the zerobrain-edge Worker instead of Telegram itself
     /// (the Worker holds the webhook, so it also answers while the laptop is off). Sending stays direct.
     pub edge: Option<EdgeConfig>,
+    /// Share facts and chat turns with the Worker's D1 memory (needs `edge`; default on when `edge` is set).
+    pub shared_memory: bool,
 }
 
 #[derive(Clone)]
@@ -172,6 +174,7 @@ impl Config {
             }
             _ => return Err(anyhow!("EDGE_URL and EDGE_KEY must be set together (or both left empty)")),
         };
+        let shared_memory = edge.is_some() && !matches!(opt("SHARED_MEMORY", "true").to_lowercase().as_str(), "false" | "0" | "off" | "no");
         let skills_dir = v.get("SKILLS_DIR").filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.join("skills"));
         Ok(Config {
             bot_token: req("TELEGRAM_BOT_TOKEN")?,
@@ -211,6 +214,7 @@ impl Config {
             computer_run,
             browser_domains,
             edge,
+            shared_memory,
         })
     }
 

@@ -10,10 +10,22 @@
 
 import {
   ALLOWED_UPDATES,
-  EDGE_SYSTEM,
   FORWARD_REFUSAL,
+  Fact,
   HELP_TEXT,
   Incoming,
+  MEM,
+  MemCmd,
+  Turn,
+  VENTURES,
+  buildMessages,
+  cleanText,
+  edgeSystem,
+  fullProfile,
+  pickFacts,
+  redactSecrets,
+  slugify,
+  validSlug,
   extractOwner,
   heldText,
   isHoldReply,
@@ -41,6 +53,7 @@ export interface Env {
   LAPTOP_TIMEOUT_S?: string;
   SWEEP_AFTER_S?: string;
   HANDED_GRACE_S?: string;
+  MEM_TURN_DAYS?: string;
 }
 
 const now = () => Date.now();
@@ -128,11 +141,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 /** Primary model with one retry on 429/5xx/network errors, then Workers AI, all inside the answer budget. */
-async function askLLM(env: Env, text: string, start: number): Promise<string> {
-  const messages = [
-    { role: "system", content: EDGE_SYSTEM },
-    { role: "user", content: text.slice(0, 4000) },
-  ];
+async function askLLM(env: Env, messages: Array<{ role: string; content: string }>, start: number): Promise<string> {
   const left = () => remaining(start, ANSWER_BUDGET_MS, now());
   if (env.LLM_BASE_URL && env.LLM_API_KEY && env.LLM_MODEL) {
     for (let attempt = 0; ; attempt++) {
@@ -178,6 +187,160 @@ async function askLLM(env: Env, text: string, start: number): Promise<string> {
     }
   }
   throw new Error("no model answered in time");
+}
+
+// ---------- shared memory: one D1 memory read and written by the cloud and the laptop ----------
+
+let schemaReady = false;
+/** Idempotent, so a deploy never needs a separate migration step. */
+async function ensureSchema(env: Env) {
+  if (schemaReady) return;
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS mem_facts (slug TEXT PRIMARY KEY, text TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', rev INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL, at INTEGER NOT NULL)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS mem_facts_rev ON mem_facts(rev)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS mem_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, source TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL)"),
+  ]);
+  schemaReady = true;
+}
+
+const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.EDGE_KEY, env.WEBHOOK_SECRET];
+
+async function nextRev(env: Env): Promise<number> {
+  const r = await env.DB.prepare("INSERT INTO kv (k, v) VALUES ('mem_rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1 RETURNING v").first<{ v: string }>();
+  return Number(r?.v ?? 1);
+}
+async function currentRev(env: Env): Promise<number> {
+  return (await kvNum(env, "mem_rev")) ?? 0;
+}
+
+/** Add, change or delete (tombstone) one fact. Returns an error text when it is refused. Unchanged facts do not bump
+ *  the revision, so a laptop re-sending everything costs nothing. */
+async function putFact(env: Env, f: { slug: unknown; text?: unknown; tags?: unknown; deleted?: unknown }, origin: string): Promise<string | null> {
+  if (!validSlug(f.slug)) return "invalid name";
+  const slug = f.slug;
+  const old = await env.DB.prepare("SELECT text, tags, deleted FROM mem_facts WHERE slug = ?").bind(slug).first<{ text: string; tags: string; deleted: number }>();
+  if (f.deleted) {
+    if (!old || old.deleted) return null;
+    await env.DB.prepare("UPDATE mem_facts SET deleted = 1, text = '', rev = ?, origin = ?, at = ? WHERE slug = ?").bind(await nextRev(env), origin, now(), slug).run();
+    return null;
+  }
+  const text = redactSecrets(cleanText(String(f.text ?? ""), MEM.maxFact + 1), secretsOf(env));
+  if (!text) return "nothing to remember";
+  if ([...text].length > MEM.maxFact) return `too long: facts are at most ${MEM.maxFact} chars`;
+  const tags = (Array.isArray(f.tags) ? f.tags : String(f.tags ?? "").split(","))
+    .map((t) => cleanText(String(t), 24).toLowerCase())
+    .filter(Boolean)
+    .slice(0, 8)
+    .join(",");
+  if (old && !old.deleted && old.text === text && old.tags === tags) return null;
+  if (!old || old.deleted) {
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM mem_facts WHERE deleted = 0").first<{ n: number }>();
+    if ((n?.n ?? 0) >= MEM.maxFacts) return `memory is full (${MEM.maxFacts} facts)`;
+  }
+  await env.DB.prepare(
+    "INSERT INTO mem_facts (slug, text, tags, rev, deleted, origin, at) VALUES (?, ?, ?, ?, 0, ?, ?) ON CONFLICT(slug) DO UPDATE SET text = excluded.text, tags = excluded.tags, rev = excluded.rev, deleted = 0, origin = excluded.origin, at = excluded.at",
+  )
+    .bind(slug, text, tags, await nextRev(env), origin, now())
+    .run();
+  return null;
+}
+
+async function addTurn(env: Env, source: string, role: string, text: string) {
+  const t = redactSecrets(String(text ?? ""), secretsOf(env)).trim().slice(0, MEM.maxTurn);
+  if (!t || (role !== "user" && role !== "assistant")) return;
+  await env.DB.prepare("INSERT INTO mem_turns (at, source, role, text) VALUES (?, ?, ?, ?)").bind(now(), source, role, t).run();
+}
+
+/** What the cloud model sees of the shared memory: the facts that matter for this message and the last turns. */
+async function memoryContext(env: Env, query: string): Promise<{ facts: Fact[]; turns: Turn[] }> {
+  try {
+    await ensureSchema(env);
+    const facts = await env.DB.prepare("SELECT slug, text, tags, deleted FROM mem_facts WHERE deleted = 0 ORDER BY rev DESC LIMIT ?").bind(MEM.maxFacts).all<Fact>();
+    const turns = await env.DB.prepare("SELECT role, text FROM mem_turns ORDER BY id DESC LIMIT 12").all<Turn>();
+    return { facts: pickFacts(facts.results, query), turns: turns.results.reverse() };
+  } catch (e) {
+    console.log("memory unavailable", String(e)); // chat still works without it
+    return { facts: [], turns: [] };
+  }
+}
+
+/** /remember, /forget, /memory, /ventures answered in the cloud (the laptop sees the same facts). */
+async function memoryCommand(env: Env, cmd: MemCmd): Promise<string> {
+  await ensureSchema(env);
+  switch (cmd.op) {
+    case "usage":
+      return cmd.msg;
+    case "remember": {
+      const slug = slugify(cmd.name || cmd.text.split(/\s+/).slice(0, 6).join(" "));
+      if (!slug) return "❌ could not derive a name; pass one";
+      const err = await putFact(env, { slug, text: cmd.text, tags: cmd.tags }, "cloud");
+      return err ? `❌ ${err}` : `🧠 remembered as '${slug}' (shared with the laptop)`;
+    }
+    case "forget": {
+      const slug = cmd.name.trim();
+      if (!validSlug(slug)) return "❌ invalid fact name";
+      const had = await env.DB.prepare("SELECT 1 AS x FROM mem_facts WHERE slug = ? AND deleted = 0").bind(slug).first();
+      if (!had) return `no fact named '${slug}' (see /memory)`;
+      await putFact(env, { slug, deleted: true }, "cloud");
+      return `🗑 forgot '${slug}'`;
+    }
+    case "list": {
+      const rows = await env.DB.prepare("SELECT slug, text FROM mem_facts WHERE deleted = 0 ORDER BY slug LIMIT 25").all<{ slug: string; text: string }>();
+      return rows.results.length ? rows.results.map((r) => `${r.slug}: ${r.text.slice(0, 80)}`).join("\n") : "no remembered facts yet. /remember [name:] <fact>";
+    }
+    case "ventures": {
+      const lines = [fullProfile()];
+      for (const v of VENTURES) {
+        const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM mem_facts WHERE deleted = 0 AND (',' || tags || ',') LIKE ?").bind(`%,${v.key},%`).first<{ n: number }>();
+        lines.push(`${v.name}: ${n?.n ?? 0} note(s). Add one: /venture ${v.key} <note>`);
+      }
+      return lines.join("\n");
+    }
+  }
+}
+
+/** The laptop's sync: it pushes the facts and turns it changed, and pulls everything new from the cloud and from
+ *  other devices. One request, key-protected. Cursors are server revisions, so there is no clock skew to worry about. */
+async function onMemSync(req: Request, env: Env): Promise<Response> {
+  await ensureSchema(env);
+  const raw = await req.text();
+  if (raw.length > 400_000) return json({ ok: false, description: "too large" }, 413);
+  let p: any = {};
+  try {
+    p = JSON.parse(raw || "{}");
+  } catch {
+    return json({ ok: false, description: "bad json" }, 400);
+  }
+  const device = typeof p.device === "string" && /^[a-z0-9-]{1,20}$/.test(p.device) && p.device !== "cloud" ? p.device : "laptop";
+  const rejected: Array<{ slug: string; why: string }> = [];
+  for (const f of (Array.isArray(p.facts) ? p.facts : []).slice(0, MEM.pushFacts)) {
+    const err = await putFact(env, f ?? {}, device);
+    if (err) rejected.push({ slug: String(f?.slug ?? ""), why: err });
+  }
+  for (const t of (Array.isArray(p.turns) ? p.turns : []).slice(0, MEM.pushTurns)) await addTurn(env, device, String(t?.role), String(t?.text ?? ""));
+  const sinceRev = Math.max(0, Number(p.rev) || 0);
+  const factRows = await env.DB.prepare("SELECT slug, text, tags, deleted, rev FROM mem_facts WHERE rev > ? ORDER BY rev LIMIT ?").bind(sinceRev, MEM.pullMax).all<{ rev: number }>();
+  const rev = factRows.results.length >= MEM.pullMax ? factRows.results[factRows.results.length - 1].rev : await currentRev(env);
+  const sinceTurn = Math.max(0, Number(p.turn) || 0);
+  const maxTurn = (await env.DB.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM mem_turns").first<{ m: number }>())?.m ?? 0;
+  let turnRows: Array<{ id: number; at: number; source: string; role: string; text: string }>;
+  if (sinceTurn === 0) {
+    // a fresh device gets the latest few turns, not a month of history
+    turnRows = (await env.DB.prepare("SELECT id, at, source, role, text FROM mem_turns WHERE source != ? ORDER BY id DESC LIMIT ?").bind(device, MEM.firstPullTurns).all<any>()).results.reverse();
+  } else {
+    turnRows = (await env.DB.prepare("SELECT id, at, source, role, text FROM mem_turns WHERE id > ? AND source != ? ORDER BY id LIMIT ?").bind(sinceTurn, device, MEM.pullMax).all<any>()).results;
+  }
+  const full = turnRows.length >= MEM.pullMax;
+  const turn = full ? turnRows[turnRows.length - 1].id : Math.max(sinceTurn, maxTurn);
+  const more = factRows.results.length >= MEM.pullMax || full;
+  return json({ ok: true, rev, turn, more, facts: factRows.results, turns: turnRows, rejected });
+}
+
+async function memoryHousekeeping(env: Env) {
+  await ensureSchema(env);
+  await env.DB.prepare("DELETE FROM mem_turns WHERE at < ?").bind(now() - Number(env.MEM_TURN_DAYS || MEM.turnDays) * 86400_000).run();
+  await env.DB.prepare("DELETE FROM mem_turns WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM mem_turns) - ?").bind(MEM.rowCap).run();
+  await env.DB.prepare("DELETE FROM mem_facts WHERE deleted = 1 AND at < ?").bind(now() - 90 * 86400_000).run();
 }
 
 /** The cloud's own replies, kept for the laptop (delivered with its heartbeat) so its memory has no gaps. */
@@ -227,14 +390,23 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number):
       return reply(inc.text, HELP_TEXT);
     case "hold":
       return hold();
+    case "mem":
+      return reply(inc.text, await memoryCommand(env, r.cmd));
     case "chat":
       try {
-        const out = await askLLM(env, inc.text, start);
+        const ctx = await memoryContext(env, inc.text);
+        const out = await askLLM(env, buildMessages(edgeSystem(inc.text, ctx.facts), ctx.turns, inc.text), start);
         if (isHoldReply(out)) {
           console.log("model chose HOLD");
           return hold();
         }
-        return reply(inc.edited ? `(edited) ${inc.text}` : inc.text, `☁️ ${out}`);
+        const sent = await reply(inc.edited ? `(edited) ${inc.text}` : inc.text, `☁️ ${out}`);
+        if (sent) {
+          // both sides remember this exchange: the laptop pulls it with its next sync
+          await addTurn(env, "cloud", "user", inc.text);
+          await addTurn(env, "cloud", "assistant", out);
+        }
+        return sent;
       } catch (e) {
         console.log("no cloud answer:", String(e));
         return hold(); // nothing could answer in time: keep it for the laptop instead of losing it
@@ -336,6 +508,11 @@ async function sweep(env: Env) {
   await env.DB.prepare("DELETE FROM updates WHERE state IN ('delivered','edge_done','ignored') AND received_at < ?").bind(now() - 7 * 86400_000).run();
   await env.DB.prepare("DELETE FROM edge_log WHERE at < ?").bind(now() - 30 * 86400_000).run();
   try {
+    await memoryHousekeeping(env);
+  } catch (e) {
+    console.log("memory housekeeping failed", String(e));
+  }
+  try {
     await ensureWebhookUpdates(env);
   } catch (e) {
     console.log("webhook check failed", String(e));
@@ -359,6 +536,7 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === "/tg/webhook" && req.method === "POST") return onWebhook(req, env, ctx);
     if (url.pathname === "/edge/getUpdates") return keyOk(req, env) ? onGetUpdates(req, env, url) : unauthorized();
+    if (url.pathname === "/edge/mem/sync" && req.method === "POST") return keyOk(req, env) ? onMemSync(req, env) : unauthorized();
     if (url.pathname === "/edge/heartbeat" && req.method === "POST") return keyOk(req, env) ? onHeartbeat(req, env) : unauthorized();
     if (url.pathname === "/health") {
       if (!keyOk(req, env)) return unauthorized();

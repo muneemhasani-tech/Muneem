@@ -15,3 +15,8 @@ CREATE TABLE IF NOT EXISTS edge_log (
   question TEXT NOT NULL,
   reply TEXT NOT NULL
 );
+
+-- Shared memory (also created on demand by the Worker, so a deploy needs no manual migration).
+CREATE TABLE IF NOT EXISTS mem_facts (slug TEXT PRIMARY KEY, text TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', rev INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS mem_facts_rev ON mem_facts(rev);
+CREATE TABLE IF NOT EXISTS mem_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, source TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL);

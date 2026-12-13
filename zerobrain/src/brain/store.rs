@@ -82,7 +82,7 @@ pub fn clean(s: &str, max: usize) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
 }
 
-fn slugify(s: &str) -> String {
+pub fn slugify(s: &str) -> String {
     let mut out = String::new();
     for c in s.to_lowercase().chars() {
         if c.is_ascii_alphanumeric() {
@@ -195,8 +195,17 @@ impl MemoryStore {
     }
 
     pub fn list_facts(&self) -> Vec<Fact> {
+        self.try_list_facts().unwrap_or_default()
+    }
+
+    /// `None` when the facts folder cannot be read (so a sync never mistakes a read error for "everything was forgotten").
+    pub fn try_list_facts(&self) -> Option<Vec<Fact>> {
         let mut out = Vec::new();
-        let Ok(rd) = std::fs::read_dir(self.dir("semantic")) else { return out };
+        let dir = self.dir("semantic");
+        if !dir.exists() {
+            return Some(out); // nothing remembered yet
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return None };
         for e in rd.flatten() {
             let p = e.path();
             if p.extension().and_then(|x| x.to_str()) != Some("md") {
@@ -208,7 +217,7 @@ impl MemoryStore {
             out.push(Fact { slug: p.file_stem().unwrap().to_string_lossy().into(), tags, text: body.trim().to_string() });
         }
         out.sort_by(|a, b| a.slug.cmp(&b.slug));
-        out
+        Some(out)
     }
 
     /// Owner-authored durable fact. Callers must only reach this from owner input (never from fetched content).
