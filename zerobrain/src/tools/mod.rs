@@ -2,6 +2,7 @@ pub mod browser;
 pub mod computer;
 pub mod email;
 pub mod email_read;
+pub mod memory_recall;
 pub mod memory_write;
 pub mod path_policy;
 pub mod read_file;

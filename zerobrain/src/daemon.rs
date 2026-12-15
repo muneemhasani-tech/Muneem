@@ -149,7 +149,8 @@ impl Daemon {
             text.push_str("\n\n");
             text.push_str(&notes);
         }
-        let rest = assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &Budgets::default()).text;
+        let budgets = if self.cfg.recall_on_demand { Budgets::lean() } else { Budgets::default() };
+        let rest = assemble_at(&self.store, Utc::now(), &self.persistent_context(), query, &budgets).text;
         if !rest.is_empty() {
             text.push_str("\n\n");
             text.push_str(&rest);

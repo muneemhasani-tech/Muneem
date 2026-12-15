@@ -80,6 +80,10 @@ fn stub(root: &Path, name: &str, body: &str) -> PathBuf {
 const COMPLETE: &str = r#"sed -i 's/Status: IN_PROGRESS/Status: COMPLETED/; s/^- \*\*Result:\*\* .*/- **Result:** stub done/' "$AGENT_MEMORY_PATH"; echo '{"result":"ok"}'"#;
 
 fn setup(headless: bool, claude_body: &str, timeout: u64) -> Env {
+    setup_with(headless, claude_body, timeout, &[])
+}
+
+fn setup_with(headless: bool, claude_body: &str, timeout: u64, extra: &[(&str, &str)]) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let ws = root.join("ws");
@@ -107,6 +111,9 @@ fn setup(headless: bool, claude_body: &str, timeout: u64) -> Env {
     m.insert("DEFAULT_WORKSPACE".into(), ws.display().to_string());
     m.insert("CLAUDE_WORKSPACE_ALLOWLIST".into(), ws.display().to_string());
     m.insert("CLAUDE_TIMEOUT_SECS".into(), timeout.to_string());
+    for (k, v) in extra {
+        m.insert((*k).into(), (*v).into());
+    }
     let cfg = Arc::new(Config::from_map(&m).unwrap());
     let bridge = Arc::new(FsBridge::new(&mem).unwrap());
     let sched = Arc::new(Scheduler::load(&data, 0, 10).unwrap());
@@ -454,10 +461,10 @@ async fn headless_prompt_pins_single_task_and_passes_expected_flags() {
     let dump = std::fs::read_to_string(e.ws.join("argdump")).unwrap();
     assert!(dump.contains(&format!("You were invoked for {id} ONLY")), "{dump}");
     assert!(dump.contains("hello world"), "verbatim directive");
-    for flag in ["-p", "--append-system-prompt", "--allowedTools", "Edit,Write,Bash,Read", "--add-dir", "--output-format", "json"] {
+    for flag in ["-p", "--append-system-prompt", "--allowedTools", "Edit,Write,Bash,Read,Agent", "--add-dir", "--output-format", "json"] {
         assert!(dump.lines().any(|l| l == flag), "missing {flag}");
     }
-    // --add-dir is the memory dir only, which holds no .env/state.json
+    // --add-dir is the memory dir and this task's own artifacts folder, which hold no .env/state.json
     let mem_dir = e.mem.parent().unwrap().display().to_string();
     assert!(dump.lines().any(|l| l == mem_dir));
 }
@@ -609,4 +616,36 @@ async fn remember_usage_and_context_flow_through_the_daemon() {
     e.daemon.handle_forwarded().await;
     let ctx = e.daemon.context_for("anything");
     assert!(ctx.contains("forwarded_refused") && !ctx.contains("secret-looking"), "{ctx}");
+}
+
+#[tokio::test]
+async fn headless_run_gets_sub_agents_a_private_artifacts_folder_and_no_secrets() {
+    let body = r#"for a in "$@"; do printf '%s\n' "$a"; done > args.txt; printf '%s|%s|%s|%s' "$AGENT_ARTIFACT_DIR" "$CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH" "$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" "$LLM_API_KEY" > env.txt; exit 0"#;
+    let e = setup_with(true, body, 30, &[("SWARM_MAX_AGENTS", "3")]);
+    let id = e.daemon.delegate("compare three CRMs").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let args = std::fs::read_to_string(e.ws.join("args.txt")).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    let after = |flag: &str| lines.iter().position(|l| *l == flag).map(|i| lines[i + 1]).unwrap_or("");
+    let agents: serde_json::Value = serde_json::from_str(after("--agents")).expect("--agents JSON");
+    assert!(agents.get("researcher").is_some() && agents.get("gatherer").is_some() && agents.get("checker").is_some());
+    assert!(after("--allowedTools").ends_with(",Agent"), "the lead may start sub-agents");
+    assert!(args.contains("Never more than 3"), "playbook with the cap is in the system prompt");
+    let env = std::fs::read_to_string(e.ws.join("env.txt")).unwrap();
+    let parts: Vec<&str> = env.split('|').collect();
+    assert!(parts[0].ends_with(&format!("artifacts/{id}")), "{env}");
+    assert!(Path::new(parts[0]).join("routines").is_dir());
+    assert_eq!(parts[1], "1", "sub-agents cannot spawn more");
+    assert_eq!(parts[2], "3");
+    assert_eq!(parts[3], "", "the LLM key never reaches Claude");
+}
+
+#[tokio::test]
+async fn swarm_off_runs_claude_exactly_as_before() {
+    let body = r#"for a in "$@"; do printf '%s\n' "$a"; done > args.txt; exit 0"#;
+    let e = setup_with(true, body, 30, &[("SWARM", "off")]);
+    let id = e.daemon.delegate("fix the typo").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let args = std::fs::read_to_string(e.ws.join("args.txt")).unwrap();
+    assert!(!args.contains("--agents") && !args.contains(",Agent") && !args.contains("Splitting work"));
 }

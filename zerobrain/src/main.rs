@@ -71,9 +71,11 @@ async fn main() -> Result<()> {
         Arc::new(StatusTool { bridge: bridge.clone(), scheduler: scheduler.clone() }),
         Arc::new(ScheduleJobTool { scheduler: scheduler.clone() }),
     ];
-    tools.push(Arc::new(zerobrain::tools::memory_write::MemoryWriteTool {
-        store: Arc::new(zerobrain::brain::store::MemoryStore::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets())),
-    }));
+    let tool_store = Arc::new(zerobrain::brain::store::MemoryStore::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
+    tools.push(Arc::new(zerobrain::tools::memory_write::MemoryWriteTool { store: tool_store.clone() }));
+    if cfg.recall_on_demand {
+        tools.push(Arc::new(zerobrain::tools::memory_recall::MemoryRecallTool { store: tool_store }));
+    }
     tools.push(Arc::new(zerobrain::tools::email::EmailDraftTool { dir: cfg.data_dir.join("outbox").join("drafts") }));
     if let Some(e) = &cfg.email {
         let mailer = Arc::new(zerobrain::tools::email::SmtpMailer::new(e.clone()));
@@ -106,6 +108,9 @@ async fn main() -> Result<()> {
         let _ = daemon.retriever.set(Arc::new(zerobrain::brain::reference::Retriever::new(emb, &cfg.data_dir, cfg.embed_floor).with_margin(cfg.embed_margin)));
         eprintln!("meaning search: {} via {} ({}), floor {}, margin {}", cfg.embed_model, cfg.embed_base, cfg.embed_transport, cfg.embed_floor, cfg.embed_margin);
         daemon.start_indexing();
+    }
+    if cfg.headless {
+        eprintln!("swarm: {} (up to {} sub-agents at once); recall on demand: {}", cfg.swarm.label(), cfg.swarm_max_agents, cfg.recall_on_demand);
     }
     daemon.boot().await?;
     eprintln!("zerobrain up: memory={} headless={}", cfg.memory_path.display(), cfg.headless);
