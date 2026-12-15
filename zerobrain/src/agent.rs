@@ -65,6 +65,11 @@ impl Agent {
         Agent::with_broker(llm, tools, secrets, Arc::new(Broker::standard()))
     }
 
+    /// Like `new`, with parked approvals kept on disk so they survive a restart.
+    pub fn with_approval_store(llm: Arc<dyn LlmProvider>, tools: Vec<Arc<dyn Tool>>, secrets: Vec<String>, path: std::path::PathBuf) -> Agent {
+        Agent::with_broker(llm, tools, secrets, Arc::new(Broker::standard().with_store(path)))
+    }
+
     pub fn with_broker(llm: Arc<dyn LlmProvider>, tools: Vec<Arc<dyn Tool>>, secrets: Vec<String>, broker: Arc<Broker>) -> Agent {
         Agent { llm, tools, secrets, broker, history: Mutex::new(Vec::new()) }
     }

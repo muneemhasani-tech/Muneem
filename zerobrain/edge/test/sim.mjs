@@ -98,8 +98,8 @@ check("...only once", !c.some((x) => x.m === "setWebhook"), JSON.stringify(c));
 
 await hook(media({ voice: { file_id: "v1", duration: 3 } })); s = await settle();
 check("laptop off: voice note held for the laptop, owner told", s.length === 1 && s[0].includes("Your voice note is queued"), JSON.stringify(s));
-await hook(media({ photo: [{ file_id: "p" }], caption: "is this plot ok?" })); s = await settle();
-check("laptop off: photo with caption held (cloud cannot see it)", s.length === 1 && s[0].includes("Your photo is queued"), JSON.stringify(s));
+await hook(media({ photo: [{ file_id: "p-small", file_size: 10 }, { file_id: "p", file_size: 20 }], caption: "is this plot ok?" })); s = await settle();
+check("photo with caption answered in the cloud (largest size, image sent to the model)", s.length === 1 && s[0].startsWith("🖼 answer to: is this plot ok? (image)"), JSON.stringify(s));
 await hook({ update_id: ++id, callback_query: { id: "cb-9", from: { id: 42 }, data: "approve:TASK-1", message: { chat: { id: 42, type: "private" } } } }); s = await settle();
 c = await calls();
 check("laptop off: button press held, spinner stopped", s.length === 1 && s[0].includes("button press") && c.some((x) => x.m === "answerCallbackQuery" && x.id === "cb-9"), JSON.stringify([s, c]));
@@ -117,7 +117,7 @@ check("429 on the primary model is retried", s.length === 1 && s[0].includes("an
 
 // the laptop gets the held media/button updates, Telegram-shaped
 j = await (await pull(0)).json();
-check("laptop receives voice, photo and button press", ["voice", "photo"].every((k) => j.result.some((u) => u.message && k in u.message)) && j.result.some((u) => u.callback_query), JSON.stringify(j.result.map((u) => Object.keys(u.message || u))));
+check("laptop receives voice and button press, never the photo", j.result.some((u) => u.message && "voice" in u.message) && !j.result.some((u) => u.message && "photo" in u.message) && j.result.some((u) => u.callback_query), JSON.stringify(j.result.map((u) => Object.keys(u.message || u))));
 const ack = j.result.at(-1).update_id + 1;
 await pull(ack);
 
@@ -181,6 +181,46 @@ const big = await mem({ rev: 0, turn: 0, device: "laptop", facts: [{ slug: "big"
 check("an over-long fact is refused", (await big.json()).rejected?.[0]?.why.startsWith("too long"));
 await hook(msg("forget it. ".repeat(3))); s = await settle();
 check("chat still works after all that", s.length === 1 && s[0].startsWith("☁️"), JSON.stringify(s));
+
+// ---- 2026-12-15: cloud-only commands, files, reminders, brief, /find ----
+await beat(0); await pull(0); // laptop fully online: these must still be answered in the cloud
+const before = (await (await pull(0)).json()).result.length;
+await hook(msg("/remind in 1m drink water")); s = await settle();
+check("laptop on: /remind answered in the cloud", s.length === 1 && s[0].includes("Got it (#") && s[0].includes("drink water"), JSON.stringify(s));
+await hook(msg("/remind tomorrow 9:00 call the InsecTech buyer")); s = await settle();
+await hook(msg("/remind 5 things")); s = await settle();
+check("unreadable time gets the usage", s.length === 1 && s[0].startsWith("Usage: /remind"), JSON.stringify(s));
+await hook(msg("/reminders")); s = await settle();
+check("/reminders lists both, soonest first", s.length === 1 && s[0].indexOf("drink water") < s[0].indexOf("InsecTech buyer") && s[0].includes("tomorrow 09:00"), JSON.stringify(s));
+const rid = Number(s[0].match(/#(\d+) tomorrow/)?.[1]);
+await hook(msg(`/unremind ${rid}`)); s = await settle();
+check("/unremind removes it", s.length === 1 && s[0].includes(`Removed #${rid}`), JSON.stringify(s));
+await hook(msg("/today")); s = await settle();
+check("/today without a calendar link explains the setup", s.length === 1 && s[0].includes("CALENDAR_ICS_URL"), JSON.stringify(s));
+await hook(msg("/find stamp duty")); s = await settle();
+check("/find searches past cloud chats", s.length === 1 && s[0].includes("stamp duty") && s[0].includes("☁️ cloud chat"), JSON.stringify(s));
+await hook(msg("/find zzzunknownzzz")); s = await settle();
+check("/find with no match says so", s.length === 1 && s[0].startsWith("Nothing found"), JSON.stringify(s));
+await hook(media({ document: { file_id: "q.txt", file_name: "quote.txt", mime_type: "text/plain", file_size: 70 }, caption: "what is the price?" })); s = await settle();
+check("laptop on: text document read in the cloud", s.length === 1 && s[0].startsWith("📄 answer to: File: quote.txt") && s[0].includes("4,200 BDT per tonne") && s[0].includes("Question: what is the price?"), JSON.stringify(s).slice(0, 300));
+await hook(media({ document: { file_id: "a.pdf", file_name: "a.pdf", mime_type: "application/pdf", file_size: 70 } })); s = await settle();
+check("a PDF without Workers AI fails politely", s.length === 1 && s[0].startsWith("I couldn't read that file"), JSON.stringify(s));
+await hook(media({ document: { file_id: "huge", file_name: "huge.pdf", mime_type: "application/pdf", file_size: 99_000_000 } })); s = await settle();
+check("an oversized file is refused before download", s.length === 1 && s[0].includes("too big"), JSON.stringify(s));
+j = await (await pull(0)).json();
+check("...and none of these reached the laptop", j.result.length === before && !j.result.some((u) => /\/remind|\/today|\/find/.test(u.message?.text || "") || "document" in (u.message || {})), JSON.stringify(j.result.map((u) => u.message?.text)));
+hb = await (await beat(0)).json();
+check("the laptop's log only says a file was asked about", hb.log.some((l) => l.question === "(sent a file (quote.txt)) what is the price?"), JSON.stringify(hb.log.map((l) => l.question).slice(-4)));
+await hook(msg("/brief now")); s = await settle(2);
+check("/brief now sends the brief", s.length === 2 && /Good morning|Your day so far/.test(s[0]) && s[0].includes("Calendar not linked"), JSON.stringify(s));
+await hook(msg("/alerts off")); s = await settle();
+check("/alerts off", s.length === 1 && s[0].includes("alerts off"), JSON.stringify(s));
+console.log("waiting 62 s for the reminder to come due…");
+await sleep(62_000);
+await sweepNow(); s = await settle();
+check("the sweep fires the due reminder once", s.length === 1 && s[0] === "⏰ Reminder: drink water", JSON.stringify(s));
+await sweepNow(); s = await settle(0, 1500);
+check("...and not again", s.length === 0, JSON.stringify(s));
 
 const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
 check("/health with the key", h.ok === true && h.laptop_online === false && typeof h.sweep_at_ms === "number" && typeof h.brain_seen_ms === "number", JSON.stringify(h));

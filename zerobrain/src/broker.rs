@@ -10,8 +10,9 @@
 use crate::dispatch::escape_invisible;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
@@ -55,11 +56,17 @@ pub struct Broker {
     rules: HashMap<String, Rule>,
     pending: Mutex<(u64, HashMap<String, Pending>)>,
     ttl: Duration,
+    /// Where parked calls are kept so a restart neither loses them nor reuses their ids (`with_store`).
+    store: Option<PathBuf>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 impl Broker {
     pub fn empty() -> Broker {
-        Broker { rules: HashMap::new(), pending: Mutex::new((0, HashMap::new())), ttl: APPROVAL_TTL }
+        Broker { rules: HashMap::new(), pending: Mutex::new((0, HashMap::new())), ttl: APPROVAL_TTL, store: None }
     }
 
     /// Policy for the tools that exist today, plus reserved names so future email/browser/computer tools
@@ -102,6 +109,50 @@ impl Broker {
         self
     }
 
+    /// Keep parked calls in `path` (approvals.json in the data dir). Calls that waited past the TTL while the
+    /// laptop was off are dropped on load; the id counter carries on, so an old `/approve CAP-3` can never
+    /// approve a different, newer call that happens to get the same number.
+    pub fn with_store(self, path: PathBuf) -> Broker {
+        let mut b = self;
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                let now = unix_now();
+                let mut g = b.pending.lock().unwrap();
+                g.0 = v["next"].as_u64().unwrap_or(0);
+                for (id, p) in v["items"].as_object().cloned().unwrap_or_default() {
+                    let age = Duration::from_secs(now.saturating_sub(p["at"].as_u64().unwrap_or(0)));
+                    let (Some(tool), Some(summary)) = (p["tool"].as_str(), p["summary"].as_str()) else { continue };
+                    if age >= b.ttl || !is_cap_id(&id) || !b.rules.contains_key(tool) {
+                        continue;
+                    }
+                    let Some(at) = Instant::now().checked_sub(age) else { continue };
+                    g.1.insert(id, Pending { tool: tool.to_string(), args: p["args"].clone(), summary: summary.to_string(), at });
+                }
+            }
+        }
+        b.store = Some(path);
+        b.save();
+        b
+    }
+
+    /// Best effort: a failed write only means a restart forgets the parked calls (the old behaviour).
+    fn save(&self) {
+        let Some(path) = &self.store else { return };
+        let g = self.pending.lock().unwrap();
+        let now = unix_now();
+        let items: serde_json::Map<String, Value> = g
+            .1
+            .iter()
+            .map(|(id, p)| (id.clone(), serde_json::json!({"tool": p.tool, "args": p.args, "summary": p.summary, "at": now.saturating_sub(p.at.elapsed().as_secs())})))
+            .collect();
+        let body = serde_json::json!({"next": g.0, "items": items}).to_string();
+        drop(g);
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, path)).is_err() {
+            eprintln!("could not save pending approvals to {}", path.display());
+        }
+    }
+
     fn expire(&self, map: &mut HashMap<String, Pending>) {
         let ttl = self.ttl;
         map.retain(|_, p| p.at.elapsed() < ttl);
@@ -133,6 +184,8 @@ impl Broker {
         let id = format!("CAP-{}", g.0);
         let summary = format!("{tool} {shown}");
         g.1.insert(id.clone(), Pending { tool: tool.to_string(), args: args.clone(), summary: summary.clone(), at: Instant::now() });
+        drop(g);
+        self.save();
         Verdict::NeedsApproval { id, summary }
     }
 
@@ -140,11 +193,16 @@ impl Broker {
     pub fn take(&self, id: &str) -> Result<(String, Value), String> {
         let mut g = self.pending.lock().unwrap();
         self.expire(&mut g.1);
-        g.1.remove(id).map(|p| (p.tool, p.args)).ok_or_else(|| format!("{id} is not awaiting approval (it may have expired)"))
+        let r = g.1.remove(id).map(|p| (p.tool, p.args)).ok_or_else(|| format!("{id} is not awaiting approval (it may have expired)"));
+        drop(g);
+        self.save();
+        r
     }
 
     pub fn deny(&self, id: &str) -> bool {
-        self.pending.lock().unwrap().1.remove(id).is_some()
+        let had = self.pending.lock().unwrap().1.remove(id).is_some();
+        self.save();
+        had
     }
 
     pub fn summary(&self, id: &str) -> Option<String> {
@@ -222,6 +280,50 @@ mod tests {
         let big = json!({"body": "x".repeat(SUMMARY_CHARS + 1)});
         assert!(matches!(b.check("email_send", &big, Origin::Owner), Verdict::Deny(_)));
         assert_eq!(b.pending_count(), 0);
+    }
+
+    #[test]
+    fn parked_calls_survive_a_restart_and_ids_are_never_reused() {
+        let dir = std::env::temp_dir().join(format!("zb-broker-{}-{}", std::process::id(), unix_now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("approvals.json");
+        let b = Broker::standard().with_store(path.clone());
+        let Verdict::NeedsApproval { id: first, .. } = b.check("email_send", &json!({"to":"sam"}), Origin::Owner) else { panic!() };
+        let Verdict::NeedsApproval { id: second, .. } = b.check("computer_run", &json!({"cmd":"x"}), Origin::Owner) else { panic!() };
+        assert!(b.deny(&second));
+        drop(b);
+        // "restart"
+        let b = Broker::standard().with_store(path.clone());
+        assert_eq!(b.pending_count(), 1);
+        assert_eq!(b.take(&first).unwrap(), ("email_send".to_string(), json!({"to":"sam"})));
+        let Verdict::NeedsApproval { id: third, .. } = b.check("email_send", &json!({}), Origin::Owner) else { panic!() };
+        assert!(third != first && third != second, "ids keep counting after a restart");
+        drop(b);
+        let b = Broker::standard().with_store(path.clone());
+        assert!(b.take(&first).is_err(), "taken calls stay taken");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn expired_or_unknown_calls_are_dropped_on_load() {
+        let dir = std::env::temp_dir().join(format!("zb-broker2-{}-{}", std::process::id(), unix_now()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("approvals.json");
+        let old = unix_now() - APPROVAL_TTL.as_secs() - 5;
+        std::fs::write(
+            &path,
+            json!({"next": 7, "items": {
+                "CAP-5": {"tool":"email_send","args":{},"summary":"s","at": old},
+                "CAP-6": {"tool":"rm_everything","args":{},"summary":"s","at": unix_now()},
+                "CAP-7": {"tool":"email_send","args":{"a":1},"summary":"s","at": unix_now()}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let b = Broker::standard().with_store(path);
+        assert_eq!(b.pending_count(), 1);
+        assert!(b.summary("CAP-7").is_some());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

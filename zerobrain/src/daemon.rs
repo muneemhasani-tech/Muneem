@@ -57,6 +57,9 @@ pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
 const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
+/// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
+const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
+
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
@@ -262,7 +265,7 @@ impl Daemon {
         };
         let cmd_l = cmd.split('@').next().unwrap_or(cmd).to_lowercase();
         match cmd_l.as_str() {
-            "/start" | "/help" => return self.reply(HELP).await,
+            "/start" | "/help" => return self.reply(&format!("{HELP}{CLOUD_HELP}")).await,
             "/status" => {
                 let t = crate::tools::status::StatusTool { bridge: self.bridge.clone(), scheduler: self.scheduler.clone() };
                 let s = crate::tools::Tool::call(&t, serde_json::json!({})).await.unwrap_or_else(|e| e.to_string());

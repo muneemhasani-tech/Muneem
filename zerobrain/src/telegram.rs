@@ -205,19 +205,76 @@ impl Telegram {
     }
 }
 
+/// The ids of approval prompts in a message: only the two lines zerobrain itself writes
+/// ("/approve ID | /deny ID" and "/approve ID to run exactly this, or /deny ID."), at most 5.
+pub fn approval_ids(text: &str) -> Vec<String> {
+    let ok = |id: &str| !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let mut ids: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        let id = if let Some(rest) = l.strip_prefix("/approve ") {
+            let id = rest.split_whitespace().next().unwrap_or("");
+            let agent_form = rest == format!("{id} | /deny {id}");
+            let task_form = rest == format!("{id} to run exactly this, or /deny {id}.");
+            if agent_form || task_form { id } else { "" }
+        } else if l.contains("to run exactly this, or /deny ") {
+            // review_text puts the line after a blank line inside a longer message
+            let after = l.split("/approve ").nth(1).unwrap_or("");
+            let id = after.split_whitespace().next().unwrap_or("");
+            if after == format!("{id} to run exactly this, or /deny {id}.") { id } else { "" }
+        } else {
+            ""
+        };
+        if ok(id) && !ids.iter().any(|x| x == id) && ids.len() < 5 {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
+/// Approve / Deny buttons for the approval prompts in `text`. A press arrives as the owner's own
+/// "/approve ID" (callback data), so it goes through exactly the same checks as a typed command.
+pub fn approval_keyboard(text: &str) -> Option<Value> {
+    let ids = approval_ids(text);
+    if ids.is_empty() {
+        return None;
+    }
+    let one = ids.len() == 1;
+    let rows: Vec<Value> = ids
+        .iter()
+        .map(|id| {
+            let (a, d) = if one { ("✅ Approve".to_string(), "❌ Deny".to_string()) } else { (format!("✅ {id}"), format!("❌ {id}")) };
+            json!([{"text": a, "callback_data": format!("/approve {id}")}, {"text": d, "callback_data": format!("/deny {id}")}])
+        })
+        .collect();
+    Some(json!({ "inline_keyboard": rows }))
+}
+
 #[async_trait]
 impl Notifier for Telegram {
     async fn send(&self, text: &str) -> Result<()> {
+        let keyboard = approval_keyboard(text);
         // 3500 leaves room for the tags the formatting adds (Telegram's limit is 4096)
-        for part in split_message(text, 3500) {
+        let parts = split_message(text, 3500);
+        let last = parts.len().saturating_sub(1);
+        for (i, part) in parts.into_iter().enumerate() {
             let html = crate::tgformat::to_html(&part);
-            let r = self.post_message(json!({"chat_id": self.chat_id, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true})).await?;
+            let mut body = json!({"chat_id": self.chat_id, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true});
+            // the buttons sit under the last part, after the whole prompt was read
+            if let (true, Some(k)) = (i == last, &keyboard) {
+                body["reply_markup"] = k.clone();
+            }
+            let r = self.post_message(body.clone()).await?;
             if r.0.is_success() {
                 continue;
             }
             // Telegram refused the formatting: send the same words without marks rather than fail
             if r.0.as_u16() == 400 && r.1.contains("parse entities") {
-                let p = self.post_message(json!({"chat_id": self.chat_id, "text": crate::tgformat::plain(&part), "disable_web_page_preview": true})).await?;
+                let mut plain = json!({"chat_id": self.chat_id, "text": crate::tgformat::plain(&part), "disable_web_page_preview": true});
+                if let Some(m) = body.get("reply_markup") {
+                    plain["reply_markup"] = m.clone();
+                }
+                let p = self.post_message(plain).await?;
                 if p.0.is_success() {
                     continue;
                 }
@@ -232,6 +289,29 @@ impl Notifier for Telegram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_prompts_get_buttons() {
+        let agent = "Sure, I'll send it.\n⏳ needs your approval: email_send {\"to\":\"sam\"}\n/approve CAP-4 | /deny CAP-4";
+        let k = approval_keyboard(agent).unwrap();
+        assert_eq!(k["inline_keyboard"][0][0]["callback_data"], "/approve CAP-4");
+        assert_eq!(k["inline_keyboard"][0][1]["callback_data"], "/deny CAP-4");
+        assert_eq!(k["inline_keyboard"][0][0]["text"], "✅ Approve");
+        let task = "🔐 why (T-12):\nWorkspace: x\n\n/approve T-12 to run exactly this, or /deny T-12.";
+        assert_eq!(approval_ids(task), vec!["T-12"]);
+        let two = format!("{agent}\n⏳ needs your approval: computer_run {{}}\n/approve CAP-5 | /deny CAP-5");
+        let k = approval_keyboard(&two).unwrap();
+        assert_eq!(k["inline_keyboard"].as_array().unwrap().len(), 2);
+        assert_eq!(k["inline_keyboard"][1][0]["text"], "✅ CAP-5");
+    }
+
+    #[test]
+    fn other_mentions_of_approve_get_no_buttons() {
+        assert!(approval_keyboard("Reply /approve CAP-1 when ready").is_none());
+        assert!(approval_keyboard("/approve CAP-1 | /deny CAP-2").is_none(), "mismatched ids");
+        assert!(approval_keyboard("/approve CAP-1; rm -rf | /deny CAP-1; rm -rf").is_none());
+        assert!(approval_keyboard("no approvals here").is_none());
+    }
 
     fn upd(from: i64, chat_id: i64, ty: &str, text: Option<&str>) -> Value {
         let mut m = json!({"from":{"id":from},"chat":{"id":chat_id,"type":ty}});

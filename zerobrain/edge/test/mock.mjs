@@ -12,13 +12,21 @@ http
     const j = body ? JSON.parse(body) : {};
     const out = (code, v) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
     if (req.url.endsWith("/sendMessage")) { sent.push(j.text); return out(200, { ok: true }); }
+    if (req.url.endsWith("/getFile")) { calls.push({ m: "getFile", id: j.file_id }); return out(200, { ok: true, result: { file_path: j.file_id === "missing" ? undefined : `files/${j.file_id}` } }); }
+    if (req.url.startsWith("/file/bot")) {
+      const name = req.url.split("/").pop();
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      return res.end(name.endsWith(".txt") ? "Quote for InsecTech: 4,200 BDT per tonne, valid until 31 Dec." : "\xff\xd8\xff fake jpeg bytes");
+    }
     if (req.url.endsWith("/answerCallbackQuery")) { calls.push({ m: "answerCallbackQuery", id: j.callback_query_id }); return out(200, { ok: true }); }
     if (req.url.endsWith("/getWebhookInfo")) { calls.push({ m: "getWebhookInfo" }); return out(200, { ok: true, result: { url: "https://edge.example/tg/webhook", allowed_updates: webhookUpdates } }); }
     if (req.url.endsWith("/setWebhook")) { calls.push({ m: "setWebhook", allowed: j.allowed_updates, secret: !!j.secret_token, url: j.url }); webhookUpdates = j.allowed_updates; return out(200, { ok: true, result: true }); }
     if (req.url === "/_calls") { const c = calls.splice(0); return out(200, c); }
     if (req.url === "/llm/chat/completions") {
       lastLlm = j.messages || [];
-      const user = j.messages?.at(-1)?.content || "";
+      const c = j.messages?.at(-1)?.content || "";
+      // a photo question arrives as [text, image_url]
+      const user = Array.isArray(c) ? c.map((p) => (p.type === "text" ? p.text : p.type === "image_url" && p.image_url.url.startsWith("data:image/jpeg;base64,") ? "(image)" : "?")).join(" ") : c;
       if (llmMode === "down") return out(503, { error: "busy" });
       if (llmMode === "429once") { llmMode = "ok"; return out(429, { error: "rate" }); }
       if (/give me a long/i.test(user)) return out(200, { choices: [{ message: { content: Array.from({ length: 250 }, (_, i) => `point ${i}: ${"z".repeat(30)}`).join("\n") } }] });
