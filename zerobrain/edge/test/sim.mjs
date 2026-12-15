@@ -219,8 +219,84 @@ console.log("waiting 62 s for the reminder to come due…");
 await sleep(62_000);
 await sweepNow(); s = await settle();
 check("the sweep fires the due reminder once", s.length === 1 && s[0] === "⏰ Reminder: drink water", JSON.stringify(s));
+const firedFull = (await (await fetch(`${M}/_full`)).json()).filter((m) => m.text === "⏰ Reminder: drink water");
+check("...with snooze buttons", firedFull.length === 1 && JSON.stringify(firedFull[0].markup).includes("/snooze "), JSON.stringify(firedFull));
 await sweepNow(); s = await settle(0, 1500);
 check("...and not again", s.length === 0, JSON.stringify(s));
+
+// ---------- buttons and daily learning ----------
+const full = async () => (await fetch(`${M}/_full`)).json();
+const settleFull = async (n = 1, maxMs = 6000) => {
+  let all = [];
+  const end = Date.now() + maxMs;
+  while (Date.now() < end && all.length < n) { await sleep(100); all = all.concat(await full()); }
+  await sleep(300); all = all.concat(await full());
+  await sent(); // keep the plain log in step
+  return all;
+};
+const tap = (data, cbid = `cb-${id}`) => hook({ update_id: ++id, callback_query: { id: cbid, from: { id: 42 }, data, message: { message_id: 77, chat: { id: 42, type: "private" } } } });
+const btns = (m) => (m?.markup?.inline_keyboard ?? []).flat().map((b) => b.callback_data);
+await full(); await calls();
+
+await hook(msg("/menu")); let f = await settleFull();
+check("/menu turns the tap keyboard on", f.length === 1 && f[0].markup?.keyboard?.length === 3 && f[0].markup.is_persistent === true, JSON.stringify(f));
+await hook(msg("📅 Today")); f = await settleFull();
+check("a menu tap runs its command, with buttons for the next step", f.length === 1 && f[0].text.includes("CALENDAR_ICS_URL") && btns(f[0]).includes("c:/week"), JSON.stringify(f));
+await tap("c:/status"); f = await settleFull();
+let c2 = await calls();
+check("📊 Status button answered in the cloud, spinner stopped", f.length === 1 && /cloud mode|online/i.test(f[0].text) && c2.some((x) => x.m === "answerCallbackQuery"), JSON.stringify(f));
+await tap("c:/reminders"); f = await settleFull();
+check("an empty reminders list still offers ➕", f.length === 1 && f[0].text.startsWith("No reminders") && btns(f[0]).includes("p:remind"), JSON.stringify(f));
+await tap("p:remind"); f = await settleFull();
+check("➕ asks one line with a reply box", f.length === 1 && f[0].markup?.force_reply === true && f[0].text.startsWith("⏰ What, and when?"), JSON.stringify(f));
+await hook(msg("in 3h check the deposit", 42, 42, { reply_to_message: { message_id: 9, from: { id: 1, is_bot: true }, text: f[0].text } })); f = await settleFull();
+check("his reply to the prompt becomes /remind, and the list gets a ❌ per reminder", f.length === 1 && f[0].text.includes('"check the deposit"') && btns(f[0]).some((d) => d.startsWith("c:/unremind ")), JSON.stringify(f));
+const snoozeId = Number(f[0].text.match(/#(\d+)/)?.[1]);
+await tap(`c:/snooze ${snoozeId} 10m`); f = await settleFull();
+check("snooze makes a new one-off with a cancel button", f.length === 1 && f[0].text.startsWith("😴 Snoozed") && btns(f[0]).some((d) => d.startsWith("c:/unremind ")), JSON.stringify(f));
+await tap("approve:TASK-2"); f = await settleFull();
+check("the laptop's own buttons still wait for the laptop", f.length === 1 && f[0].text.includes("queued for the laptop"), JSON.stringify(f));
+
+await sleep(5200); // the laptop times out: cloud answers chat
+await hook(msg("what is the stamp duty on a flat?")); f = await settleFull();
+const fb = btns(f[0]).find((d) => d.startsWith("fb:-:"));
+check("a cloud answer carries 👍/👎", f.length === 1 && f[0].text.startsWith("☁️") && !!fb, JSON.stringify(f));
+await tap(fb); f = await settleFull();
+c2 = await calls();
+check("👎 ticks the button and offers to tell me the right answer", f.length === 1 && btns(f[0]).includes("p:fix") && c2.some((x) => x.m === "editMessageReplyMarkup" && JSON.stringify(x.markup).includes("✅ 👎")), JSON.stringify([f, c2]));
+await tap("p:fix"); f = await settleFull();
+check("✍️ opens a reply box", f.length === 1 && f[0].markup?.force_reply === true, JSON.stringify(f));
+await hook(msg("Stamp duty is 1.5% of the deed value.", 42, 42, { reply_to_message: { message_id: 10, from: { id: 1, is_bot: true }, text: f[0].text } })); f = await settleFull();
+check("his answer is saved as a correction, with Learn now", f.length === 1 && f[0].text.startsWith("✍️ Got it") && btns(f[0]).includes("c:/learn now"), JSON.stringify(f));
+await tap("c:/learn now"); f = await settleFull();
+check("Learn now starts", f.length === 1 && f[0].text.startsWith("🧠 Learning now"), JSON.stringify(f));
+let done = [];
+for (let i = 0; i < 8 && !done.length; i++) { await sweepNow(); await sleep(800); done = (await full()).filter((m) => m.text.includes("learned") || m.text.includes("kept everything")); }
+check("the run learns the correction and reports back", done.length === 1 && done[0].text.includes("I learned 1 thing just now") && done[0].text.includes("stamp duty") && btns(done[0]).includes("c:/learn undo"), JSON.stringify(done));
+await hook(msg("what is the stamp duty on a flat?")); f = await settleFull();
+const sysPrompt = (await (await fetch(`${M}/_lastllm`)).json())[0]?.content ?? "";
+check("next time the lesson is in the prompt and the answer is right", f.length === 1 && f[0].text.includes("1.5%") && sysPrompt.includes("## Lessons"), JSON.stringify(f));
+await hook(msg("hello there")); await settleFull();
+const sys2 = (await (await fetch(`${M}/_lastllm`)).json())[0]?.content ?? "";
+check("an unrelated message gets no lessons", !sys2.includes("## Lessons"));
+await hook(msg("🧠 Learn")); f = await settleFull();
+check("🧠 Learn shows status with buttons", f.length === 1 && f[0].text.includes("Lessons in use: 1") && btns(f[0]).includes("c:/learn lessons"), JSON.stringify(f));
+await tap("c:/learn lessons"); f = await settleFull();
+check("lessons list with a 🗑 per lesson", f.length === 1 && btns(f[0]).includes("c:/learn forget stamp-duty"), JSON.stringify(f));
+await hook(msg("🧪 Tests")); f = await settleFull();
+check("🧪 Tests shows the test count with buttons", f.length === 1 && /🧪 \d+ test questions/.test(f[0].text) && btns(f[0]).includes("c:/eval run"), JSON.stringify(f));
+await tap("c:/eval run"); await settleFull();
+done = [];
+for (let i = 0; i < 6 && !done.length; i++) { await sweepNow(); await sleep(800); done = (await full()).filter((m) => m.text.startsWith("🧪 Tests:")); }
+check("a test run reports its score (safety checks pass, his fix passes)", done.length === 1 && /🧪 Tests: (\d+)\/\1 passed/.test(done[0].text), JSON.stringify(done));
+await tap("c:/learn undo"); f = await settleFull();
+check("↩️ Undo takes the lesson back", f.length === 1 && f[0].text.startsWith("↩️ Took back 1 change"), JSON.stringify(f));
+await hook(msg("/learn lessons")); f = await settleFull();
+check("...and it is gone", f.length === 1 && f[0].text.startsWith("No lessons yet"), JSON.stringify(f));
+await hook(msg("/good")); f = await settleFull();
+check("/good rates the latest answer", f.length === 1 && f[0].text.startsWith("👍"), JSON.stringify(f));
+j = await (await pull(0)).json();
+check("none of the taps or ratings reached the laptop", !j.result.some((u) => /^(c:|p:|fb:)/.test(u.callback_query?.data ?? "") || /^\/(good|fix|learn|eval|menu|snooze)/.test(u.message?.text ?? "")), JSON.stringify(j.result.map((u) => u.message?.text ?? u.callback_query?.data)));
 
 const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
 check("/health with the key", h.ok === true && h.laptop_online === false && typeof h.sweep_at_ms === "number" && typeof h.brain_seen_ms === "number", JSON.stringify(h));

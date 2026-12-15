@@ -21,3 +21,4 @@ LAPTOP_TIMEOUT_S = "5"
 SWEEP_AFTER_S = "1"
 HANDED_GRACE_S = "3"
 BRIEF_HOUR = "99" # never by itself in the simulation; /brief now still works
+LEARN_HOUR = "99" # the nightly learning never starts by itself here; /learn now still works

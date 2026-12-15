@@ -21,6 +21,10 @@ npm run deploy
 ```
 Reset the local test database before `npm run sim`: `npx wrangler d1 execute zerobrain-edge-test --local -c wrangler.test.toml --command "DELETE FROM updates; DELETE FROM kv;"`.
 
+## Daily learning and buttons
+
+The bot learns every night from your 👍/👎 and `/fix` corrections: short tested lessons, a safety lock and undo. `/menu` turns on tap buttons. How it works, the simulation that picked this design and its honest limits: [docs/LEARNING.md](docs/LEARNING.md).
+
 ## Shared memory
 
 The Worker keeps the owner's facts and recent chat turns in D1 (`mem_facts`, `mem_turns`, created automatically on first use,

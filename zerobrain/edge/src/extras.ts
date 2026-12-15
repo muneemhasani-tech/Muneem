@@ -1,6 +1,8 @@
 // Pure helpers for the cloud-only features: reminders, calendar (iCal), morning brief, laptop alerts, /find,
 // and reading voice notes, photos and documents. No I/O here, so everything is unit-tested.
 
+import { LearnCmd, feedbackData, parseLearnCommand } from "./learn";
+import { tapData } from "./buttons";
 import type { Incoming } from "./logic";
 
 // ---------- time (the owner's local clock is a fixed offset, Asia/Dhaka = +6:00 by default) ----------
@@ -156,7 +158,13 @@ export type CloudCmd =
   | { op: "agenda"; from: "today" | "tomorrow"; days: number }
   | { op: "brief"; arg: string }
   | { op: "alerts"; arg: string }
-  | { op: "find"; q: string };
+  | { op: "find"; q: string }
+  | { op: "menu" }
+  | { op: "more" }
+  | { op: "prompt"; which: string }
+  | { op: "snooze"; id: number | null; arg: string }
+  /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
+  | { op: "status" };
 
 /** Commands the cloud always answers itself, laptop on or off. */
 export function parseCloudCommand(text: string): CloudCmd | null {
@@ -188,21 +196,55 @@ export function parseCloudCommand(text: string): CloudCmd | null {
     case "find":
     case "search":
       return { op: "find", q: arg };
+    case "menu":
+    case "buttons":
+      return { op: "menu" };
+    case "more":
+      return { op: "more" };
+    case "prompt":
+      return { op: "prompt", which: arg.toLowerCase() };
+    case "snooze": {
+      const [n, ...rest] = arg.split(/\s+/);
+      const id = Number((n ?? "").replace(/^#/, ""));
+      return { op: "snooze", id: Number.isInteger(id) && id > 0 ? id : null, arg: rest.join(" ").trim() };
+    }
   }
   return null;
 }
 
-export type CloudRoute = { kind: "cloud"; cmd: CloudCmd } | { kind: "photo" } | { kind: "doc" };
+export type CloudRoute =
+  | { kind: "cloud"; cmd: CloudCmd }
+  | { kind: "learn"; cmd: LearnCmd }
+  | { kind: "feedback"; up: boolean; id: number }
+  | { kind: "photo" }
+  | { kind: "doc" };
 
-/** What the cloud answers itself even while the laptop is on: its own commands, and photos and documents
- *  (the laptop cannot open them). null = the normal laptop-first routing applies. */
+/** A typed or tapped command the cloud runs itself: its own commands and the learning commands. */
+export function cloudCommandOf(text: string): CloudRoute | null {
+  const cmd = parseCloudCommand(text);
+  if (cmd) return { kind: "cloud", cmd };
+  const lc = parseLearnCommand(text);
+  return lc ? { kind: "learn", cmd: lc } : null;
+}
+
+/** What the cloud answers itself even while the laptop is on: its own commands, its own buttons, and photos and
+ *  documents (the laptop cannot open them). null = the normal laptop-first routing applies. */
 export function cloudRoute(inc: Incoming): CloudRoute | null {
-  if (inc.forwarded || inc.callback != null) return null;
+  if (inc.forwarded) return null;
+  if (inc.callback != null) {
+    // only the cloud's own buttons; the laptop's (approvals) go to the laptop as before
+    const fb = feedbackData(inc.text);
+    if (fb) return { kind: "feedback", up: fb.up, id: fb.id };
+    const tap = tapData(inc.text);
+    if (!tap) return null;
+    if ("prompt" in tap) return { kind: "cloud", cmd: { op: "prompt", which: tap.prompt } };
+    if (/^\/status\b/i.test(tap.command)) return { kind: "cloud", cmd: { op: "status" } };
+    return cloudCommandOf(tap.command) ?? { kind: "cloud", cmd: { op: "menu" } };
+  }
   if (inc.media === "photo") return { kind: "photo" };
   if (inc.media === "document") return { kind: "doc" };
   if (inc.media) return null;
-  const cmd = parseCloudCommand(inc.text);
-  return cmd ? { kind: "cloud", cmd } : null;
+  return cloudCommandOf(inc.text);
 }
 
 // ---------- files sent in Telegram ----------
@@ -605,4 +647,4 @@ export function snippet(text: string, terms: string[], width = 140): string {
 }
 
 export const CLOUD_HELP =
-  "\n\nAlways answered here (laptop on or off):\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what>; /reminders; /unremind <n>\n/today, /tomorrow, /week: your calendar\n/brief on|off|now: the 9 AM morning brief\n/alerts on|off: tell you when the laptop goes offline or comes back\n/find <words>: search your notes and past chats\nVoice notes are typed out; photos and PDFs are read here (add a caption with your question).";
+  "\n\nAlways answered here (laptop on or off):\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what>; /reminders; /unremind <n>\n/today, /tomorrow, /week: your calendar\n/brief on|off|now: the 9 AM morning brief\n/alerts on|off: tell you when the laptop goes offline or comes back\n/find <words>: search your notes and past chats\n/menu: buttons, so you can tap instead of typing\nVoice notes are typed out; photos and PDFs are read here (add a caption with your question).";

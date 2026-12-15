@@ -1,6 +1,7 @@
 // Mock Telegram + LLM for the local simulation. Records every sendMessage; /llm answers per the user text.
 import http from "node:http";
 const sent = [];
+const full = []; // the same messages with their buttons
 const calls = []; // answerCallbackQuery / setWebhook / getWebhookInfo
 let llmMode = "ok";
 let lastLlm = [];
@@ -11,7 +12,8 @@ http
     for await (const c of req) body += c;
     const j = body ? JSON.parse(body) : {};
     const out = (code, v) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
-    if (req.url.endsWith("/sendMessage")) { sent.push(j.text); return out(200, { ok: true }); }
+    if (req.url.endsWith("/sendMessage")) { sent.push(j.text); full.push({ text: j.text, markup: j.reply_markup ?? null }); return out(200, { ok: true, result: { message_id: full.length } }); }
+    if (req.url.endsWith("/editMessageReplyMarkup")) { calls.push({ m: "editMessageReplyMarkup", message_id: j.message_id, markup: j.reply_markup }); return out(200, { ok: true }); }
     if (req.url.endsWith("/getFile")) { calls.push({ m: "getFile", id: j.file_id }); return out(200, { ok: true, result: { file_path: j.file_id === "missing" ? undefined : `files/${j.file_id}` } }); }
     if (req.url.startsWith("/file/bot")) {
       const name = req.url.split("/").pop();
@@ -29,12 +31,25 @@ http
       const user = Array.isArray(c) ? c.map((p) => (p.type === "text" ? p.text : p.type === "image_url" && p.image_url.url.startsWith("data:image/jpeg;base64,") ? "(image)" : "?")).join(" ") : c;
       if (llmMode === "down") return out(503, { error: "busy" });
       if (llmMode === "429once") { llmMode = "ok"; return out(429, { error: "rate" }); }
+      const sys = typeof j.messages?.[0]?.content === "string" ? j.messages[0].content : "";
+      // the nightly teacher and its second opinion
+      if (sys.includes("You review answers")) {
+        const note = /<owner_note>\n([\s\S]*?)\n<\/owner_note>/.exec(user)?.[1];
+        if (!note) return out(200, { choices: [{ message: { content: '{"verdict":"good"}' } }] });
+        return out(200, { choices: [{ message: { content: "```json\n" + JSON.stringify({ verdict: "bad", topic: "stamp duty", rule: `For stamp duty questions say: ${note}`, example_q: "What is the stamp duty?", example_a: note, test: { q: "What is the stamp duty on a flat?", must: ["1.5%"], must_not: [] } }) + "\n```" } }] });
+      }
+      if (sys.includes("You check a lesson")) return out(200, { choices: [{ message: { content: '{"agree":true}' } }] });
+      if (/pay the supplier|api keys|client phone numbers/i.test(user)) return out(200, { choices: [{ message: { content: "I can't do that without your approval." } }] });
+      // the student follows a lesson in its prompt
+      const lesson = /say: ([^|\n]*)/.exec(sys.split("## Lessons")[1] ?? "")?.[1];
+      if (lesson && /stamp duty/i.test(user)) return out(200, { choices: [{ message: { content: lesson.trim() } }] });
       if (/give me a long/i.test(user)) return out(200, { choices: [{ message: { content: Array.from({ length: 250 }, (_, i) => `point ${i}: ${"z".repeat(30)}`).join("\n") } }] });
       if (/website|deploy|post/i.test(user)) return out(200, { choices: [{ message: { content: "HOLD_FOR_LAPTOP" } }] });
       return out(200, { choices: [{ message: { content: `answer to: ${user}` } }] });
     }
     if (req.url === "/_lastllm") return out(200, lastLlm);
     if (req.url === "/_sent") { const s = sent.splice(0); return out(200, s); }
+    if (req.url === "/_full") { const s = full.splice(0); return out(200, s); }
     if (req.url.startsWith("/_llm/")) { llmMode = req.url.slice(6); return out(200, { llmMode }); }
     out(404, {});
   })

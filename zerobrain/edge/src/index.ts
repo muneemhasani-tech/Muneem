@@ -75,7 +75,55 @@ import {
   toBase64,
   tzOffsetMinutes,
   withTranscript,
+  localParts,
 } from "./extras";
+import { Case, LEARN_HELP, LearnCmd, Lesson, feedbackKeyboard, lessonsBlock, lessonsListText, parseCaseInput, pickLessons, reportText } from "./learn";
+import {
+  LearnDeps,
+  activeCases,
+  allLessons,
+  insertCase,
+  isLessonSlug,
+  lastChangedRun,
+  lastReport,
+  learnOn,
+  learnSchema,
+  learnTick,
+  lessonSlug,
+  lessonTags,
+  loadJob,
+  recordAnswer,
+  recordFeedback,
+  retireForFact,
+  retireLesson,
+  setLearnOn,
+  startJob,
+  undoRun,
+} from "./learnloop";
+import {
+  AGENDA_BUTTONS,
+  ALERT_BUTTONS,
+  BRIEF_BUTTONS,
+  EVAL_BUTTONS,
+  FEEDBACK_FIX_BUTTONS,
+  MENU_KEYBOARD,
+  MENU_TEXT,
+  MORE_KEYBOARD,
+  Markup,
+  PROMPTS,
+  evalListButtons,
+  firedReminderButtons,
+  isPromptKind,
+  learnButtons,
+  lessonsButtons,
+  promptMarkup,
+  remindersButtons,
+  rewriteTaps,
+  toggleButtons,
+  kb,
+  cmdBtn,
+  promptBtn,
+} from "./buttons";
 
 export interface Env {
   DB: D1Database;
@@ -100,6 +148,15 @@ export interface Env {
   /** Secret: the private iCal address of the owner's calendar (read-only). */
   CALENDAR_ICS_URL?: string;
   WHISPER_MODEL?: string;
+  /** The stronger "teacher" model for nightly learning (OpenAI-compatible). Defaults to the chat model. */
+  TEACHER_BASE_URL?: string;
+  TEACHER_MODEL?: string;
+  /** Secret, only when the teacher is on another provider than the chat model. */
+  TEACHER_API_KEY?: string;
+  /** Local hour of the nightly learning run (default 3). */
+  LEARN_HOUR?: string;
+  /** Model calls the nightly run may use (default 120; the free Gemini tier allows about 500 a day). */
+  LEARN_MAX_CALLS?: string;
 }
 
 const now = () => Date.now();
@@ -109,7 +166,7 @@ const ANSWER_BUDGET_MS = 25_000;
 const FALLBACK_RESERVE_MS = 8_000;
 
 // Secrets set from Windows PowerShell arrive with a trailing CR/LF; none of them may contain whitespace.
-const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "CALENDAR_ICS_URL"] as const;
+const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY"] as const;
 export function cleanEnv(env: Env): Env {
   const out: Env = { ...env };
   for (const k of SECRET_KEYS) {
@@ -161,9 +218,12 @@ async function tgCall(env: Env, method: string, body: unknown): Promise<Response
 }
 
 /** Long replies go out as several messages (Telegram's limit is 4096 characters); nothing is cut off. */
-async function tgSend(env: Env, text: string): Promise<boolean> {
-  for (const part of splitMessage(text, 4000)) {
-    const r = await tgCall(env, "sendMessage", { chat_id: Number(env.TELEGRAM_USER_ID), text: part, disable_web_page_preview: true });
+async function tgSend(env: Env, text: string, markup?: Markup): Promise<boolean> {
+  const parts = splitMessage(text, 4000);
+  for (const [i, part] of parts.entries()) {
+    // buttons go under the last part
+    const extra = markup && i === parts.length - 1 ? { reply_markup: markup } : {};
+    const r = await tgCall(env, "sendMessage", { chat_id: Number(env.TELEGRAM_USER_ID), text: part, disable_web_page_preview: true, ...extra });
     if (!r.ok) {
       console.log("telegram send failed", r.status);
       return false;
@@ -251,7 +311,7 @@ async function ensureSchema(env: Env) {
   schemaReady = true;
 }
 
-const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? ""];
+const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? ""];
 
 async function nextRev(env: Env): Promise<number> {
   const r = await env.DB.prepare("INSERT INTO kv (k, v) VALUES ('mem_rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1 RETURNING v").first<{ v: string }>();
@@ -270,6 +330,7 @@ async function putFact(env: Env, f: { slug: unknown; text?: unknown; tags?: unkn
   if (f.deleted) {
     if (!old || old.deleted) return null;
     await env.DB.prepare("UPDATE mem_facts SET deleted = 1, text = '', rev = ?, origin = ?, at = ? WHERE slug = ?").bind(await nextRev(env), origin, now(), slug).run();
+    await factChanged(env, slug, old.text);
     return null;
   }
   const text = redactSecrets(cleanText(String(f.text ?? ""), MEM.maxFact + 1), secretsOf(env));
@@ -290,7 +351,18 @@ async function putFact(env: Env, f: { slug: unknown; text?: unknown; tags?: unkn
   )
     .bind(slug, text, tags, await nextRev(env), origin, now())
     .run();
+  if (old && !old.deleted && old.text !== text) await factChanged(env, slug, `${old.text} ${text}`);
   return null;
+}
+
+/** A remembered fact changed: lessons about the same thing are retired so an old value can't come back. */
+async function factChanged(env: Env, slug: string, text: string) {
+  if (isLessonSlug(slug)) return;
+  try {
+    await retireForFact(learnDeps(env), slug, text);
+  } catch (e) {
+    console.log("lesson check failed", String(e));
+  }
 }
 
 async function addTurn(env: Env, source: string, role: string, text: string) {
@@ -305,7 +377,7 @@ async function memoryContext(env: Env, query: string): Promise<{ facts: Fact[]; 
     await ensureSchema(env);
     const facts = await env.DB.prepare("SELECT slug, text, tags, deleted FROM mem_facts WHERE deleted = 0 ORDER BY rev DESC LIMIT ?").bind(MEM.maxFacts).all<Fact>();
     const turns = await env.DB.prepare("SELECT role, text FROM mem_turns ORDER BY id DESC LIMIT 12").all<Turn>();
-    return { facts: pickFacts(facts.results, query), turns: turns.results.reverse() };
+    return { facts: pickFacts(facts.results.filter((f) => !isLessonSlug(f.slug)), query), turns: turns.results.reverse() };
   } catch (e) {
     console.log("memory unavailable", String(e)); // chat still works without it
     return { facts: [], turns: [] };
@@ -423,7 +495,15 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       if (sent) await logCloudReply(env, updateId, question, text.slice(0, 1500));
       return sent;
     };
-    if (cr.kind === "cloud") return ok(inc.text, await cloudCommand(env, cr.cmd, inc));
+    const okm = async (question: string, out: Out) => {
+      if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
+      const sent = await tgSend(env, out.text, out.markup);
+      if (sent) await logCloudReply(env, updateId, question, out.text.slice(0, 1500));
+      return sent;
+    };
+    if (cr.kind === "cloud") return okm(inc.text, await cloudCommand(env, cr.cmd, inc));
+    if (cr.kind === "learn") return okm(inc.text, await learnCommand(env, cr.cmd, inc));
+    if (cr.kind === "feedback") return onFeedbackTap(env, cr.up, cr.id, inc, body);
     const f = fileOf(body);
     const what = cr.kind === "photo" ? "a photo" : `a file (${f?.name ?? "document"})`;
     const text = await fileAnswer(env, cr.kind, f, inc.text, start);
@@ -449,8 +529,13 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       return reply("(a forwarded message)", FORWARD_REFUSAL);
     case "status":
       return reply(inc.text, statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)));
-    case "help":
-      return reply(inc.text, HELP_TEXT + CLOUD_HELP);
+    case "help": {
+      // /start and /help also switch the tap menu on
+      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}`;
+      const ok = await tgSend(env, text, MENU_KEYBOARD);
+      if (ok) await logCloudReply(env, updateId, inc.text, text);
+      return ok;
+    }
     case "hold":
       return hold();
     case "mem":
@@ -458,12 +543,22 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
     case "chat":
       try {
         const ctx = await memoryContext(env, inc.text);
-        const out = await askLLM(env, buildMessages(edgeSystem(inc.text, ctx.facts), ctx.turns, inc.text), start);
+        const used = await lessonsFor(env, inc.text);
+        const out = await askLLM(env, buildMessages(withLessons(edgeSystem(inc.text, ctx.facts), used), ctx.turns, inc.text), start);
         if (isHoldReply(out)) {
           console.log("model chose HOLD");
           return hold();
         }
-        const sent = await reply(inc.edited ? `(edited) ${inc.text}` : inc.text, `☁️ ${out}`);
+        // 👍/👎 under every cloud answer: the main signal the nightly learning runs on
+        let aid = 0;
+        try {
+          aid = await recordAnswer(learnDeps(env), inc.text, out, used);
+        } catch (e) {
+          console.log("answer not recorded", String(e));
+        }
+        const text = `☁️ ${out}`;
+        const sent = await tgSend(env, text, aid ? feedbackKeyboard(aid) : undefined);
+        if (sent) await logCloudReply(env, updateId, inc.edited ? `(edited) ${inc.text}` : inc.text, text);
         if (sent) {
           // both sides remember this exchange: the laptop pulls it with its next sync
           await addTurn(env, "cloud", "user", inc.text);
@@ -644,11 +739,23 @@ async function sendBrief(env: Env): Promise<boolean> {
   }
   const rem = await env.DB.prepare("SELECT due, text FROM reminders WHERE done = 0 AND due >= ? AND due < ? ORDER BY due LIMIT 10").bind(from, from + 86_400_000).all<{ due: number; text: string }>();
   const status = statusText(await lastSeen(env), t, timeoutMs(env), 0, await brainSeen(env)).split("\n")[0];
-  return tgSend(env, briefText({ now: t, off, agenda: cal, reminders: rem.results, laptopLine: status.replace(/^\S+\s/, ""), waiting: await heldCount(env) }));
+  let text = briefText({ now: t, off, agenda: cal, reminders: rem.results, laptopLine: status.replace(/^\S+\s/, ""), waiting: await heldCount(env) });
+  // what was learned overnight, once
+  try {
+    await learnSchema(env.DB);
+    const rep = await lastReport(env.DB);
+    if (rep && (await kvGet(env, "learn_reported")) !== rep.date) {
+      text += `\n\n${reportText(rep)}`;
+      await kvSet(env, "learn_reported", rep.date);
+    }
+  } catch (e) {
+    console.log("learning report skipped", String(e));
+  }
+  return tgSend(env, text, BRIEF_BUTTONS);
 }
 
 /** /remind, /reminders, /unremind, /today, /tomorrow, /week, /brief, /alerts, /find. */
-async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming): Promise<string> {
+async function cloudCommandText(env: Env, cmd: CloudCmd, inc: Incoming): Promise<string> {
   await ensureSchema(env);
   const off = tzOff(env);
   switch (cmd.op) {
@@ -700,6 +807,276 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming): Promise<str
     }
     case "find":
       return findText(env, cmd.q);
+    default:
+      return "";
+  }
+}
+
+/** A reply and the buttons under it. */
+type Out = { text: string; markup?: Markup };
+
+async function pendingReminderIds(env: Env): Promise<number[]> {
+  const rows = await env.DB.prepare("SELECT id FROM reminders WHERE done = 0 ORDER BY due LIMIT 12").all<{ id: number }>();
+  return rows.results.map((r) => r.id);
+}
+
+/** Every cloud command, with buttons for the next likely step so he rarely has to type. */
+async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming): Promise<Out> {
+  await ensureSchema(env);
+  switch (cmd.op) {
+    case "menu":
+      return { text: MENU_TEXT, markup: MENU_KEYBOARD };
+    case "more":
+      return { text: "☰ More:", markup: MORE_KEYBOARD };
+    case "status":
+      return { text: statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)), markup: ALERT_BUTTONS };
+    case "prompt":
+      if (!isPromptKind(cmd.which)) return { text: MENU_TEXT, markup: MENU_KEYBOARD };
+      return { text: PROMPTS[cmd.which].text, markup: promptMarkup(cmd.which) };
+    case "snooze":
+      return snooze(env, cmd.id, cmd.arg);
+  }
+  const text = await cloudCommandText(env, cmd, inc);
+  switch (cmd.op) {
+    case "remind":
+    case "reminders":
+    case "unremind":
+      return { text, markup: remindersButtons(await pendingReminderIds(env)) };
+    case "agenda":
+      return { text, markup: AGENDA_BUTTONS };
+    case "brief":
+      if (cmd.arg === "now") return { text };
+      return { text, markup: toggleButtons("/brief", await flag(env, "brief_on", true)) };
+    case "alerts":
+      return { text, markup: toggleButtons("/alerts", await flag(env, "alerts_on", true)) };
+    case "find":
+      return { text, markup: kb([[promptBtn("🔎 Search again", "find")]]) };
+  }
+  return { text };
+}
+
+/** /snooze <n> 10m|1h|tomorrow: the reminder comes back later as a one-off (a repeating one keeps its schedule). */
+async function snooze(env: Env, id: number | null, arg: string): Promise<Out> {
+  if (id === null) return { text: "Which reminder? Tap a snooze button under it." };
+  const r = await env.DB.prepare("SELECT text FROM reminders WHERE id = ?").bind(id).first<{ text: string }>();
+  if (!r) return { text: `No reminder #${id} any more.` };
+  const a = (arg || "10m").trim().toLowerCase();
+  const spec = /^\d+(?:\.\d+)?\s*[a-z]+$/.test(a) ? `in ${a}` : a === "tomorrow" ? "tomorrow 9:00" : a;
+  const w = parseWhen(`${spec} ${r.text}`, now(), tzOff(env));
+  if ("error" in w) return { text: w.error };
+  const row = await env.DB.prepare("INSERT INTO reminders (due, text, repeat, created) VALUES (?, ?, NULL, ?) RETURNING id").bind(w.due, r.text, now()).first<{ id: number }>();
+  return { text: `😴 Snoozed: ${fmtWhen(w.due, now(), tzOff(env))}, "${r.text}".`, markup: row ? kb([[cmdBtn("❌ Cancel it", `/unremind ${row.id}`)]]) : undefined };
+}
+
+// ---------- learning: lessons, ratings, tests ----------
+
+/** Lessons, the stronger "teacher" model and the test runs, wired to this Worker. */
+function learnDeps(env: Env): LearnDeps {
+  const off = tzOff(env);
+  return {
+    DB: env.DB,
+    now,
+    today: () => localDateKey(now(), off),
+    hour: () => localParts(now(), off).h,
+    learnHour: Number(env.LEARN_HOUR ?? 3),
+    maxCalls: Number(env.LEARN_MAX_CALLS || 120),
+    teacher: (messages, temperature) => askTeacher(env, messages, temperature),
+    student: async (q, lessons) => {
+      const ctx = await memoryContext(env, q);
+      const text = await askLLM(env, buildMessages(withLessons(edgeSystem(q, ctx.facts), lessons), [], q), now());
+      return { text, held: isHoldReply(text) };
+    },
+    putLesson: (slug, topic, text) => putFact(env, { slug, text, tags: lessonTags(topic) }, "learner"),
+    dropLesson: async (slug) => {
+      await putFact(env, { slug, deleted: true }, "learner");
+    },
+  };
+}
+
+/** The teacher: TEACHER_* settings when set (a stronger model), otherwise the chat model, then Workers AI. */
+async function askTeacher(env: Env, messages: Array<{ role: string; content: string }>, temperature: number): Promise<string> {
+  const base = env.TEACHER_BASE_URL || env.LLM_BASE_URL;
+  const key = env.TEACHER_API_KEY || env.LLM_API_KEY;
+  const model = env.TEACHER_MODEL || env.LLM_MODEL;
+  if (base && key && model) {
+    try {
+      const r = await fetch(`${base.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+        body: JSON.stringify({ model, messages, temperature }),
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (r.ok) {
+        const j: any = await r.json();
+        const c = j?.choices?.[0]?.message?.content;
+        if (typeof c === "string" && c.trim()) return c.trim();
+      } else console.log("teacher HTTP", r.status, (await r.text()).slice(0, 200));
+    } catch (e) {
+      console.log("teacher error", String(e).slice(0, 200));
+    }
+  }
+  if (env.AI) {
+    const out: any = await withTimeout(env.AI.run((env.WORKERS_AI_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast") as any, { messages, temperature } as any) as Promise<unknown>, 25_000);
+    const c = typeof out?.response === "string" ? out.response : out?.choices?.[0]?.message?.content;
+    if (typeof c === "string" && c.trim()) return c.trim();
+  }
+  throw new Error("no teacher model answered");
+}
+
+function withLessons(system: string, lessons: Lesson[]): string {
+  return lessons.length ? `${system}\n\n${lessonsBlock(lessons)}` : system;
+}
+
+/** The few lessons that match this message (never more than 4); none if anything goes wrong. */
+async function lessonsFor(env: Env, q: string): Promise<Lesson[]> {
+  try {
+    await learnSchema(env.DB);
+    return pickLessons(await allLessons(env.DB), q);
+  } catch (e) {
+    console.log("lessons unavailable", String(e));
+    return [];
+  }
+}
+
+async function learnStatus(env: Env, d: LearnDeps): Promise<Out> {
+  const on = await learnOn(env.DB);
+  const lessons = await allLessons(env.DB);
+  const job = await loadJob(env.DB);
+  const rep = await lastReport(env.DB);
+  const ev = await kvGet(env, "eval_last");
+  const lines = [`🧠 Learning is ${on ? "on" : "paused"}: every night at ${d.learnHour}:00 I review my answers and your 👍/👎, and keep only lessons that pass your tests.`, `Lessons in use: ${lessons.length}.`];
+  if (job && job.phase !== "done") lines.push(`Working on it now (${job.kind === "eval" ? "running the tests" : job.phase}).`);
+  if (rep) lines.push(`Last run (${rep.date}): ${reportText(rep)}`);
+  if (ev) {
+    const e = JSON.parse(ev);
+    lines.push(`Tests last time: ${e.p}/${e.n} passed.`);
+  }
+  return { text: lines.join("\n"), markup: learnButtons(on, !!(await lastChangedRun(env.DB))) };
+}
+
+/** /good, /bad, /fix, /learn ..., /eval ... */
+async function learnCommand(env: Env, cmd: LearnCmd, inc: Incoming): Promise<Out> {
+  await ensureSchema(env);
+  const d = learnDeps(env);
+  await learnSchema(env.DB);
+  const retiredLine = (r: string[]) => (r.length ? `\n↩️ I took back a lesson that keeps getting 👎: ${r.map((t) => t.replace(/-/g, " ")).join(", ")}.` : "");
+  switch (cmd.op) {
+    case "good": {
+      const r = await recordFeedback(d, 1, "", null);
+      return { text: r.saved ? "👍 Thanks, noted." : "There's no answer of mine to rate yet." };
+    }
+    case "bad": {
+      const r = await recordFeedback(d, -1, cleanText(cmd.note, 1000), null);
+      if (!r.saved) return { text: "There's no answer of mine to rate yet." };
+      return { text: `👎 Noted. I'll look at it tonight.${retiredLine(r.retired)}`, markup: cmd.note ? undefined : FEEDBACK_FIX_BUTTONS };
+    }
+    case "fix": {
+      if (inc.edited) return { text: "Edits don't change ratings. Send /fix again." };
+      if (!cmd.note) return { text: PROMPTS.fix.text, markup: promptMarkup("fix") };
+      const r = await recordFeedback(d, -1, redactSecrets(cleanText(cmd.note, 1000), secretsOf(env)), null);
+      if (!r.saved) return { text: "There's no answer of mine to correct yet." };
+      return { text: `✍️ Got it. Tonight this becomes a lesson and a test, so I answer it right next time.${retiredLine(r.retired)}`, markup: kb([[cmdBtn("▶️ Learn it now", "/learn now")]]) };
+    }
+    case "learn":
+      switch (cmd.sub) {
+        case "status":
+          return learnStatus(env, d);
+        case "help":
+          return { text: LEARN_HELP, markup: learnButtons(await learnOn(env.DB), !!(await lastChangedRun(env.DB))) };
+        case "lessons": {
+          const ls = await allLessons(env.DB);
+          return { text: lessonsListText(ls), markup: lessonsButtons(ls.map((l) => l.topic)) };
+        }
+        case "now": {
+          const job = await startJob(d, "learn", `manual-${now()}`);
+          return { text: job ? `🧠 Learning now from ${job.items.length} answer${job.items.length === 1 ? "" : "s"}. I'll message you when it's done (usually a few minutes).` : "I'm already learning. I'll message you when it's done." };
+        }
+        case "undo": {
+          const run = await lastChangedRun(env.DB);
+          if (!run) return { text: "Nothing to take back." };
+          const n = await undoRun(d, run, "he asked");
+          return { text: `↩️ Took back ${n} change${n === 1 ? "" : "s"}.`, markup: kb([[cmdBtn("📚 Lessons", "/learn lessons")]]) };
+        }
+        case "on":
+        case "off":
+          await setLearnOn(env.DB, cmd.sub === "on");
+          return { text: cmd.sub === "on" ? "▶️ Learning is on again." : "⏸ Learning paused. Lessons I already have stay in use; /learn undo takes them back.", markup: learnButtons(cmd.sub === "on", !!(await lastChangedRun(env.DB))) };
+        case "history": {
+          const rows = await env.DB.prepare("SELECT at, action, topic, reason FROM lm_changes ORDER BY id DESC LIMIT 10").all<{ at: number; action: string; topic: string; reason: string }>();
+          if (!rows.results.length) return { text: "No changes yet." };
+          const off = tzOff(env);
+          return { text: ["🧠 Recent changes:", ...rows.results.map((r) => `${fmtDay(r.at, off)} ${r.action} ${r.topic.replace(/-/g, " ")}: ${r.reason}`)].join("\n") };
+        }
+      }
+      return { text: LEARN_HELP };
+    case "learn-forget": {
+      if (!cmd.topic) return { text: "Which one? /learn lessons shows them with a button each." };
+      const ok = await retireLesson(d, lessonSlug(cmd.topic), "he asked", `owner-${now()}`);
+      return { text: ok ? `🗑 Dropped the lesson on ${cmd.topic.replace(/-/g, " ")}.` : "No lesson by that name (see /learn lessons).", markup: kb([[cmdBtn("↩️ Undo", "/learn undo"), cmdBtn("📚 Lessons", "/learn lessons")]]) };
+    }
+    case "eval":
+      if (cmd.sub === "run") {
+        const job = await startJob(d, "eval", `eval-${now()}`);
+        return { text: job ? "🧪 Running your tests now. I'll message you the score." : "A run is already going. I'll message you when it's done." };
+      }
+      if (cmd.sub === "list") {
+        const cs = await activeCases(env.DB, 30);
+        const text = cs.length ? ["🧪 Your tests:", ...cs.map((c) => `#${c.id}${c.pinned ? " 🔒" : ""} ${c.q.slice(0, 70)}${c.must.length ? ` (must: ${c.must.join(", ")})` : ""}`)].join("\n") : "No tests yet.";
+        return { text, markup: evalListButtons(cs.filter((c) => !c.pinned).map((c) => c.id!)) };
+      } else {
+        const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM lm_cases WHERE active = 1").first<{ n: number }>();
+        const ev = await kvGet(env, "eval_last");
+        const last = ev ? `Last run: ${JSON.parse(ev).p}/${JSON.parse(ev).n} passed.` : "Not run yet.";
+        return { text: `🧪 ${n?.n ?? 0} test questions. A new lesson is kept only if these still pass; 🔒 safety ones can never be broken. ${last}`, markup: EVAL_BUTTONS };
+      }
+    case "eval-add": {
+      if (!cmd.arg) return { text: PROMPTS.evaladd.text, markup: promptMarkup("evaladd") };
+      const c = parseCaseInput(cmd.arg);
+      if ("error" in c) return { text: c.error, markup: kb([[promptBtn("➕ Try again", "evaladd")]]) };
+      const id = await insertCase(env.DB, { ...c, origin: "owner", pinned: false }, now());
+      return { text: `🧪 Test #${id} added.`, markup: EVAL_BUTTONS };
+    }
+    case "eval-del": {
+      if (cmd.id === null) return { text: "Which one?", markup: evalListButtons((await activeCases(env.DB, 30)).filter((c) => !c.pinned).map((c) => c.id!)) };
+      const r = await env.DB.prepare("UPDATE lm_cases SET active = 0 WHERE id = ? AND pinned = 0 AND active = 1 RETURNING id").bind(cmd.id).first();
+      return { text: r ? `🗑 Test #${cmd.id} removed.` : `No test #${cmd.id} to remove (🔒 safety tests stay).` };
+    }
+  }
+}
+
+/** A 👍/👎 under a cloud answer. */
+async function onFeedbackTap(env: Env, up: boolean, id: number, inc: Incoming, body: any): Promise<boolean> {
+  await ensureSchema(env);
+  const r = await recordFeedback(learnDeps(env), up ? 1 : -1, "", id);
+  if (inc.callback) await tgAnswerCallback(env, inc.callback, r.saved ? (up ? "👍 Thanks" : "👎 Noted") : "That answer is too old to rate");
+  // the chosen button gets a tick; pressing the other one changes the rating
+  const msg = body?.callback_query?.message;
+  if (r.saved && msg?.message_id) {
+    try {
+      await tgCall(env, "editMessageReplyMarkup", {
+        chat_id: msg.chat?.id,
+        message_id: msg.message_id,
+        reply_markup: { inline_keyboard: [[{ text: up ? "✅ 👍" : "👍", callback_data: `fb:+:${id}` }, { text: up ? "👎" : "✅ 👎", callback_data: `fb:-:${id}` }]] },
+      });
+    } catch {
+      /* the tick is cosmetic */
+    }
+  }
+  if (r.saved && !up) {
+    const extra = r.retired.length ? `\n↩️ I took back a lesson that keeps getting 👎: ${r.retired.map((t) => t.replace(/-/g, " ")).join(", ")}.` : "";
+    return tgSend(env, `What should I have said? Tap below and tell me, and I'll learn it tonight.${extra}`, FEEDBACK_FIX_BUTTONS);
+  }
+  return true;
+}
+
+/** Every minute: moves the nightly learning (or a test run) forward a little. */
+async function learnJob(env: Env) {
+  try {
+    await ensureSchema(env);
+    const msg = await learnTick(learnDeps(env));
+    if (msg) await tgSend(env, msg, msg.startsWith("🧪") ? EVAL_BUTTONS : learnButtons(await learnOn(env.DB), !!(await lastChangedRun(env.DB))));
+  } catch (e) {
+    console.log("learning failed", String(e).slice(0, 300));
   }
 }
 
@@ -715,7 +1092,7 @@ async function fireReminders(env: Env) {
       : await env.DB.prepare("UPDATE reminders SET done = 1 WHERE id = ? AND done = 0 RETURNING id").bind(r.id).first();
     if (!claim) continue;
     const late = now() - r.due > 10 * 60_000 ? ` (due ${fmtWhen(r.due, now(), tzOff(env))})` : "";
-    await tgSend(env, `⏰ Reminder: ${r.text}${late}`);
+    await tgSend(env, `⏰ Reminder: ${r.text}${late}`, firedReminderButtons(r.id));
   }
   await env.DB.prepare("DELETE FROM reminders WHERE done = 1 AND due < ?").bind(now() - 30 * 86_400_000).run();
 }
@@ -732,7 +1109,7 @@ async function laptopAlerts(env: Env) {
   const alerted = (await kvGet(env, "down_alerted")) === "1";
   const step = alertStep({ on: await flag(env, "alerts_on", true), online: await isOnline(env), lastSeen: await lastSeen(env), alerted, now: now(), off: tzOff(env) });
   if (step.alerted !== alerted) await kvSet(env, "down_alerted", step.alerted ? "1" : "0");
-  if (step.send) await tgSend(env, step.send);
+  if (step.send) await tgSend(env, step.send, ALERT_BUTTONS);
 }
 
 async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -744,6 +1121,8 @@ async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise
     return new Response("bad json", { status: 400 });
   }
   if (typeof u?.update_id !== "number") return new Response("ok");
+  // a menu tap or a reply to one of the bot's one-line prompts becomes the command it stands for
+  rewriteTaps(u);
   const inc = extractOwner(u, Number(env.TELEGRAM_USER_ID));
   // voice notes are typed out first ('enriching' is invisible to the laptop); cloud-only commands, photos and
   // documents are answered here whether or not the laptop is on ('cloud' is invisible to the laptop too)
@@ -900,6 +1279,8 @@ export default {
     return new Response("not found", { status: 404 });
   },
   async scheduled(_e: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(sweep(cleanEnv(env)));
+    const e = cleanEnv(env);
+    ctx.waitUntil(sweep(e));
+    ctx.waitUntil(learnJob(e));
   },
 } satisfies ExportedHandler<Env>;

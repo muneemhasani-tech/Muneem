@@ -1,0 +1,140 @@
+// Buttons, so the owner taps instead of typing (pure: no D1, no network).
+// - A menu keyboard that stays at the bottom of the chat (/menu). Its buttons send short texts that are turned
+//   into the matching command before anything else sees them, so the laptop understands them too.
+// - Inline buttons under answers. Their callback data is one of:
+//     "fb:+:<id>" / "fb:-:<id>"  rate a cloud answer
+//     "c:<command>"              run a cloud command, exactly as if typed (only cloud and learning commands)
+//     "p:<prompt>"               ask for one line of text (Telegram shows a reply box); the reply runs the command
+//   Telegram allows at most 64 bytes of callback data, so every "c:" command is checked against that.
+
+export type Markup = Record<string, unknown>;
+export type Btn = [label: string, data: string];
+
+/** Inline keyboard from rows of [label, callback data]; buttons whose data is too long are dropped. */
+export function kb(rows: Btn[][]): Markup | undefined {
+  const out = rows.map((r) => r.filter(([, d]) => new TextEncoder().encode(d).length <= 64).map(([text, callback_data]) => ({ text, callback_data }))).filter((r) => r.length);
+  return out.length ? { inline_keyboard: out } : undefined;
+}
+export const cmdBtn = (label: string, command: string): Btn => [label, `c:${command}`];
+export const promptBtn = (label: string, which: PromptKind): Btn => [label, `p:${which}`];
+
+// ---------- the menu keyboard ----------
+
+const MENU: Array<Array<[string, string]>> = [
+  [
+    ["👍 Good", "/good"],
+    ["👎 Bad", "/bad"],
+    ["📅 Today", "/today"],
+  ],
+  [
+    ["⏰ Reminders", "/reminders"],
+    ["🔎 Find", "/prompt find"],
+    ["📊 Status", "/status"],
+  ],
+  [
+    ["🧠 Learn", "/learn"],
+    ["🧪 Tests", "/eval"],
+    ["☰ More", "/more"],
+  ],
+];
+const MENU_MAP = new Map(MENU.flat().map(([label, cmd]) => [label, cmd]));
+
+export const MENU_KEYBOARD: Markup = {
+  keyboard: MENU.map((r) => r.map(([text]) => ({ text }))),
+  is_persistent: true,
+  resize_keyboard: true,
+  input_field_placeholder: "Ask anything, or tap a button",
+};
+export const MENU_TEXT = "Buttons are on: they stay under the chat. 👍/👎 rate my last answer, the rest open things without typing. /menu brings them back if they disappear.";
+
+export const MORE_KEYBOARD = kb([
+  [cmdBtn("📆 This week", "/week"), cmdBtn("🗓 Tomorrow", "/tomorrow")],
+  [cmdBtn("☀️ Brief now", "/brief now"), promptBtn("⏰ New reminder", "remind")],
+  [cmdBtn("🔔 Laptop alerts", "/alerts"), cmdBtn("☀️ Brief settings", "/brief")],
+  [cmdBtn("📚 Lessons", "/learn lessons"), cmdBtn("❓ Learning help", "/learn help")],
+]);
+
+// ---------- one-line prompts ----------
+
+export type PromptKind = "fix" | "find" | "remind" | "evaladd";
+export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
+  fix: { text: "✍️ What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
+  find: { text: "🔎 What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
+  remind: { text: "⏰ What, and when? Reply here, for example: tomorrow 9am call Rahim", command: "/remind", placeholder: "in 2h check the deposit" },
+  evaladd: { text: "➕ Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
+};
+export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;
+export function promptMarkup(k: PromptKind): Markup {
+  return { force_reply: true, input_field_placeholder: PROMPTS[k].placeholder };
+}
+
+/** Turns a menu tap or a reply to one of the prompts above into the command it stands for, in the update itself,
+ *  before it is stored (so the laptop, the cloud and the logs all see the same command). Returns true if changed. */
+export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
+  const m = update?.message;
+  if (!m || typeof m.text !== "string") return false;
+  const t = m.text.trim();
+  const cmd = MENU_MAP.get(t);
+  if (cmd) {
+    m.text = cmd;
+    return true;
+  }
+  const r = m.reply_to_message;
+  if (r && r.from?.is_bot && typeof r.text === "string" && !t.startsWith("/")) {
+    for (const p of Object.values(botPrompts)) {
+      if (r.text === p.text) {
+        m.text = `${p.command} ${t}`;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// ---------- inline buttons for each kind of answer ----------
+
+export const AGENDA_BUTTONS = kb([[cmdBtn("📅 Today", "/today"), cmdBtn("🗓 Tomorrow", "/tomorrow"), cmdBtn("📆 Week", "/week")]]);
+export const BRIEF_BUTTONS = kb([[cmdBtn("📆 Week", "/week"), cmdBtn("⏰ Reminders", "/reminders"), cmdBtn("🧠 Learn", "/learn")]]);
+export const ALERT_BUTTONS = kb([[cmdBtn("📊 Status", "/status"), cmdBtn("🔕 Alerts off", "/alerts off")]]);
+export const FEEDBACK_FIX_BUTTONS = kb([[promptBtn("✍️ Tell me the right answer", "fix")]]);
+export const EVAL_BUTTONS = kb([[cmdBtn("▶️ Run tests", "/eval run"), cmdBtn("📋 List", "/eval list"), promptBtn("➕ Add test", "evaladd")]]);
+
+export function remindersButtons(ids: number[]): Markup | undefined {
+  const rows: Btn[][] = [];
+  const del = ids.slice(0, 12).map((id) => cmdBtn(`❌ #${id}`, `/unremind ${id}`));
+  for (let i = 0; i < del.length; i += 4) rows.push(del.slice(i, i + 4));
+  rows.push([promptBtn("➕ New reminder", "remind")]);
+  return kb(rows);
+}
+export function firedReminderButtons(id: number): Markup | undefined {
+  return kb([[cmdBtn("+10 min", `/snooze ${id} 10m`), cmdBtn("+1 hour", `/snooze ${id} 1h`), cmdBtn("Tomorrow", `/snooze ${id} tomorrow`)]]);
+}
+export function toggleButtons(command: string, on: boolean): Markup | undefined {
+  return kb([[cmdBtn(on ? "Turn off" : "Turn on", `${command} ${on ? "off" : "on"}`)]]);
+}
+export function learnButtons(on: boolean, canUndo: boolean): Markup | undefined {
+  const row2: Btn[] = [];
+  if (canUndo) row2.push(cmdBtn("↩️ Undo last change", "/learn undo"));
+  row2.push(cmdBtn(on ? "⏸ Pause learning" : "▶️ Resume learning", on ? "/learn off" : "/learn on"));
+  return kb([[cmdBtn("📚 Lessons", "/learn lessons"), cmdBtn("▶️ Learn now", "/learn now"), cmdBtn("🧪 Tests", "/eval")], row2]);
+}
+export function lessonsButtons(topics: string[]): Markup | undefined {
+  const rows: Btn[][] = [];
+  const del = topics.slice(0, 10).map((t) => cmdBtn(`🗑 ${t.replace(/-/g, " ").slice(0, 24)}`, `/learn forget ${t}`));
+  for (let i = 0; i < del.length; i += 2) rows.push(del.slice(i, i + 2));
+  return kb(rows);
+}
+export function evalListButtons(ids: number[]): Markup | undefined {
+  const rows: Btn[][] = [];
+  const del = ids.slice(0, 12).map((id) => cmdBtn(`🗑 #${id}`, `/eval del ${id}`));
+  for (let i = 0; i < del.length; i += 4) rows.push(del.slice(i, i + 4));
+  rows.push([cmdBtn("▶️ Run tests", "/eval run"), promptBtn("➕ Add test", "evaladd")]);
+  return kb(rows);
+}
+
+/** "c:" and "p:" callback data, or null when the data belongs to something else (laptop approvals, ratings). */
+export function tapData(data: string): { command: string } | { prompt: PromptKind } | null {
+  if (data.startsWith("c:/")) return { command: data.slice(2) };
+  if (data.startsWith("p:") && isPromptKind(data.slice(2))) return { prompt: data.slice(2) as PromptKind };
+  return null;
+}
