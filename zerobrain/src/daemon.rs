@@ -46,6 +46,8 @@ pub struct Daemon {
     pub retriever: std::sync::OnceLock<Arc<crate::brain::reference::Retriever>>,
     /// Shared memory client (set by main when the cloud Worker is in use).
     pub shared: std::sync::OnceLock<Arc<crate::brain::shared::SharedMemory>>,
+    /// Claude Code as the bot's teacher (set by main when the Worker and headless Claude Code are both set up).
+    pub teacher: std::sync::OnceLock<Arc<crate::teach::Teacher>>,
     indexing: Arc<std::sync::atomic::AtomicBool>,
     pub calllog: Arc<crate::brain::calllog::CallLog>,
 }
@@ -58,7 +60,7 @@ pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
-const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
+const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -86,7 +88,7 @@ impl Daemon {
         }
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), indexing: Default::default(), calllog })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -759,6 +761,38 @@ impl Daemon {
     }
 
     /// Deliver due jobs.
+    /// Every 15 s: start today's teaching run when it is due.
+    pub fn tick_teach(self: &Arc<Self>) {
+        if let Some(t) = self.teacher.get() {
+            if t.take_due(Utc::now()) {
+                self.teach(false);
+            }
+        }
+    }
+
+    /// Claude Code teaches the bot now, in the background; the owner hears the outcome (or why not).
+    pub fn teach(self: &Arc<Self>, manual: bool) {
+        let d = self.clone();
+        tokio::spawn(async move {
+            let Some(t) = d.teacher.get().cloned() else {
+                if manual {
+                    d.reply("🎓 Claude Code teaching is off on this laptop (it needs headless Claude Code and the cloud Worker; TEACH_AT sets the time).").await;
+                }
+                return;
+            };
+            match t.run(manual, &d.limits()).await {
+                Ok(Some(m)) => d.reply(&m).await,
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("teach: {}", redact(&e.to_string(), &d.cfg.secrets()));
+                    if manual {
+                        d.reply(&format!("🎓 Claude Code couldn't teach this time: {e}. Nothing changed; it tries again at the next run.")).await;
+                    }
+                }
+            }
+        });
+    }
+
     pub async fn tick_scheduler(&self) {
         match self.scheduler.tick(Utc::now()) {
             Ok(fired) => {

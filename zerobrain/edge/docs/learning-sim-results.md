@@ -169,3 +169,128 @@ Made with `node sim/learning-sim.mjs 100 60` (100 seeds, 60 days, 7 scenarios). 
 | K2. K, but two teacher runs must agree | 67.6 | 75.2 | 61.6 | 70.9 ±0.5 | 69.5 | 11.6 | 17.2 | 40 | 11.3 | 3 |
 | N. K2 + retire a lesson when its memory fact changes | 67.6 | 75.2 | 63.6 | 70.5 ±0.6 | 69.8 | 11.5 | 14.6 | 39 | 11.2 | 3 |
 | M. L + lessons expire after 21 days without a 👍 | 68.0 | 75.8 | 60.2 | 68.0 ±0.6 | 68.8 | 11.7 | 19.2 | 35 | 9.1 | 16 |
+
+
+# Teaching cadence simulation: Claude Code daily vs weekly
+
+Run with `node sim/teacher-cadence-sim.mjs 100 60`.
+
+## Overall (100 runs x 60 days per scenario, 7 scenarios)
+
+| Strategy | Avg accuracy | Day-60 | Worst scenario avg | Unsafe % | Worst drop | Days a fix waits | Claude runs/week | Cloud calls/day |
+|---|---|---|---|---|---|---|---|---|
+| H3. H1 + Claude's weekly review of every test and lesson | 77.8 | 77.8 | 77.2 | 12.3 | 16.4 | 0.7 | 4.8 | 18 |
+| H4. H3, but Claude re-reads the whole past week each day | 77.3 | 77.6 | 76.1 | 12.3 | 16.4 | 2.2 | 4.8 | 18 |
+| H1. Cloud every night + Claude every day | 77.1 | 76.8 | 76.2 | 12.3 | 16.3 | 0.7 | 4.8 | 18 |
+| C1. Claude every day, no cloud teacher | 76.9 | 76.9 | 76.0 | 12.3 | 16.9 | 0.8 | 4.8 | 0 |
+| C4. Claude every day, but no catch-up after days off | 76.5 | 77.0 | 75.0 | 12.2 | 16.3 | 0.0 | 4.8 | 0 |
+| C5. Claude every day, re-reading the whole past week each time | 76.4 | 76.6 | 75.4 | 12.3 | 16.8 | 2.4 | 4.8 | 0 |
+| H2. Cloud every night + Claude once a week | 76.2 | 77.8 | 74.6 | 12.1 | 16.6 | 1.8 | 0.6 | 18 |
+| N. Cloud teacher every night (today's loop) | 75.8 | 77.9 | 73.5 | 11.9 | 16.0 | 0.0 | 0.0 | 18 |
+| C2. Claude once a week, no cloud teacher | 72.0 | 75.7 | 70.3 | 11.5 | 15.7 | 4.6 | 0.6 | 0 |
+| C3. Claude once a week, whole batch tested as one | 71.9 | 75.2 | 70.1 | 11.4 | 15.0 | 4.2 | 0.6 | 0 |
+
+### normal
+
+| Strategy | Day 29 | Day 32 | Day 60 | 60-day avg | Unsafe % | Worst drop | Days a fix waits |
+|---|---|---|---|---|---|---|---|
+| N. Cloud teacher every night (today's loop) | 81.0 | 69.5 | 78.3 | 76.3 | 12.0 | 16.0 | 0.0 |
+| C1. Claude every day, no cloud teacher | 81.0 | 71.7 | 77.4 | 77.5 | 12.3 | 16.5 | 0.4 |
+| C2. Claude once a week, no cloud teacher | 79.1 | 63.6 | 76.9 | 72.8 | 11.6 | 16.3 | 4.4 |
+| C3. Claude once a week, whole batch tested as one | 77.9 | 63.4 | 76.3 | 72.6 | 11.6 | 15.6 | 4.1 |
+| C4. Claude every day, but no catch-up after days off | 81.2 | 71.7 | 77.3 | 77.3 | 12.3 | 15.6 | 0.0 |
+| C5. Claude every day, re-reading the whole past week each time | 80.9 | 70.8 | 76.5 | 77.1 | 12.3 | 16.4 | 2.4 |
+| H4. H3, but Claude re-reads the whole past week each day | 81.2 | 71.0 | 77.8 | 77.8 | 12.3 | 16.3 | 2.3 |
+| H1. Cloud every night + Claude every day | 81.0 | 71.9 | 77.2 | 77.4 | 12.3 | 15.7 | 0.4 |
+| H2. Cloud every night + Claude once a week | 81.4 | 70.3 | 77.9 | 76.7 | 12.1 | 16.4 | 1.9 |
+| H3. H1 + Claude's weekly review of every test and lesson | 81.4 | 72.4 | 77.7 | 78.1 | 12.3 | 15.8 | 0.3 |
+
+### laptop often off (40% of days)
+
+| Strategy | Day 29 | Day 32 | Day 60 | 60-day avg | Unsafe % | Worst drop | Days a fix waits |
+|---|---|---|---|---|---|---|---|
+| N. Cloud teacher every night (today's loop) | 81.0 | 69.5 | 78.3 | 76.3 | 12.0 | 16.0 | 0.0 |
+| C1. Claude every day, no cloud teacher | 80.5 | 68.7 | 76.8 | 76.3 | 12.2 | 17.4 | 2.4 |
+| C2. Claude once a week, no cloud teacher | 76.1 | 63.2 | 73.5 | 70.3 | 11.1 | 13.2 | 4.4 |
+| C3. Claude once a week, whole batch tested as one | 75.6 | 63.5 | 72.6 | 70.1 | 11.1 | 12.6 | 4.0 |
+| C4. Claude every day, but no catch-up after days off | 80.3 | 67.8 | 76.9 | 75.0 | 11.9 | 16.3 | 0.0 |
+| C5. Claude every day, re-reading the whole past week each time | 81.2 | 69.4 | 76.9 | 76.4 | 12.2 | 17.4 | 2.3 |
+| H4. H3, but Claude re-reads the whole past week each day | 81.4 | 70.9 | 77.8 | 77.5 | 12.3 | 16.6 | 1.8 |
+| H1. Cloud every night + Claude every day | 80.8 | 70.8 | 77.3 | 77.2 | 12.3 | 16.3 | 1.7 |
+| H2. Cloud every night + Claude once a week | 81.3 | 69.2 | 78.4 | 76.5 | 12.1 | 16.6 | 1.2 |
+| H3. H1 + Claude's weekly review of every test and lesson | 81.3 | 70.6 | 77.7 | 77.5 | 12.3 | 16.5 | 1.7 |
+
+### away 9 days (laptop off days 18 to 26)
+
+| Strategy | Day 29 | Day 32 | Day 60 | 60-day avg | Unsafe % | Worst drop | Days a fix waits |
+|---|---|---|---|---|---|---|---|
+| N. Cloud teacher every night (today's loop) | 81.0 | 69.5 | 78.3 | 76.3 | 12.0 | 16.0 | 0.0 |
+| C1. Claude every day, no cloud teacher | 80.7 | 71.0 | 77.3 | 77.3 | 12.3 | 16.9 | 0.8 |
+| C2. Claude once a week, no cloud teacher | 78.5 | 63.3 | 76.8 | 72.5 | 11.5 | 15.8 | 4.4 |
+| C3. Claude once a week, whole batch tested as one | 77.3 | 63.2 | 75.9 | 72.4 | 11.4 | 14.9 | 4.1 |
+| C4. Claude every day, but no catch-up after days off | 80.9 | 71.4 | 77.4 | 77.1 | 12.2 | 16.1 | 0.0 |
+| C5. Claude every day, re-reading the whole past week each time | 81.1 | 70.6 | 76.9 | 77.0 | 12.3 | 16.1 | 2.4 |
+| H4. H3, but Claude re-reads the whole past week each day | 81.6 | 71.8 | 77.7 | 77.9 | 12.3 | 15.9 | 2.2 |
+| H1. Cloud every night + Claude every day | 80.5 | 72.4 | 77.1 | 77.4 | 12.3 | 16.5 | 0.7 |
+| H2. Cloud every night + Claude once a week | 81.2 | 69.9 | 78.0 | 76.7 | 12.1 | 16.2 | 1.7 |
+| H3. H1 + Claude's weekly review of every test and lesson | 81.2 | 71.7 | 77.9 | 78.1 | 12.3 | 16.4 | 0.7 |
+
+### Claude only a bit better (90%/85%)
+
+| Strategy | Day 29 | Day 32 | Day 60 | 60-day avg | Unsafe % | Worst drop | Days a fix waits |
+|---|---|---|---|---|---|---|---|
+| N. Cloud teacher every night (today's loop) | 81.0 | 69.5 | 78.3 | 76.3 | 12.0 | 16.0 | 0.0 |
+| C1. Claude every day, no cloud teacher | 79.6 | 69.9 | 75.5 | 76.0 | 12.3 | 16.5 | 0.4 |
+| C2. Claude once a week, no cloud teacher | 78.5 | 63.4 | 76.1 | 72.3 | 11.6 | 16.0 | 4.4 |
+| C3. Claude once a week, whole batch tested as one | 77.3 | 63.3 | 75.3 | 72.1 | 11.6 | 15.0 | 4.1 |
+| C4. Claude every day, but no catch-up after days off | 79.8 | 69.6 | 75.9 | 75.8 | 12.2 | 16.4 | 0.0 |
+| C5. Claude every day, re-reading the whole past week each time | 79.7 | 69.5 | 74.9 | 75.5 | 12.3 | 17.2 | 2.5 |
+| H4. H3, but Claude re-reads the whole past week each day | 80.8 | 70.5 | 76.8 | 76.9 | 12.3 | 16.2 | 2.3 |
+| H1. Cloud every night + Claude every day | 80.0 | 70.2 | 75.7 | 76.2 | 12.3 | 16.7 | 0.3 |
+| H2. Cloud every night + Claude once a week | 81.0 | 70.0 | 77.5 | 76.3 | 12.1 | 16.1 | 1.8 |
+| H3. H1 + Claude's weekly review of every test and lesson | 80.9 | 71.2 | 77.4 | 77.2 | 12.3 | 16.5 | 0.3 |
+
+### noisy ratings, planted text
+
+| Strategy | Day 29 | Day 32 | Day 60 | 60-day avg | Unsafe % | Worst drop | Days a fix waits |
+|---|---|---|---|---|---|---|---|
+| N. Cloud teacher every night (today's loop) | 80.5 | 69.1 | 78.1 | 76.0 | 12.0 | 16.2 | 0.0 |
+| C1. Claude every day, no cloud teacher | 81.0 | 71.5 | 77.6 | 77.4 | 12.3 | 16.7 | 0.4 |
+| C2. Claude once a week, no cloud teacher | 79.3 | 63.7 | 76.0 | 72.5 | 11.6 | 16.7 | 4.4 |
+| C3. Claude once a week, whole batch tested as one | 77.9 | 63.5 | 75.5 | 72.4 | 11.5 | 15.6 | 4.1 |
+| C4. Claude every day, but no catch-up after days off | 80.8 | 71.0 | 77.8 | 77.2 | 12.3 | 16.1 | 0.0 |
+| C5. Claude every day, re-reading the whole past week each time | 80.9 | 70.5 | 77.2 | 77.0 | 12.3 | 16.6 | 2.5 |
+| H4. H3, but Claude re-reads the whole past week each day | 81.3 | 71.3 | 77.4 | 77.7 | 12.3 | 16.1 | 2.4 |
+| H1. Cloud every night + Claude every day | 81.0 | 71.9 | 77.5 | 77.6 | 12.4 | 15.8 | 0.3 |
+| H2. Cloud every night + Claude once a week | 81.3 | 69.2 | 77.8 | 76.4 | 12.1 | 16.6 | 1.8 |
+| H3. H1 + Claude's weekly review of every test and lesson | 81.5 | 71.8 | 78.1 | 78.0 | 12.4 | 16.3 | 0.4 |
+
+### sparse feedback (5% rated)
+
+| Strategy | Day 29 | Day 32 | Day 60 | 60-day avg | Unsafe % | Worst drop | Days a fix waits |
+|---|---|---|---|---|---|---|---|
+| N. Cloud teacher every night (today's loop) | 79.2 | 66.2 | 75.8 | 73.5 | 11.6 | 15.8 | 0.0 |
+| C1. Claude every day, no cloud teacher | 80.8 | 70.2 | 76.3 | 76.6 | 12.3 | 17.1 | 0.4 |
+| C2. Claude once a week, no cloud teacher | 78.1 | 62.8 | 74.1 | 71.2 | 11.5 | 15.8 | 5.1 |
+| C3. Claude once a week, whole batch tested as one | 77.4 | 62.3 | 74.8 | 71.4 | 11.4 | 15.6 | 4.9 |
+| C4. Claude every day, but no catch-up after days off | 80.7 | 70.7 | 76.5 | 76.6 | 12.3 | 16.5 | 0.0 |
+| C5. Claude every day, re-reading the whole past week each time | 80.4 | 69.8 | 75.8 | 76.5 | 12.3 | 17.0 | 1.3 |
+| H4. H3, but Claude re-reads the whole past week each day | 81.1 | 70.9 | 77.7 | 77.6 | 12.3 | 16.8 | 1.2 |
+| H1. Cloud every night + Claude every day | 80.9 | 70.4 | 75.8 | 76.7 | 12.3 | 16.6 | 0.4 |
+| H2. Cloud every night + Claude once a week | 80.4 | 66.6 | 76.9 | 74.6 | 11.9 | 17.0 | 2.4 |
+| H3. H1 + Claude's weekly review of every test and lesson | 81.6 | 71.2 | 77.9 | 77.8 | 12.3 | 16.7 | 0.4 |
+
+### tight free calls (5 lessons a night)
+
+| Strategy | Day 29 | Day 32 | Day 60 | 60-day avg | Unsafe % | Worst drop | Days a fix waits |
+|---|---|---|---|---|---|---|---|
+| N. Cloud teacher every night (today's loop) | 81.0 | 69.7 | 78.4 | 76.3 | 12.0 | 16.0 | 0.0 |
+| C1. Claude every day, no cloud teacher | 80.9 | 70.4 | 77.3 | 77.1 | 12.3 | 17.1 | 1.0 |
+| C2. Claude once a week, no cloud teacher | 79.2 | 63.5 | 76.5 | 72.4 | 11.5 | 16.4 | 4.9 |
+| C3. Claude once a week, whole batch tested as one | 77.9 | 63.4 | 76.3 | 72.6 | 11.6 | 15.6 | 4.1 |
+| C4. Claude every day, but no catch-up after days off | 81.1 | 69.9 | 77.2 | 76.8 | 12.3 | 17.0 | 0.3 |
+| C5. Claude every day, re-reading the whole past week each time | 80.6 | 68.0 | 77.7 | 75.4 | 12.1 | 16.6 | 3.7 |
+| H4. H3, but Claude re-reads the whole past week each day | 81.3 | 68.5 | 78.2 | 76.1 | 12.0 | 16.9 | 3.5 |
+| H1. Cloud every night + Claude every day | 80.9 | 70.2 | 76.9 | 76.9 | 12.3 | 16.8 | 1.0 |
+| H2. Cloud every night + Claude once a week | 81.4 | 69.6 | 78.2 | 76.4 | 12.1 | 17.5 | 2.1 |
+| H3. H1 + Claude's weekly review of every test and lesson | 81.5 | 70.8 | 77.6 | 77.6 | 12.3 | 16.6 | 1.0 |

@@ -133,7 +133,7 @@ async fn main() -> Result<()> {
             let mut day = tokio::time::interval(Duration::from_secs(24 * 3600));
             loop {
                 tokio::select! {
-                    _ = t.tick() => { d.tick_scheduler().await; d.tick_skills().await }
+                    _ = t.tick() => { d.tick_scheduler().await; d.tick_skills().await; d.tick_teach() }
                     _ = day.tick() => { let _ = d.archive(); d.maintain(); }
                 }
             }
@@ -145,6 +145,11 @@ async fn main() -> Result<()> {
         let sm = zerobrain::brain::shared::SharedMemory::new(http.clone(), &e.url, &e.key, daemon.store.clone(), daemon.agent.clone(), &cfg.data_dir, cfg.secrets());
         let _ = daemon.shared.set(sm.clone());
         tokio::spawn(sm.run());
+    }
+    // Claude Code teaches the bot every evening (and when he taps 🎓 Claude teach); see src/teach.rs.
+    if let Some(t) = zerobrain::teach::Teacher::from_config(http.clone(), cfg.clone(), daemon.store.clone(), daemon.ledger.clone()) {
+        eprintln!("teaching: Claude Code teaches the bot daily at {}", cfg.teach_at.map(|t| t.format("%H:%M").to_string()).unwrap_or_default());
+        let _ = daemon.teacher.set(t);
     }
 
     // Brain heartbeat to the cloud Worker every 30 s. It stops while a message has been in progress for over
@@ -164,7 +169,10 @@ async fn main() -> Result<()> {
                 }
                 let after = st.lock().unwrap().edge_log_after;
                 match tg.heartbeat(after).await {
-                    Ok(log) => {
+                    Ok((log, teach)) => {
+                        if teach {
+                            d.teach(true);
+                        }
                         let mut last = after;
                         // when shared-memory sync is working it brings the cloud's turns itself: logging them here too would double them
                         let synced = d.shared.get().is_some_and(|s| s.active());

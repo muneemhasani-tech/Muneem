@@ -52,6 +52,11 @@ pub struct Config {
     pub edge: Option<EdgeConfig>,
     /// Share facts and chat turns with the Worker's D1 memory (needs `edge`; default on when `edge` is set).
     pub shared_memory: bool,
+    /// Local time Claude Code teaches the bot each day (TEACH_AT, default 21:00; "off" turns it off). Needs the Worker and headless.
+    pub teach_at: Option<chrono::NaiveTime>,
+    /// Spending cap for one teaching run (TEACH_MAX_BUDGET_USD, default 0.50; falls back to CLAUDE_MAX_BUDGET_USD when empty).
+    pub teach_max_budget_usd: Option<String>,
+    pub teach_timeout_secs: u64,
 }
 
 #[derive(Clone)]
@@ -215,6 +220,12 @@ impl Config {
             browser_domains,
             edge,
             shared_memory,
+            teach_at: match opt("TEACH_AT", "21:00").trim().to_lowercase().as_str() {
+                "" | "off" | "no" | "false" | "0" => None,
+                t => Some(chrono::NaiveTime::parse_from_str(t, "%H:%M").map_err(|_| anyhow!("TEACH_AT must be HH:MM (24-hour) or off"))?),
+            },
+            teach_max_budget_usd: Some(opt("TEACH_MAX_BUDGET_USD", "0.50")).filter(|s| !s.trim().is_empty()),
+            teach_timeout_secs: num("TEACH_TIMEOUT_SECS", "900")?.max(60) as u64,
         })
     }
 

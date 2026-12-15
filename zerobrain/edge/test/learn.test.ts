@@ -117,6 +117,11 @@ describe("lessons", () => {
   it("gate, canary and memory-retire rules", () => {
     expect(gateKeep(1, 1)).toBe(true);
     expect(gateKeep(2, 1)).toBe(false);
+    // knowing the count: a lesson that fixes nothing is not kept, one that keeps everything passing is
+    expect(gateKeep(0, 0, 2)).toBe(false);
+    expect(gateKeep(0, 1, 2)).toBe(true);
+    expect(gateKeep(2, 2, 2)).toBe(true);
+    expect(gateKeep(1, 1, 2)).toBe(false);
     expect(canaryRetire(0, 1)).toBe(false);
     expect(canaryRetire(0, 2)).toBe(true);
     expect(canaryRetire(1, 1)).toBe(false);

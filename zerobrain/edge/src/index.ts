@@ -85,7 +85,10 @@ import {
   insertCase,
   isLessonSlug,
   lastChangedRun,
+  importLessons,
   lastReport,
+  learnQueue,
+  teachLast,
   learnOn,
   learnSchema,
   learnTick,
@@ -947,6 +950,11 @@ async function learnStatus(env: Env, d: LearnDeps): Promise<Out> {
   const lines = [`🧠 Learning is ${on ? "on" : "paused"}: every night at ${d.learnHour}:00 I review my answers and your 👍/👎, and keep only lessons that pass your tests.`, `Lessons in use: ${lessons.length}.`];
   if (job && job.phase !== "done") lines.push(`Working on it now (${job.kind === "eval" ? "running the tests" : job.phase}).`);
   if (rep) lines.push(`Last run (${rep.date}): ${reportText(rep)}`);
+  const tl = await teachLast(env.DB);
+  const waiting = (await env.DB.prepare("SELECT COUNT(*) AS n FROM lm_inbox WHERE status = 'wait'").first<{ n: number }>())?.n ?? 0;
+  if (tl) lines.push(`🎓 Claude Code last taught on ${localDateKey(tl.at, tzOff(env))}: ${tl.queued} lesson${tl.queued === 1 ? "" : "s"} sent${tl.retired ? `, ${tl.retired} old one${tl.retired === 1 ? "" : "s"} taken back` : ""}${tl.tests ? `, ${tl.tests} new test${tl.tests === 1 ? "" : "s"}` : ""}.`);
+  else lines.push("🎓 Claude Code on your laptop teaches every evening once the laptop's teaching is switched on (TEACH_AT).");
+  if (waiting) lines.push(`${waiting} lesson${waiting === 1 ? " is" : "s are"} waiting to be tested.`);
   if (ev) {
     const e = JSON.parse(ev);
     lines.push(`Tests last time: ${e.p}/${e.n} passed.`);
@@ -986,6 +994,11 @@ async function learnCommand(env: Env, cmd: LearnCmd, inc: Incoming): Promise<Out
         case "lessons": {
           const ls = await allLessons(env.DB);
           return { text: lessonsListText(ls), markup: lessonsButtons(ls.map((l) => l.topic)) };
+        }
+        case "teach": {
+          await kvSet(env, "teach_request", String(now()));
+          if (await isOnline(env)) return { text: "🎓 Asked Claude Code on your laptop to teach now. It reads everything since it last taught and sends its lessons; I test each one before using it. You'll get a short note when they're in." };
+          return { text: "🎓 Your laptop is off, so Claude Code can't teach right now. Everything waits (up to a week) and it catches up as soon as the laptop is back. I still learn on my own every night meanwhile.", markup: kb([[cmdBtn("▶️ Learn now", "/learn now")]]) };
         }
         case "now": {
           const job = await startJob(d, "learn", `manual-${now()}`);
@@ -1177,6 +1190,28 @@ async function onGetUpdates(req: Request, env: Env, url: URL): Promise<Response>
 }
 
 /** The brain's heartbeat (sent by zerobrain itself, not its poller). Answers with the cloud replies after `after`. */
+/** Claude Code on the laptop asks what there is to teach (everything since it last taught, a week at most). */
+async function onLearnQueue(env: Env, url: URL): Promise<Response> {
+  await ensureSchema(env);
+  const q = await learnQueue(learnDeps(env), { audit: url.searchParams.get("audit") === "1" });
+  return json({ ok: true, ...q });
+}
+
+/** Claude Code's lessons and tests. Each lesson is checked and waits to be tested; nothing goes live from here. */
+async function onLearnImport(req: Request, env: Env): Promise<Response> {
+  await ensureSchema(env);
+  const raw = await req.text();
+  if (raw.length > 256_000) return json({ ok: false, error_code: 413, description: "too large" }, 413);
+  let body: any;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return json({ ok: false, error_code: 400, description: "not JSON" }, 400);
+  }
+  const r = await importLessons(learnDeps(env), body);
+  return json(r);
+}
+
 async function onHeartbeat(req: Request, env: Env): Promise<Response> {
   let p: any = {};
   try {
@@ -1187,7 +1222,11 @@ async function onHeartbeat(req: Request, env: Env): Promise<Response> {
   await kvSet(env, "brain_seen", String(now()));
   const after = Number(p.after ?? 0) || 0;
   const rows = await env.DB.prepare("SELECT id, update_id, at, question, reply FROM edge_log WHERE id > ? ORDER BY id LIMIT 50").bind(after).all();
-  return json({ ok: true, log: rows.results });
+  // he pressed 🎓 Claude teach: the laptop hears it here, once
+  const asked = Number((await kvGet(env, "teach_request")) ?? 0);
+  const teach = asked > Number((await kvGet(env, "teach_ack")) ?? 0);
+  if (teach) await kvSet(env, "teach_ack", String(asked));
+  return json({ ok: true, log: rows.results, teach });
 }
 
 /** Make sure Telegram sends every update type the edge handles (edits and button presses too). Runs from the
@@ -1263,6 +1302,8 @@ export default {
     if (url.pathname === "/edge/getUpdates") return keyOk(req, env) ? onGetUpdates(req, env, url) : unauthorized();
     if (url.pathname === "/edge/mem/sync" && req.method === "POST") return keyOk(req, env) ? onMemSync(req, env) : unauthorized();
     if (url.pathname === "/edge/heartbeat" && req.method === "POST") return keyOk(req, env) ? onHeartbeat(req, env) : unauthorized();
+    if (url.pathname === "/edge/learn/queue" && req.method === "GET") return keyOk(req, env) ? onLearnQueue(env, url) : unauthorized();
+    if (url.pathname === "/edge/learn/import" && req.method === "POST") return keyOk(req, env) ? onLearnImport(req, env) : unauthorized();
     if (url.pathname === "/health") {
       if (!keyOk(req, env)) return unauthorized();
       const seen = await lastSeen(env);

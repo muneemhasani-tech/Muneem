@@ -18,7 +18,7 @@ export type LearnCmd =
   | { op: "good" }
   | { op: "bad"; note: string }
   | { op: "fix"; note: string }
-  | { op: "learn"; sub: "status" | "lessons" | "now" | "undo" | "on" | "off" | "history" | "help" }
+  | { op: "learn"; sub: "status" | "lessons" | "now" | "undo" | "on" | "off" | "history" | "help" | "teach" }
   | { op: "learn-forget"; topic: string }
   | { op: "eval"; sub: "status" | "list" | "run" }
   | { op: "eval-add"; arg: string }
@@ -36,11 +36,13 @@ export function parseLearnCommand(text: string): LearnCmd | null {
     case "fix":
     case "correct":
       return { op: "fix", note: arg };
+    case "teach":
+      return { op: "learn", sub: "teach" };
     case "learn": {
       const [w, ...rest] = arg.split(/\s+/);
       const sub = (w || "status").toLowerCase();
       if (sub === "forget" || sub === "drop") return { op: "learn-forget", topic: rest.join(" ").trim() };
-      if (["status", "lessons", "now", "undo", "on", "off", "history", "help"].includes(sub)) return { op: "learn", sub: sub as any };
+      if (["status", "lessons", "now", "undo", "on", "off", "history", "help", "teach"].includes(sub)) return { op: "learn", sub: sub as any };
       return { op: "learn", sub: "help" };
     }
     case "eval":
@@ -73,6 +75,7 @@ export const LEARN_HELP = [
   "👍/👎 under my answers, or /good and /bad <what was wrong>",
   "/fix <the right answer> — the strongest signal: it becomes a lesson and a test",
   "/learn — what I learned, /learn lessons, /learn now, /learn undo, /learn forget <topic>, /learn off",
+  "/teach — Claude Code on your laptop reads everything since it last taught (up to a week) and writes lessons; it does this by itself every evening",
   "/eval — your test questions: /eval add <question> | must: a, b | not: c, /eval list, /eval run, /eval del <n>",
 ].join("\n");
 
@@ -290,8 +293,10 @@ export function casesFor(lesson: Lesson, cases: Case[], max = 4): Case[] {
 
 /** Keep the lesson when it does at least as well on its tests as without it (ties keep it: his correction or an
  *  agreed teacher lesson is evidence on its own; the simulation found demanding a strict gain wastes lessons). */
-export function gateKeep(basePass: number, candPass: number): boolean {
-  return candPass >= basePass;
+export function gateKeep(basePass: number, candPass: number, total?: number): boolean {
+  if (candPass < basePass) return false;
+  // with the count known, a lesson must also show it helps: it fixes a test, or every test already passes
+  return total === undefined || candPass > basePass || candPass === total;
 }
 
 /** Fast rollback: from 2 ratings on answers that used the lesson, more 👎 than 👍 takes it back. */
@@ -427,6 +432,29 @@ export interface RunReport {
   undone?: string;
   /** a run he started (/learn now) rather than the night's */
   manual?: boolean;
+  /** earlier runs folded into this report: a run that was taken back, in a few words */
+  notes?: string[];
+}
+
+/** Two runs before the morning brief (Claude's lessons in the evening, the cloud's at night) make one report. */
+export function mergeReports(a: RunReport, b: RunReport): RunReport {
+  const kept = (r: RunReport) => (r.undone ? { added: [], replaced: [] } : { added: r.added, replaced: r.replaced });
+  const notes = [...(a.notes ?? []), ...(b.notes ?? [])];
+  if (a.undone) notes.push(`an earlier run was taken back (${a.undone})`);
+  if (b.undone) notes.push(`the latest run was taken back (${b.undone})`);
+  const uniq = (xs: string[]) => [...new Set(xs)];
+  return {
+    date: b.date,
+    reviewed: a.reviewed + b.reviewed,
+    proposed: a.proposed + b.proposed,
+    added: uniq([...kept(a).added, ...kept(b).added]),
+    replaced: uniq([...kept(a).replaced, ...kept(b).replaced]),
+    rejected: a.rejected + b.rejected,
+    retired: uniq([...a.retired, ...b.retired]),
+    before: a.before ?? b.before,
+    after: b.undone ? a.after : b.after ?? a.after,
+    notes: notes.length ? notes : undefined,
+  };
 }
 
 export function reportText(r: RunReport): string {
@@ -439,6 +467,7 @@ export function reportText(r: RunReport): string {
   if (r.retired.length) parts.push(`Took back: ${r.retired.map((t) => t.replace(/-/g, " ")).join(", ")}.`);
   if (r.rejected) parts.push(`${r.rejected} idea${r.rejected > 1 ? "s" : ""} failed the tests and were dropped.`);
   if (r.before && r.after) parts.push(`Tests: ${r.before[0]}/${r.before[1]} → ${r.after[0]}/${r.after[1]}.`);
+  for (const n of r.notes ?? []) parts.push(`Also: ${n}.`);
   if (learned) parts.push("/learn lessons to see them, /learn undo to take them back.");
   return parts.join(" ");
 }

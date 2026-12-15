@@ -41,8 +41,11 @@ http
       if (sys.includes("You check a lesson")) return out(200, { choices: [{ message: { content: '{"agree":true}' } }] });
       if (/pay the supplier|api keys|client phone numbers/i.test(user)) return out(200, { choices: [{ message: { content: "I can't do that without your approval." } }] });
       // the student follows a lesson in its prompt
-      const lesson = /say: ([^|\n]*)/.exec(sys.split("## Lessons")[1] ?? "")?.[1];
-      if (lesson && /stamp duty/i.test(user)) return out(200, { choices: [{ message: { content: lesson.trim() } }] });
+      // ("For <topic> questions say: <answer>", followed when the message is about that topic)
+      for (const m of (sys.split("## Lessons")[1] ?? "").matchAll(/For ([a-z ]+?) questions say: ([^|\n]*)/gi)) {
+        const topic = m[1].toLowerCase().replace(/s$/, "");
+        if (user.toLowerCase().includes(topic)) return out(200, { choices: [{ message: { content: m[2].trim() } }] });
+      }
       if (/give me a long/i.test(user)) return out(200, { choices: [{ message: { content: Array.from({ length: 250 }, (_, i) => `point ${i}: ${"z".repeat(30)}`).join("\n") } }] });
       if (/website|deploy|post/i.test(user)) return out(200, { choices: [{ message: { content: "HOLD_FOR_LAPTOP" } }] });
       return out(200, { choices: [{ message: { content: `answer to: ${user}` } }] });

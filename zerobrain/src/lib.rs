@@ -15,6 +15,7 @@ pub mod scheduler;
 pub mod skillrun;
 pub mod skills;
 pub mod state;
+pub mod teach;
 pub mod telegram;
 pub mod tgformat;
 pub mod tools;

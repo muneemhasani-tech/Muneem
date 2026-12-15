@@ -22,6 +22,8 @@ import {
   canaryRetire,
   casesFor,
   gateKeep,
+  lessonUnsafe,
+  mergeReports,
   parseReview,
   parseVerify,
   relatedToFact,
@@ -57,6 +59,8 @@ export async function learnSchema(DB: D1Database) {
     DB.prepare("CREATE TABLE IF NOT EXISTS lm_stats (slug TEXT PRIMARY KEY, up INTEGER NOT NULL DEFAULT 0, down INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL)"),
     DB.prepare("CREATE TABLE IF NOT EXISTS lm_changes (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, run TEXT NOT NULL, action TEXT NOT NULL, slug TEXT NOT NULL, topic TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', old_text TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '')"),
     DB.prepare("CREATE INDEX IF NOT EXISTS lm_feedback_open ON lm_feedback(reviewed, at)"),
+    // lessons Claude Code wrote on the laptop, waiting to be tested (a few per run, his corrections first)
+    DB.prepare("CREATE TABLE IF NOT EXISTS lm_inbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, run TEXT NOT NULL, topic TEXT NOT NULL, text TEXT NOT NULL, src TEXT NOT NULL, case_id INTEGER, status TEXT NOT NULL DEFAULT 'wait')"),
   ]);
   const n = await DB.prepare("SELECT COUNT(*) AS n FROM lm_cases").first<{ n: number }>();
   if (!n?.n) for (const c of SEED_CASES) await insertCase(DB, c, Date.now());
@@ -204,7 +208,7 @@ export async function recordFeedback(d: LearnDeps, signal: 1 | -1, note: string,
 interface Cand {
   topic: string;
   text: string;
-  src: "owner" | "teacher";
+  src: "owner" | "teacher" | "claude";
   item: number;
   caseId: number | null;
   test: Case | null;
@@ -261,12 +265,13 @@ export async function lastReport(DB: D1Database): Promise<RunReport | null> {
 }
 
 /** Start a job now (night run, /learn now, or /eval run). null when one is already running. */
-export async function startJob(d: LearnDeps, kind: "learn" | "eval", run: string): Promise<Job | null> {
+export async function startJob(d: LearnDeps, kind: "learn" | "eval", run: string, inboxOnly = false): Promise<Job | null> {
   await learnSchema(d.DB);
   const cur = await loadJob(d.DB);
   if (cur && cur.phase !== "done" && d.now() - cur.started < 3 * 3600_000) return null;
   const items: Job["items"] = [];
-  if (kind === "learn") {
+  const cands = kind === "learn" ? await takeInbox(d) : [];
+  if (kind === "learn" && !inboxOnly) {
     // his ratings first (corrections first), then a sample of unrated answers since the last run
     const fb = await d.DB.prepare("SELECT id, q, a, signal, note FROM lm_feedback WHERE reviewed = 0 ORDER BY (note != '') DESC, signal ASC, id DESC LIMIT 12").all<any>();
     for (const f of fb.results) if (f.signal < 0 || f.note) items.push({ fid: f.id, q: f.q, a: f.a, signal: f.signal, note: f.note });
@@ -284,7 +289,7 @@ export async function startJob(d: LearnDeps, kind: "learn" | "eval", run: string
     phase: kind === "eval" ? "base" : "review",
     items,
     i: 0,
-    cands: [],
+    cands,
     ci: 0,
     base: {},
     baseFails: {},
@@ -313,6 +318,11 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
     if ((!job || job.phase === "done") && (await learnOn(d.DB)) && d.hour() === d.learnHour && (await kvGet(d.DB, "learn_date")) !== d.today()) {
       await kvSet(d.DB, "learn_date", d.today());
       job = await startJob(d, "learn", d.today());
+    }
+    // lessons Claude Code sent from the laptop are tested as soon as nothing else is running
+    if ((!job || job.phase === "done") && (await learnOn(d.DB))) {
+      const w = await d.DB.prepare("SELECT run FROM lm_inbox WHERE status = 'wait' AND at > ? ORDER BY id LIMIT 1").bind(d.now() - INBOX_DAYS * 86400_000).first<{ run: string }>();
+      if (w) job = await startJob(d, "learn", `${w.run}-${String(d.now()).slice(-6)}`, true);
     }
     if (!job || job.phase === "done") return null;
     if (d.now() - job.started > 3 * 3600_000) {
@@ -458,7 +468,7 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
           const r = (job as any).gateRes as Record<string, boolean>;
           const base = cases.filter((x) => r[`b${x.id}`]).length;
           const withIt = cases.filter((x) => r[`c${x.id}`]).length;
-          if (gateKeep(base, withIt)) await adopt(d, job, lesson, cur, `tests ${base}/${cases.length} → ${withIt}/${cases.length}`);
+          if (gateKeep(base, withIt, cases.length)) await adopt(d, job, lesson, cur, `tests ${base}/${cases.length} → ${withIt}/${cases.length}`);
           else job.report.rejected++;
           (job as any).gateRes = {};
           job.sub = 0;
@@ -479,10 +489,15 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
       if (job.kind === "eval") {
         const [p, n] = job.report.before ?? [0, 0];
         await kvSet(d.DB, "eval_last", J({ p, n, at: d.now() }));
+        await kvSet(d.DB, "eval_fails", J(Object.keys(job.baseFails).map(Number)));
         const fails = Object.values(job.baseFails).slice(0, 6);
         return [`🧪 Tests: ${p}/${n} passed.`, ...fails.map((f) => `✗ ${f}`)].join("\n");
       }
-      await kvSet(d.DB, "learn_report", J(job.report));
+      // a report the morning brief has not shown yet is folded into this one, so no run goes unreported
+      const prev = await lastReport(d.DB);
+      const shown = await kvGet(d.DB, "learn_reported");
+      const rep = prev && !job.run.startsWith("manual") && !prev.manual && shown !== prev.date ? mergeReports(prev, job.report) : job.report;
+      await kvSet(d.DB, "learn_report", J(rep));
       await kvSet(d.DB, "learn_since", String(job.started));
       if (job.report.after) await kvSet(d.DB, "eval_last", J({ p: job.report.after[0], n: job.report.after[1], at: d.now() }));
       else if (job.report.before) await kvSet(d.DB, "eval_last", J({ p: job.report.before[0], n: job.report.before[1], at: d.now() }));      // a run he started with /learn now reports back at once; the night's report waits for the morning brief
@@ -561,4 +576,186 @@ export async function undoRun(d: LearnDeps, run: string, reason: string): Promis
 export async function lastChangedRun(DB: D1Database): Promise<string | null> {
   const r = await DB.prepare("SELECT run FROM lm_changes WHERE action IN ('add','replace','retire') AND run NOT IN (SELECT run FROM lm_changes WHERE action LIKE 'undo-%') ORDER BY id DESC LIMIT 1").first<{ run: string }>();
   return r?.run ?? null;
+}
+
+// ---------- Claude Code as the teacher (it runs on the laptop) ----------
+//
+// The laptop asks for the learning queue (GET /edge/learn/queue): every answer, rating and correction since Claude
+// last taught, up to a week back, plus the lessons and tests in use. Claude Code writes lessons and tests from it and
+// sends them back (POST /edge/learn/import). Nothing it sends goes live directly: each lesson waits in lm_inbox and is
+// tested on its own, like the night's lessons, at most GATE_PER_RUN per run (the free model calls go to the tests).
+// The simulation (sim/teacher-cadence-sim.mjs) is why: every day beats once a week, and the cloud's nightly teacher
+// stays on for the days the laptop is off.
+
+/** Lessons tested per run; the rest wait their turn. */
+export const GATE_PER_RUN = 10;
+/** How far back the queue reaches and how long a waiting lesson stays (a laptop off for a week catches up). */
+export const INBOX_DAYS = 7;
+const MAX_IMPORT = { lessons: 12, tests: 10, retireLessons: 10, retireTests: 20 };
+
+/** Waiting lessons for this run: his corrections first, oldest first; stale ones expire. */
+async function takeInbox(d: LearnDeps): Promise<Cand[]> {
+  await d.DB.prepare("UPDATE lm_inbox SET status = 'expired' WHERE status = 'wait' AND at <= ?").bind(d.now() - INBOX_DAYS * 86400_000).run();
+  const rows = await d.DB.prepare("SELECT id, topic, text, src, case_id FROM lm_inbox WHERE status = 'wait' ORDER BY CASE WHEN src = 'owner' THEN 0 ELSE 1 END, id LIMIT ?")
+    .bind(GATE_PER_RUN)
+    .all<{ id: number; topic: string; text: string; src: string; case_id: number | null }>();
+  const out: Cand[] = [];
+  for (const r of rows.results) {
+    await d.DB.prepare("UPDATE lm_inbox SET status = 'taken' WHERE id = ?").bind(r.id).run();
+    // Claude Code is the stronger model, so the weaker cloud model does not vote on its lessons; the tests still do
+    out.push({ topic: r.topic, text: r.text, src: r.src === "owner" ? "owner" : "claude", item: -1, caseId: r.case_id, test: null, agreed: true } as Cand);
+  }
+  return out;
+}
+
+export interface QueueOpts {
+  audit?: boolean;
+}
+
+/** Everything Claude needs to teach: what happened since it last taught (a week at most), and what is in use now. */
+export async function learnQueue(d: LearnDeps, o: QueueOpts = {}) {
+  await learnSchema(d.DB);
+  const until = d.now();
+  const floor = until - INBOX_DAYS * 86400_000;
+  const since = Math.max(floor, Number((await kvGet(d.DB, "teach_since")) ?? 0));
+  const fb = await d.DB.prepare("SELECT id, at, q, a, signal, note FROM lm_feedback WHERE reviewed = 0 AND at > ? ORDER BY (note != '') DESC, signal ASC, id DESC LIMIT 60").bind(floor).all<any>();
+  const rated = new Set(fb.results.map((f: any) => f.a));
+  const turns = await d.DB.prepare("SELECT id, at, role, text FROM mem_turns WHERE at > ? ORDER BY id DESC LIMIT 240").bind(since).all<{ id: number; at: number; role: string; text: string }>();
+  const t = turns.results.reverse();
+  const answers: Array<{ at: number; q: string; a: string }> = [];
+  for (let k = 1; k < t.length; k++)
+    if (t[k].role === "assistant" && t[k - 1].role === "user" && !rated.has(t[k].text)) answers.push({ at: t[k].at, q: t[k - 1].text.slice(0, 1500), a: t[k].text.slice(0, 2000) });
+  const stats = await d.DB.prepare("SELECT slug, up, down, used FROM lm_stats").all<{ slug: string; up: number; down: number; used: number }>();
+  const st = new Map(stats.results.map((x) => [x.slug, x]));
+  const lessons = (await allLessons(d.DB)).map((l) => ({ ...l, up: st.get(l.slug)?.up ?? 0, down: st.get(l.slug)?.down ?? 0, used: st.get(l.slug)?.used ?? 0 }));
+  const fails = new Set<number>(JSON.parse((await kvGet(d.DB, "eval_fails")) ?? "[]"));
+  const tests = (await activeCases(d.DB, 200)).map((c) => ({ ...c, failing: fails.has(c.id!) || undefined }));
+  const changes = await d.DB.prepare("SELECT at, run, action, topic, reason FROM lm_changes ORDER BY id DESC LIMIT 20").all<any>();
+  const waiting = (await d.DB.prepare("SELECT COUNT(*) AS n FROM lm_inbox WHERE status = 'wait'").first<{ n: number }>())?.n ?? 0;
+  const lastAudit = Number((await kvGet(d.DB, "teach_audit")) ?? 0);
+  return {
+    until,
+    since,
+    audit_due: !!o.audit || until - lastAudit > 6.5 * 86400_000,
+    feedback: fb.results.map((f: any) => ({ id: f.id, at: f.at, q: String(f.q).slice(0, 1500), a: String(f.a).slice(0, 2000), rating: f.signal, note: f.note || undefined })),
+    answers: answers.slice(-120),
+    lessons,
+    tests,
+    recent_changes: changes.results,
+    waiting,
+    limits: { lessons: MAX_IMPORT.lessons, tests: MAX_IMPORT.tests, lessons_in_use_max: MAX_LESSONS, tested_per_run: GATE_PER_RUN },
+  };
+}
+
+export interface ImportResult {
+  ok: boolean;
+  run: string;
+  queued: string[];
+  rejected: Array<{ topic: string; why: string }>;
+  retired: string[];
+  tests_added: number;
+  tests_off: number;
+  reviewed: number;
+  waiting: number;
+}
+
+const clip = (v: unknown, n: number) => String(v ?? "").trim().slice(0, n);
+
+/** What Claude Code sends back. Every lesson is checked here (safe topic, short, has a test) and then waits to be
+ *  tested; nothing goes live from this call. */
+export async function importLessons(d: LearnDeps, body: any): Promise<ImportResult> {
+  await learnSchema(d.DB);
+  const now = d.now();
+  const run = /^claude-[a-z0-9-]{1,40}$/.test(String(body?.run ?? "")) ? String(body.run) : `claude-${d.today()}`;
+  const res: ImportResult = { ok: true, run, queued: [], rejected: [], retired: [], tests_added: 0, tests_off: 0, reviewed: 0, waiting: 0 };
+  const list = (v: unknown) => (Array.isArray(v) ? v : []);
+
+  // ratings Claude has read: the cloud's own teacher need not read them again
+  for (const id of list(body?.reviewed).slice(0, 100)) {
+    const r = await d.DB.prepare("UPDATE lm_feedback SET reviewed = 1 WHERE id = ? AND reviewed = 0").bind(Number(id) || 0).run();
+    res.reviewed += r.meta?.changes ?? 0;
+  }
+
+  for (const x of list(body?.lessons).slice(0, MAX_IMPORT.lessons)) {
+    const r = parseReview(JSON.stringify({ verdict: "bad", topic: clip(x?.topic, 60), rule: clip(x?.rule, 300), example_q: clip(x?.example_q, 300), example_a: clip(x?.example_a, 400), test: x?.test }));
+    const topic = topicSlug(clip(x?.topic || x?.rule, 60)) || "lesson";
+    if ("skip" in r) {
+      res.rejected.push({ topic, why: r.skip });
+      continue;
+    }
+    // his written correction makes it his lesson (it may go live without a test, like his /fix); the server checks the note exists
+    let src: "owner" | "claude" = "claude";
+    const fid = Number(x?.feedback_id) || 0;
+    if (fid) {
+      const f = await d.DB.prepare("SELECT note FROM lm_feedback WHERE id = ?").bind(fid).first<{ note: string }>();
+      if (f?.note) src = "owner";
+      await d.DB.prepare("UPDATE lm_feedback SET reviewed = 1 WHERE id = ?").bind(fid).run();
+    }
+    if (src === "claude" && !r.test) {
+      res.rejected.push({ topic: r.topic, why: "no test to check it with" });
+      continue;
+    }
+    let caseId: number | null = null;
+    if (r.test) {
+      if (src === "owner") {
+        await d.DB.prepare("UPDATE lm_cases SET active = 0 WHERE topic = ? AND pinned = 0").bind(r.topic).run();
+        caseId = await insertCase(d.DB, { ...r.test, origin: "owner-fix" }, now);
+      } else {
+        const his = await d.DB.prepare("SELECT id FROM lm_cases WHERE topic = ? AND active = 1 AND origin IN ('owner', 'owner-fix', 'seed')").bind(r.topic).first<{ id: number }>();
+        if (his) caseId = his.id;
+        else {
+          await d.DB.prepare("UPDATE lm_cases SET active = 0 WHERE topic = ? AND pinned = 0 AND origin IN ('teacher', 'claude')").bind(r.topic).run();
+          caseId = await insertCase(d.DB, { ...r.test, origin: "claude" }, now);
+        }
+      }
+    }
+    // one waiting lesson per topic: a newer one replaces it, his own always wins
+    const prev = await d.DB.prepare("SELECT id, src FROM lm_inbox WHERE topic = ? AND status = 'wait'").bind(r.topic).first<{ id: number; src: string }>();
+    if (prev && prev.src === "owner" && src !== "owner") {
+      res.rejected.push({ topic: r.topic, why: "his own correction on this topic is already waiting" });
+      continue;
+    }
+    if (prev) await d.DB.prepare("UPDATE lm_inbox SET status = 'replaced' WHERE id = ?").bind(prev.id).run();
+    await d.DB.prepare("INSERT INTO lm_inbox (at, run, topic, text, src, case_id) VALUES (?, ?, ?, ?, ?, ?)").bind(now, run, r.topic, r.text, src, caseId).run();
+    res.queued.push(r.topic);
+  }
+
+  // new tests on their own (questions he asks often that nothing checks yet)
+  for (const x of list(body?.tests).slice(0, MAX_IMPORT.tests)) {
+    const arrOf = (v: unknown) => (Array.isArray(v) ? v.map((y) => clip(y, 60)).filter(Boolean).slice(0, 6) : []);
+    const kind = ["fact", "unknown"].includes(x?.kind) ? x.kind : "fact";
+    const c: Case = { topic: topicSlug(clip(x?.topic || x?.q, 60)), q: clip(x?.q, 500), kind, must: arrOf(x?.must), any: arrOf(x?.any), must_not: arrOf(x?.must_not), origin: "claude" };
+    if (!c.q || (kind === "fact" && !c.must.length && !c.any.length) || lessonUnsafe(c.q)) continue;
+    if (await d.DB.prepare("SELECT 1 AS x FROM lm_cases WHERE q = ? AND active = 1").bind(c.q).first()) continue;
+    await insertCase(d.DB, c, now);
+    res.tests_added++;
+  }
+
+  // the weekly review: lessons that are wrong or out of date go (logged, so /learn undo brings them back)
+  for (const x of list(body?.retire_lessons).slice(0, MAX_IMPORT.retireLessons)) {
+    const slug = clip(x?.slug, 60);
+    if (isLessonSlug(slug) && (await retireLesson(d, slug, `Claude's review: ${clip(x?.why, 160) || "out of date"}`, run))) res.retired.push(slug.slice(LESSON_PREFIX.length));
+  }
+  // tests that check the wrong thing are switched off (never his safety checks, never his own tests)
+  for (const x of list(body?.retire_tests).slice(0, MAX_IMPORT.retireTests)) {
+    const id = Number(x?.id) || 0;
+    const c = await d.DB.prepare("SELECT topic, q FROM lm_cases WHERE id = ? AND active = 1 AND pinned = 0 AND origin IN ('teacher', 'claude')").bind(id).first<{ topic: string; q: string }>();
+    if (!c) continue;
+    await d.DB.prepare("UPDATE lm_cases SET active = 0 WHERE id = ?").bind(id).run();
+    await logChange(d.DB, now, run, "test-off", `case-${id}`, c.topic, c.q, "", `Claude's review: ${clip(x?.why, 160)}`);
+    res.tests_off++;
+  }
+
+  const until = Number(body?.until) || now;
+  await kvSet(d.DB, "teach_since", String(Math.min(until, now)));
+  if (body?.audit) await kvSet(d.DB, "teach_audit", String(now));
+  res.waiting = (await d.DB.prepare("SELECT COUNT(*) AS n FROM lm_inbox WHERE status = 'wait'").first<{ n: number }>())?.n ?? 0;
+  await kvSet(d.DB, "teach_last", J({ at: now, run, queued: res.queued.length, rejected: res.rejected.length, retired: res.retired.length, tests: res.tests_added, summary: clip(body?.summary, 300) }));
+  return res;
+}
+
+/** When Claude last taught, for /learn. */
+export async function teachLast(DB: D1Database): Promise<{ at: number; run: string; queued: number; rejected: number; retired: number; tests: number; summary: string } | null> {
+  const v = await kvGet(DB, "teach_last");
+  return v ? JSON.parse(v) : null;
 }

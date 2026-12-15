@@ -23,7 +23,7 @@ Reset the local test database before `npm run sim`: `npx wrangler d1 execute zer
 
 ## Daily learning and buttons
 
-The bot learns every night from your 👍/👎 and `/fix` corrections: short tested lessons, a safety lock and undo. `/menu` turns on tap buttons. How it works, the simulation that picked this design and its honest limits: [docs/LEARNING.md](docs/LEARNING.md).
+The bot learns every night from your 👍/👎 and `/fix` corrections: short tested lessons, a safety lock and undo. `/menu` turns on tap buttons. Claude Code on the laptop also teaches it every evening (🎓 or `/teach` for now), catching up a week after days off. How it works, the simulations that picked this design and its honest limits: [docs/LEARNING.md](docs/LEARNING.md).
 
 ## Shared memory
 

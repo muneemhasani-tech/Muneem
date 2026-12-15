@@ -116,7 +116,7 @@ export function learnButtons(on: boolean, canUndo: boolean): Markup | undefined 
   const row2: Btn[] = [];
   if (canUndo) row2.push(cmdBtn("↩️ Undo last change", "/learn undo"));
   row2.push(cmdBtn(on ? "⏸ Pause learning" : "▶️ Resume learning", on ? "/learn off" : "/learn on"));
-  return kb([[cmdBtn("📚 Lessons", "/learn lessons"), cmdBtn("▶️ Learn now", "/learn now"), cmdBtn("🧪 Tests", "/eval")], row2]);
+  return kb([[cmdBtn("📚 Lessons", "/learn lessons"), cmdBtn("▶️ Learn now", "/learn now"), cmdBtn("🎓 Claude teach", "/teach")], [cmdBtn("🧪 Tests", "/eval"), ...row2]]);
 }
 export function lessonsButtons(topics: string[]): Markup | undefined {
   const rows: Btn[][] = [];
