@@ -63,7 +63,22 @@ pub struct Config {
     pub swarm_max_agents: usize,
     /// Fast Brain loads a small memory preload and looks up the rest with `memory_recall` (RECALL_ON_DEMAND, default true).
     pub recall_on_demand: bool,
+    /// A second free provider tried after every LLM_MODEL / LLM_MODEL_LIGHT model fails or runs out of quota
+    /// (BACKUP_LLM_BASE_URL + BACKUP_LLM_API_KEY + BACKUP_LLM_MODEL, e.g. Z.ai's free glm-4.7-flash). `None` = no backup.
+    pub backup_llm: Option<BackupLlm>,
 }
+
+#[derive(Clone)]
+pub struct BackupLlm {
+    /// https base of an OpenAI-compatible API, no trailing slash (Z.ai: https://api.z.ai/api/paas/v4)
+    pub base_url: String,
+    pub api_key: String,
+    /// Comma-separated models tried in order after the main chain.
+    pub models: String,
+}
+
+pub const ZAI_BASE_URL: &str = "https://api.z.ai/api/paas/v4";
+pub const ZAI_FREE_MODEL: &str = "glm-4.7-flash";
 
 #[derive(Clone)]
 pub struct EdgeConfig {
@@ -185,6 +200,25 @@ impl Config {
             }
             _ => return Err(anyhow!("EDGE_URL and EDGE_KEY must be set together (or both left empty)")),
         };
+        // Backup provider: the key turns it on; base and model default to Z.ai's free GLM-4.7-Flash.
+        let backup_llm = match v.get("BACKUP_LLM_API_KEY").map(|k| k.trim()).filter(|k| !k.is_empty()) {
+            None => {
+                if v.get("BACKUP_LLM_BASE_URL").is_some_and(|s| !s.trim().is_empty()) || v.get("BACKUP_LLM_MODEL").is_some_and(|s| !s.trim().is_empty()) {
+                    return Err(anyhow!("BACKUP_LLM_BASE_URL / BACKUP_LLM_MODEL are set but BACKUP_LLM_API_KEY is empty"));
+                }
+                None
+            }
+            Some(key) => {
+                let base_url = opt("BACKUP_LLM_BASE_URL", ZAI_BASE_URL).trim().trim_end_matches('/').to_string();
+                let base_url = if base_url.is_empty() { ZAI_BASE_URL.to_string() } else { base_url };
+                if !base_url.starts_with("https://") && !base_url.starts_with("http://127.0.0.1") && !base_url.starts_with("http://localhost") {
+                    return Err(anyhow!("BACKUP_LLM_BASE_URL must be https:// (or a local http://127.0.0.1 test address)"));
+                }
+                let models = opt("BACKUP_LLM_MODEL", ZAI_FREE_MODEL);
+                let models = if crate::llm::chain::parse_models(&models).is_empty() { ZAI_FREE_MODEL.to_string() } else { models };
+                Some(BackupLlm { base_url, api_key: key.to_string(), models })
+            }
+        };
         let shared_memory = edge.is_some() && !matches!(opt("SHARED_MEMORY", "true").to_lowercase().as_str(), "false" | "0" | "off" | "no");
         let skills_dir = v.get("SKILLS_DIR").filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.join("skills"));
         Ok(Config {
@@ -235,6 +269,7 @@ impl Config {
             swarm: crate::swarm::SwarmMode::parse(&opt("SWARM", "on"))?,
             swarm_max_agents: num("SWARM_MAX_AGENTS", "5")?.clamp(1, 8) as usize,
             recall_on_demand: !matches!(opt("RECALL_ON_DEMAND", "true").trim().to_lowercase().as_str(), "false" | "0" | "no" | "off"),
+            backup_llm,
         })
     }
 
@@ -243,6 +278,9 @@ impl Config {
         let mut v: Vec<&String> = vec![&self.bot_token, &self.llm_api_key];
         if let Some(e) = &self.edge {
             v.push(&e.key);
+        }
+        if let Some(b) = &self.backup_llm {
+            v.push(&b.api_key);
         }
         if let Some(e) = &self.email {
             v.push(&e.password);
@@ -301,6 +339,7 @@ impl std::fmt::Debug for Config {
             .field("user_id", &self.user_id)
             .field("llm_base_url", &self.llm_base_url)
             .field("llm_model", &self.llm_model)
+            .field("backup_llm", &self.backup_llm.as_ref().map(|b| format!("{} {}", b.base_url, b.models)))
             .field("memory_path", &self.memory_path)
             .field("headless", &self.headless)
             .field("secrets", &"[REDACTED]")
@@ -386,6 +425,29 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn backup_llm_turns_on_with_its_key_defaults_to_zai_and_its_key_is_secret() {
+        let with = |pairs: &[(&str, &str)]| {
+            let mut m = base();
+            for (k, v) in pairs {
+                m.insert(k.to_string(), v.to_string());
+            }
+            Config::from_map(&m)
+        };
+        assert!(with(&[]).unwrap().backup_llm.is_none());
+        assert!(with(&[("BACKUP_LLM_API_KEY", "  ")]).unwrap().backup_llm.is_none());
+        // a half-set backup is a mistake, not a silent no-op
+        assert!(with(&[("BACKUP_LLM_MODEL", "glm-4.7-flash")]).is_err());
+        let c = with(&[("BACKUP_LLM_API_KEY", "zai-key-0123456789")]).unwrap();
+        let b = c.backup_llm.as_ref().unwrap();
+        assert_eq!((b.base_url.as_str(), b.models.as_str()), (ZAI_BASE_URL, ZAI_FREE_MODEL));
+        assert!(c.secrets().contains(&"zai-key-0123456789".to_string()));
+        assert!(!format!("{c:?}").contains("zai-key-0123456789"));
+        let c = with(&[("BACKUP_LLM_API_KEY", "k-0123456789"), ("BACKUP_LLM_BASE_URL", "https://other.example/v1/"), ("BACKUP_LLM_MODEL", "a, b")]).unwrap();
+        assert_eq!(c.backup_llm.unwrap().base_url, "https://other.example/v1");
+        assert!(with(&[("BACKUP_LLM_API_KEY", "k-0123456789"), ("BACKUP_LLM_BASE_URL", "http://plain.example")]).is_err());
     }
 
     #[test]

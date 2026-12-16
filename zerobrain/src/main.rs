@@ -5,7 +5,6 @@ use std::time::Duration;
 use zerobrain::agent::Agent;
 use zerobrain::config::Config;
 use zerobrain::daemon::Daemon;
-use zerobrain::llm::openai_compat::OpenAiCompat;
 use zerobrain::memory::fs_bridge::FsBridge;
 use zerobrain::memory::MemoryBridge;
 use zerobrain::notify::Notifier;
@@ -41,23 +40,14 @@ async fn main() -> Result<()> {
     let ledger = Arc::new(zerobrain::brain::tokens::Ledger::open(&cfg.data_dir, cfg.tz_offset_minutes));
     // Model chains: the first model that answers wins; a model whose free daily quota is used up is skipped.
     // Heavy work (posts, visual briefs) uses LLM_MODEL; chat and tools use LLM_MODEL_LIGHT (default: the same).
-    let build_chain = |list: &str| -> Result<Arc<dyn zerobrain::llm::LlmProvider>> {
-        let names = zerobrain::llm::chain::parse_models(list);
-        if names.is_empty() {
-            return Err(anyhow!("LLM_MODEL / LLM_MODEL_LIGHT name no model"));
-        }
-        if names.len() == 1 {
-            return Ok(Arc::new(OpenAiCompat::new(http.clone(), &cfg.llm_base_url, &cfg.llm_api_key, &names[0])?));
-        }
-        let mut links: Vec<(String, Arc<dyn zerobrain::llm::LlmProvider>)> = Vec::new();
-        for n in names {
-            links.push((n.clone(), Arc::new(OpenAiCompat::new(http.clone(), &cfg.llm_base_url, &cfg.llm_api_key, &n)?.with_attempts(2))));
-        }
-        Ok(Arc::new(zerobrain::llm::chain::ModelChain::new(links)))
-    };
+    // Backup provider (e.g. Z.ai's free GLM-4.7-Flash) is tried after every main model.
+    let build_chain = |list: &str| zerobrain::llm::chain::build(&http, &cfg.llm_base_url, &cfg.llm_api_key, list, cfg.backup_llm.as_ref());
     let heavy_list = cfg.llm_model.clone();
     let light_list = if cfg.llm_model_light.trim().is_empty() { heavy_list.clone() } else { cfg.llm_model_light.clone() };
     eprintln!("models: chat = {light_list}; posts = {heavy_list}");
+    if let Some(b) = &cfg.backup_llm {
+        eprintln!("backup models after those: {} at {}", b.models, b.base_url);
+    }
     let llm = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&heavy_list)?, ledger.clone()));
     let llm_light = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&light_list)?, ledger));
 

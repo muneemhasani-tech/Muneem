@@ -12,6 +12,8 @@ Cloudflare Worker (free plan) that is zerobrain's only Telegram receiver, so the
 
 Secrets (never in files): `TELEGRAM_BOT_TOKEN`, `TELEGRAM_USER_ID`, `WEBHOOK_SECRET`, `EDGE_KEY`, `LLM_API_KEY`. `setup-test-bot.ps1` sets them for the test bot from zerobrain's `.env` (pass `-FromClipboard` to read the bot token from the clipboard).
 
+Optional free backup model: `npx wrangler secret put BACKUP_LLM_API_KEY` with a free Z.ai key. When the main model (Gemini) fails or its free quota is used up, the Worker asks Z.ai's free GLM-4.7-Flash before Workers AI. Messages sent to it go to Z.ai's servers.
+
 ```
 npm install
 npm run typecheck

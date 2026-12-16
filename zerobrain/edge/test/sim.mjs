@@ -42,6 +42,18 @@ await fetch(`${M}/_llm/down`);
 await hook(msg("tell me a fact")); s = await settle();
 check("primary LLM down, no fallback -> held, not lost", s.length === 1 && s[0].includes("(3 waiting)"), JSON.stringify(s));
 await fetch(`${M}/_llm/ok`);
+await (await fetch(`${M}/_zai`)).json(); // the backup was tried above while switched off; start fresh
+
+// backup provider (free GLM-4.7-Flash on Z.ai in real use) answers when the main model is down
+await fetch(`${M}/_llm/down`); await fetch(`${M}/_zaimode/ok`);
+await hook(msg("what is a khatian?")); s = await settle();
+let zai = await (await fetch(`${M}/_zai`)).json();
+check("primary LLM down -> free GLM backup answers", s.length === 1 && s[0].includes("glm answer to:") && s[0].includes("khatian"), JSON.stringify(s));
+check("backup uses its own key and the GLM model", zai.length >= 1 && zai.every((z) => z.auth === "Bearer test-zai-key" && z.model === "glm-4.7-flash"), JSON.stringify(zai));
+await fetch(`${M}/_llm/ok`);
+await hook(msg("what is a mouza?")); s = await settle(); zai = await (await fetch(`${M}/_zai`)).json();
+check("primary back -> backup not asked", s.length === 1 && s[0].includes("answer to:") && !s[0].includes("glm") && zai.length === 0, JSON.stringify([s, zai]));
+await fetch(`${M}/_zaimode/off`);
 
 await hook(msg("hi", 7, 7)); s = await settle(0, 0); await sleep(1500); s = s.concat(await sent());
 check("stranger ignored silently", s.length === 0);

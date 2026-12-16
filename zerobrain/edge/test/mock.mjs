@@ -4,6 +4,8 @@ const sent = [];
 const full = []; // the same messages with their buttons
 const calls = []; // answerCallbackQuery / setWebhook / getWebhookInfo
 let llmMode = "ok";
+let zaiMode = "off"; // the backup provider: off (503) unless a check turns it on
+const zaiAuth = [];
 let lastLlm = [];
 let webhookUpdates = ["message"];
 http
@@ -24,6 +26,14 @@ http
     if (req.url.endsWith("/getWebhookInfo")) { calls.push({ m: "getWebhookInfo" }); return out(200, { ok: true, result: { url: "https://edge.example/tg/webhook", allowed_updates: webhookUpdates } }); }
     if (req.url.endsWith("/setWebhook")) { calls.push({ m: "setWebhook", allowed: j.allowed_updates, secret: !!j.secret_token, url: j.url }); webhookUpdates = j.allowed_updates; return out(200, { ok: true, result: true }); }
     if (req.url === "/_calls") { const c = calls.splice(0); return out(200, c); }
+    if (req.url === "/zai/chat/completions") {
+      zaiAuth.push({ auth: req.headers.authorization || "", model: j.model });
+      if (zaiMode !== "ok") return out(503, { error: "off" });
+      const c = j.messages?.at(-1)?.content || "";
+      return out(200, { choices: [{ message: { content: `glm answer to: ${typeof c === "string" ? c : "?"}` } }] });
+    }
+    if (req.url === "/_zai") { const a = zaiAuth.splice(0); return out(200, a); }
+    if (req.url.startsWith("/_zaimode/")) { zaiMode = req.url.slice(10); return out(200, { zaiMode }); }
     if (req.url === "/llm/chat/completions") {
       lastLlm = j.messages || [];
       const c = j.messages?.at(-1)?.content || "";

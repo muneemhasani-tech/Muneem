@@ -69,3 +69,15 @@ Full tables: `edge/docs/swarm-sim-results.md`.
   `claude update` on the laptop first.
 - Heavy work still waits for the laptop. Grok Bot and dots run on an always-on cloud computer; the free Worker cannot
   run Claude Code. A cloud runner for heavy jobs would cost money, so it is the owner's call.
+
+## Free GLM backup (added 2026-12-16)
+
+GLM on the laptop: the full GLM-5.3 (744B, 40B active) needs over 200 GB of RAM with llama.cpp on CPU. colibri
+streams it from disk in 16 to 25 GB but writes 0.05 to 0.4 tokens a second. GLM-4.7-Flash (30B, about 3B active)
+needs about 11 GB at its smallest. None fits an 8 GB laptop well, so the laptop keeps its small Qwen models.
+
+Instead, Z.ai lists GLM-4.7-Flash at $0 on its API (OpenAI-compatible, supports tools). Set `BACKUP_LLM_API_KEY`
+and both the laptop bot and the Worker ask it after every Gemini model fails or runs out of free quota; the
+Worker still has Workers AI after that. Unset key = exactly as before. Tests: `tests/backup_llm.rs`, config
+tests, `edge/test/logic.test.ts`, and three checks in `npm run sim`. Z.ai lists no rate limits for the free
+models, and the exact model name `glm-4.7-flash` should be checked against Z.ai's model list on first use.

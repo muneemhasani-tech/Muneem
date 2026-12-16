@@ -22,3 +22,4 @@ LAPTOP_TIMEOUT_S = "90"
 SWEEP_AFTER_S = "60"
 
 # Secrets (never in this file): TELEGRAM_BOT_TOKEN, TELEGRAM_USER_ID, WEBHOOK_SECRET, EDGE_KEY, LLM_API_KEY
+# Optional secret BACKUP_LLM_API_KEY: free GLM-4.7-Flash on Z.ai, tried after LLM_MODEL fails (vars BACKUP_LLM_BASE_URL, BACKUP_LLM_MODEL optional)

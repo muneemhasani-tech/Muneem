@@ -8,7 +8,7 @@
 // - When the laptop has not polled (or its brain has not beaten) for LAPTOP_TIMEOUT_S, the edge answers plain
 //   questions itself (Gemini, then Workers AI as fallback) and holds commands, media and buttons for the laptop.
 
-import {
+import { backupOf,
   ALLOWED_UPDATES,
   FORWARD_REFUSAL,
   Fact,
@@ -138,6 +138,10 @@ export interface Env {
   LLM_BASE_URL?: string;
   LLM_API_KEY?: string;
   LLM_MODEL?: string;
+  /** Free second provider tried after LLM_MODEL fails (key turns it on; defaults: Z.ai, glm-4.7-flash). */
+  BACKUP_LLM_BASE_URL?: string;
+  BACKUP_LLM_API_KEY?: string;
+  BACKUP_LLM_MODEL?: string;
   WORKERS_AI_MODEL?: string;
   TELEGRAM_API_BASE?: string; // tests point this at a mock
   LAPTOP_TIMEOUT_S?: string;
@@ -169,7 +173,7 @@ const ANSWER_BUDGET_MS = 25_000;
 const FALLBACK_RESERVE_MS = 8_000;
 
 // Secrets set from Windows PowerShell arrive with a trailing CR/LF; none of them may contain whitespace.
-const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY"] as const;
+const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY"] as const;
 export function cleanEnv(env: Env): Env {
   const out: Env = { ...env };
   for (const k of SECRET_KEYS) {
@@ -249,39 +253,60 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms))]);
 }
 
-/** Primary model with one retry on 429/5xx/network errors, then Workers AI, all inside the answer budget. */
+/** Time kept back for the backup provider when one is set. */
+const BACKUP_RESERVE_MS = 7_000;
+
+/** One OpenAI-compatible provider with one retry on 429/5xx/network errors, keeping `reserveMs` of the budget back. */
+async function askOpenAI(
+  label: string,
+  p: { base: string; key: string; model: string },
+  messages: Array<{ role: string; content: string }>,
+  left: () => number,
+  reserveMs: number,
+): Promise<string | null> {
+  for (let attempt = 0; ; attempt++) {
+    const callMs = Math.min(12_000, left() - reserveMs);
+    if (callMs < 3_000) return null;
+    let status: number | null = null;
+    let retryAfterS = 1;
+    try {
+      const r = await fetch(`${p.base.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${p.key}` },
+        body: JSON.stringify({ model: p.model, messages }),
+        signal: AbortSignal.timeout(callMs),
+      });
+      status = r.status;
+      if (r.ok) {
+        const j: any = await r.json();
+        const c = j?.choices?.[0]?.message?.content;
+        if (typeof c === "string" && c.trim()) return c.trim();
+        status = 502; // empty answer: worth one more try
+      } else {
+        retryAfterS = Number(r.headers.get("retry-after")) || 1;
+        console.log(label, "LLM HTTP", r.status, (await r.text()).slice(0, 200));
+      }
+    } catch (e) {
+      console.log(label, "LLM error", String(e));
+    }
+    const waitMs = Math.min(retryAfterS, 2) * 1000;
+    if (!shouldRetry(status, attempt, left() - waitMs, 3_000 + reserveMs)) return null;
+    await sleep(waitMs);
+  }
+}
+
+/** Primary model, then the backup provider (free GLM), then Workers AI, all inside the answer budget. */
 async function askLLM(env: Env, messages: Array<{ role: string; content: string }>, start: number): Promise<string> {
   const left = () => remaining(start, ANSWER_BUDGET_MS, now());
+  const backup = backupOf(env);
+  const aiReserve = env.AI ? FALLBACK_RESERVE_MS : 1_000;
   if (env.LLM_BASE_URL && env.LLM_API_KEY && env.LLM_MODEL) {
-    for (let attempt = 0; ; attempt++) {
-      const callMs = Math.min(12_000, left() - (env.AI ? FALLBACK_RESERVE_MS : 1_000));
-      if (callMs < 3_000) break;
-      let status: number | null = null;
-      let retryAfterS = 1;
-      try {
-        const r = await fetch(`${env.LLM_BASE_URL.replace(/\/$/, "")}/chat/completions`, {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${env.LLM_API_KEY}` },
-          body: JSON.stringify({ model: env.LLM_MODEL, messages }),
-          signal: AbortSignal.timeout(callMs),
-        });
-        status = r.status;
-        if (r.ok) {
-          const j: any = await r.json();
-          const c = j?.choices?.[0]?.message?.content;
-          if (typeof c === "string" && c.trim()) return c.trim();
-          status = 502; // empty answer: worth one more try
-        } else {
-          retryAfterS = Number(r.headers.get("retry-after")) || 1;
-          console.log("primary LLM HTTP", r.status, (await r.text()).slice(0, 200));
-        }
-      } catch (e) {
-        console.log("primary LLM error", String(e));
-      }
-      const waitMs = Math.min(retryAfterS, 2) * 1000;
-      if (!shouldRetry(status, attempt, left() - waitMs, 3_000 + (env.AI ? FALLBACK_RESERVE_MS : 1_000))) break;
-      await sleep(waitMs);
-    }
+    const c = await askOpenAI("primary", { base: env.LLM_BASE_URL, key: env.LLM_API_KEY, model: env.LLM_MODEL }, messages, left, aiReserve + (backup ? BACKUP_RESERVE_MS : 0));
+    if (c) return c;
+  }
+  if (backup) {
+    const c = await askOpenAI("backup", backup, messages, left, aiReserve);
+    if (c) return c;
   }
   if (env.AI && left() > 2_000) {
     try {
@@ -314,7 +339,7 @@ async function ensureSchema(env: Env) {
   schemaReady = true;
 }
 
-const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? ""];
+const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? ""];
 
 async function nextRev(env: Env): Promise<number> {
   const r = await env.DB.prepare("INSERT INTO kv (k, v) VALUES ('mem_rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1 RETURNING v").first<{ v: string }>();

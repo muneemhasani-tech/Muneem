@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EDGE_SYSTEM, buildMessages, cleanText, detectVentures, edgeSystem, parseMemoryCommand, pickFacts, profileFor, redactSecrets, slugify, validSlug, agoText, brainAlive, extractOwner, heldText, isHoldReply, laptopOnline, route, safeEqual, shouldRetry, splitMessage, statusText } from "../src/logic";
+import { backupOf, ZAI_BASE_URL, EDGE_SYSTEM, buildMessages, cleanText, detectVentures, edgeSystem, parseMemoryCommand, pickFacts, profileFor, redactSecrets, slugify, validSlug, agoText, brainAlive, extractOwner, heldText, isHoldReply, laptopOnline, route, safeEqual, shouldRetry, splitMessage, statusText } from "../src/logic";
 
 const upd = (from: number, chat: number, type: string, text?: string, extra: Record<string, unknown> = {}) => ({
   update_id: 1,
@@ -159,5 +159,18 @@ describe("ventures and shared memory (same rules as the laptop)", () => {
   it("cleans text and redacts secrets", () => {
     expect(cleanText("a\u0000b  \n c", 10)).not.toContain("\u0000");
     expect(redactSecrets("token abc123secret here", ["abc123secret"])).not.toContain("abc123secret");
+  });
+});
+
+describe("backup provider (free GLM on Z.ai)", () => {
+  it("is off without a key and defaults to Z.ai's free GLM-4.7-Flash with one", () => {
+    expect(backupOf({})).toBeNull();
+    expect(backupOf({ BACKUP_LLM_API_KEY: "  " })).toBeNull();
+    expect(backupOf({ BACKUP_LLM_API_KEY: " k1 " })).toEqual({ base: ZAI_BASE_URL, key: "k1", model: "glm-4.7-flash" });
+  });
+  it("takes another https base and model, and refuses plain http outside this machine", () => {
+    expect(backupOf({ BACKUP_LLM_API_KEY: "k", BACKUP_LLM_BASE_URL: "https://x.example/v1/", BACKUP_LLM_MODEL: "m" })).toEqual({ base: "https://x.example/v1", key: "k", model: "m" });
+    expect(backupOf({ BACKUP_LLM_API_KEY: "k", BACKUP_LLM_BASE_URL: "http://x.example/v1" })).toBeNull();
+    expect(backupOf({ BACKUP_LLM_API_KEY: "k", BACKUP_LLM_BASE_URL: "http://127.0.0.1:8799/zai" })?.base).toBe("http://127.0.0.1:8799/zai");
   });
 });

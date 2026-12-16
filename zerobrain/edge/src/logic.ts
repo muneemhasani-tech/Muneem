@@ -319,3 +319,15 @@ export function safeEqual(a: string, b: string): boolean {
   for (let i = 0; i < n; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return diff === 0;
 }
+
+export const ZAI_BASE_URL = "https://api.z.ai/api/paas/v4";
+export const ZAI_FREE_MODEL = "glm-4.7-flash";
+
+/** The backup provider (free GLM on Z.ai by default), or null when its key is empty or its address is not https. */
+export function backupOf(env: { BACKUP_LLM_BASE_URL?: string; BACKUP_LLM_API_KEY?: string; BACKUP_LLM_MODEL?: string }): { base: string; key: string; model: string } | null {
+  const key = (env.BACKUP_LLM_API_KEY || "").trim();
+  if (!key) return null;
+  const base = (env.BACKUP_LLM_BASE_URL || "").trim().replace(/\/+$/, "") || ZAI_BASE_URL;
+  if (!/^https:\/\//.test(base) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(base)) return null;
+  return { base, key, model: (env.BACKUP_LLM_MODEL || "").trim() || ZAI_FREE_MODEL };
+}
