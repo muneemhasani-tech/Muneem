@@ -6,6 +6,7 @@ use crate::llm::{ChatRequest, LlmProvider, Message, ToolSpec};
 use crate::tools::{truncate, Tool};
 use anyhow::Result;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const MAX_TOOL_ITERATIONS: usize = 5;
@@ -17,6 +18,18 @@ pub struct Agent {
     secrets: Vec<String>,
     broker: Arc<Broker>,
     history: Mutex<Vec<Message>>,
+    /// Messages the owner sends while a chat turn is running (see `try_steer`).
+    steer: Mutex<Steer>,
+    /// Set by /stop: every run ends at its next step until /resume.
+    stopped: AtomicBool,
+}
+
+/// Steering: while an owner chat turn runs, new plain messages join it at the next step instead of waiting.
+#[derive(Default)]
+struct Steer {
+    open: bool,
+    queue: Vec<String>,
+    applied: Vec<String>,
 }
 
 /// The agent's answer when a request belongs to Claude Code. It replaces the separate triage call:
@@ -72,11 +85,37 @@ impl Agent {
     }
 
     pub fn with_broker(llm: Arc<dyn LlmProvider>, tools: Vec<Arc<dyn Tool>>, secrets: Vec<String>, broker: Arc<Broker>) -> Agent {
-        Agent { llm, tools, secrets, broker, history: Mutex::new(Vec::new()) }
+        Agent { llm, tools, secrets, broker, history: Mutex::new(Vec::new()), steer: Mutex::new(Steer::default()), stopped: AtomicBool::new(false) }
     }
 
     pub fn broker(&self) -> &Arc<Broker> {
         &self.broker
+    }
+
+    /// Add the owner's new message to the chat turn that is running now. False when no turn is running
+    /// (the caller then handles it as a new message).
+    pub fn try_steer(&self, text: &str) -> bool {
+        let mut s = self.steer.lock().unwrap();
+        if !s.open || s.queue.len() >= 5 {
+            return false;
+        }
+        s.queue.push(text.chars().take(1200).collect());
+        true
+    }
+
+    /// Messages that arrived after the turn's last step: they become new turns.
+    pub fn take_late_steer(&self) -> Vec<String> {
+        std::mem::take(&mut self.steer.lock().unwrap().queue)
+    }
+
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+    pub fn resume(&self) {
+        self.stopped.store(false, Ordering::SeqCst);
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
     }
 
     /// Run a call the owner approved via `/approve CAP-n` (exactly the call that was shown to them).
@@ -123,10 +162,25 @@ impl Agent {
 
     async fn turn(&self, user_text: &str, context: &str, allow_delegate: bool) -> Result<Turn> {
         let prior = self.history.lock().unwrap().clone();
-        let (answer, _) = self.run(user_text, context, prior, Origin::Owner, allow_delegate).await?;
+        {
+            let mut s = self.steer.lock().unwrap();
+            s.open = true;
+            s.applied.clear();
+        }
+        let r = self.run_with(user_text, context, prior, Origin::Owner, allow_delegate, true).await;
+        let applied = {
+            let mut s = self.steer.lock().unwrap();
+            s.open = false;
+            std::mem::take(&mut s.applied)
+        };
+        let (answer, _) = r?;
         let delegate = allow_delegate && is_delegate(&answer);
         let mut h = self.history.lock().unwrap();
-        h.push(Message::new("user", user_text));
+        let mut asked = user_text.to_string();
+        for a in &applied {
+            asked.push_str(&format!("\n{a}"));
+        }
+        h.push(Message::new("user", &asked));
         h.push(Message::new("assistant", if delegate { "(sent to Claude Code)" } else { &answer }));
         let n = h.len();
         if n > HISTORY_MESSAGES {
@@ -142,7 +196,14 @@ impl Agent {
     }
 
     async fn run(&self, user_text: &str, context: &str, prior: Vec<Message>, origin: Origin, allow_delegate: bool) -> Result<(String, usize)> {
+        self.run_with(user_text, context, prior, origin, allow_delegate, false).await
+    }
+
+    async fn run_with(&self, user_text: &str, context: &str, prior: Vec<Message>, origin: Origin, allow_delegate: bool, steerable: bool) -> Result<(String, usize)> {
         use crate::agent_guard as g;
+        if self.is_stopped() {
+            return Ok((g::STOPPED.to_string(), 0));
+        }
         use std::collections::{HashMap, HashSet};
         let mut approvals: Vec<String> = Vec::new();
         let mut tainted = false; // set once a tool returned attacker-controlled text; lasts for the rest of this turn
@@ -151,7 +212,7 @@ impl Agent {
         msgs.extend(prior);
         msgs.push(Message::new("user", user_text));
         // small-model guards: each nudge is said once per turn
-        let (mut empty_nudged, mut call_nudged, mut repeat_nudged) = (false, false, false);
+        let (mut empty_nudged, mut call_nudged, mut repeat_nudged, mut announce_nudged) = (false, false, false, false);
         let mut repeats: HashMap<(String, String), (String, usize)> = HashMap::new();
         let mut made: HashSet<(String, String)> = HashSet::new();
         let mut findings: Vec<(String, String)> = Vec::new();
@@ -172,6 +233,24 @@ impl Agent {
             answer
         };
         loop {
+            if self.is_stopped() {
+                return Ok((finish(g::STOPPED.to_string(), &approvals, memory_saved, false), rounds));
+            }
+            // steering: what the owner sent since the last step joins the conversation now
+            if steerable && model_calls > 0 {
+                let added: Vec<String> = {
+                    let mut s = self.steer.lock().unwrap();
+                    let q = std::mem::take(&mut s.queue);
+                    s.applied.extend(q.iter().cloned());
+                    q
+                };
+                if !added.is_empty() {
+                    msgs.push(Message::new("user", &format!("{}\n{}", g::STEER_PREFIX, added.join("\n"))));
+                    // a new instruction earns a fresh budget for nudges
+                    empty_nudged = false;
+                    announce_nudged = false;
+                }
+            }
             if rounds >= MAX_TOOL_ITERATIONS || model_calls >= MAX_TOOL_ITERATIONS + 4 {
                 // out of steps: ask once for words only, from what was found
                 msgs.push(Message::new("user", g::FINAL_NUDGE));
@@ -228,7 +307,18 @@ impl Agent {
                     }
                     let answer = g::summarize_findings(&findings).unwrap_or_else(|| g::NO_ANSWER.to_string());
                     return Ok((finish(answer, &approvals, memory_saved, false), rounds));
+                } else if !announce_nudged && rounds == 0 && !specs.is_empty() && g::only_announces(&text) {
+                    // "Let me check that now." with no call: ask once for the call or the answer
+                    announce_nudged = true;
+                    msgs.push(Message::new("assistant", &text));
+                    msgs.push(Message::new("user", g::ANNOUNCE_NUDGE));
+                    continue;
                 } else {
+                    // the owner may have added something while this answer was being written: answer that too
+                    if steerable && !self.steer.lock().unwrap().queue.is_empty() && model_calls < MAX_TOOL_ITERATIONS + 4 {
+                        msgs.push(Message::new("assistant", &text));
+                        continue;
+                    }
                     return Ok((finish(text, &approvals, memory_saved, cut), rounds));
                 }
             }

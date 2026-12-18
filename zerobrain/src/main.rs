@@ -199,6 +199,40 @@ async fn main() -> Result<()> {
     let mut backoff = 1u64;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
+    // One worker answers messages in order; the poll loop keeps reading meanwhile, so /stop works at once and
+    // plain messages sent while an answer is being worked on join that answer (steering).
+    let (work_tx, mut work_rx) = tokio::sync::mpsc::unbounded_channel::<zerobrain::telegram::Incoming>();
+    {
+        let (daemon, busy_since) = (daemon.clone(), busy_since.clone());
+        tokio::spawn(async move {
+            let mut later: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+            loop {
+                let m = match later.pop_front() {
+                    Some(t) => zerobrain::telegram::Incoming { text: t, forwarded: false, edited: false, media: None, callback: None },
+                    None => match work_rx.recv().await {
+                        Some(m) => m,
+                        None => return,
+                    },
+                };
+                busy_since.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::SeqCst);
+                if m.forwarded {
+                    // someone else's words: refused, never acted on (the cloud Worker does the same)
+                    daemon.handle_forwarded().await;
+                } else if let Some(kind) = m.media.as_deref().filter(|_| m.text.trim().is_empty()) {
+                    daemon.reply_pub(&format!("I can't open a {} yet. Please type what you need.", zerobrain::telegram::media_name(kind))).await;
+                } else {
+                    if let Some(kind) = &m.media {
+                        daemon.reply_pub(&format!("(I can't see the attached {}; answering your caption only.)", zerobrain::telegram::media_name(kind))).await;
+                    }
+                    daemon.handle_text(&m.text).await;
+                }
+                // messages that arrived after the answer's last step become their own turns
+                later.extend(daemon.agent.take_late_steer());
+                busy_since.store(0, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+
     loop {
         let offset = state.lock().unwrap().update_offset;
         tokio::select! {
@@ -214,22 +248,20 @@ async fn main() -> Result<()> {
                             s.save().ok();
                         }
                         if let Some(m) = extract(&u, user) {
-                            busy_since.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::SeqCst);
                             if let Some(id) = &m.callback {
                                 tg.answer_callback(id).await;
                             }
-                            if m.forwarded {
-                                // someone else's words: refused, never acted on (the cloud Worker does the same)
-                                daemon.handle_forwarded().await;
-                            } else if let Some(kind) = m.media.as_deref().filter(|_| m.text.trim().is_empty()) {
-                                daemon.reply_pub(&format!("I can't open a {} yet. Please type what you need.", zerobrain::telegram::media_name(kind))).await;
+                            let text = m.text.trim();
+                            let plain = !m.forwarded && m.media.is_none() && m.callback.is_none() && !text.is_empty();
+                            let first = text.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("").to_lowercase();
+                            if plain && first == "/stop" {
+                                let d = daemon.clone();
+                                tokio::spawn(async move { d.stop_all().await });
+                            } else if plain && !text.starts_with('/') && daemon.agent.try_steer(text) {
+                                daemon.reply_pub("➕ Got it, I'm adding that to what I'm working on.").await;
                             } else {
-                                if let Some(kind) = &m.media {
-                                    daemon.reply_pub(&format!("(I can't see the attached {}; answering your caption only.)", zerobrain::telegram::media_name(kind))).await;
-                                }
-                                daemon.handle_text(&m.text).await;
+                                let _ = work_tx.send(m);
                             }
-                            busy_since.store(0, std::sync::atomic::Ordering::SeqCst);
                         }
                     }
                 }

@@ -54,6 +54,9 @@ pub struct Executor {
     pub ledger: Arc<Ledger>,
     /// Only one Claude job at a time (cost, file contention, predictability).
     pub gate: tokio::sync::Semaphore,
+    /// Process group of the Claude Code run in progress, so /stop can end it.
+    running: Mutex<Option<u32>>,
+    halted: std::sync::atomic::AtomicBool,
 }
 
 fn kill_group(pid: u32) {
@@ -68,7 +71,7 @@ fn tail(s: &str, n: usize) -> String {
 
 impl Executor {
     pub fn new(cfg: Arc<Config>, bridge: Arc<dyn MemoryBridge>, state: Arc<Mutex<State>>, ledger: Arc<Ledger>) -> Executor {
-        Executor { cfg, bridge, state, ledger, gate: tokio::sync::Semaphore::new(1) }
+        Executor { cfg, bridge, state, ledger, gate: tokio::sync::Semaphore::new(1), running: Mutex::new(None), halted: std::sync::atomic::AtomicBool::new(false) }
     }
 
     async fn fail(&self, id: &str, why: &str) -> Result<()> {
@@ -177,6 +180,7 @@ impl Executor {
             Err(e) => Err(format!("could not start '{}': {e}", self.cfg.claude_bin)),
             Ok(mut child) => {
                 let pid = child.id().unwrap_or(0);
+                *self.running.lock().unwrap() = Some(pid);
                 // Read the pipes in tasks and wait for the *process* (not pipe EOF): a background
                 // child that inherited stdout would otherwise hold us until it exits.
                 let mut so = child.stdout.take();
@@ -200,7 +204,10 @@ impl Executor {
                 if pid != 0 {
                     kill_group(pid);
                 }
+                *self.running.lock().unwrap() = None;
+                let stopped = self.halted.swap(false, std::sync::atomic::Ordering::SeqCst);
                 match waited {
+                    _ if stopped => Err("stopped by you (/stop)".to_string()),
                     Err(_) => Err(format!("timed out after {}s (process group killed)", self.cfg.claude_timeout_secs)),
                     Ok(Err(e)) => Err(format!("wait failed: {e}")),
                     Ok(Ok(status)) => {
@@ -257,6 +264,19 @@ impl Executor {
     }
 
     /// Crash recovery: tasks we were running when the daemon died become FAILED.
+    /// /stop: end the Claude Code run in progress (its whole process group). True if one was running.
+    pub fn stop_running(&self) -> bool {
+        let pid = *self.running.lock().unwrap();
+        match pid {
+            Some(p) if p != 0 => {
+                self.halted.store(true, std::sync::atomic::Ordering::SeqCst);
+                kill_group(p);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub async fn recover(&self) -> Result<Vec<String>> {
         let ids: Vec<String> = self.state.lock().unwrap().spawned.iter().cloned().collect();
         let mut failed = Vec::new();

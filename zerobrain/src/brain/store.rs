@@ -532,6 +532,15 @@ fn names(s: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Names, places and numbers in `old` that `new` leaves out. A model rewriting a fact may not silently lose them.
+pub fn dropped_details(old: &str, new: &str) -> Vec<String> {
+    let (nn, nm) = (numbers(new), names(&format!("x {new}")));
+    let new_low = new.to_lowercase();
+    let mut out: Vec<String> = numbers(old).into_iter().filter(|n| !nn.contains(n)).collect();
+    out.extend(names(&format!("x {old}")).into_iter().filter(|n| !nm.contains(n) && !new_low.contains(n.as_str())));
+    out
+}
+
 /// ("subject", "attribute", "value") when the fact states a single-valued attribute.
 fn claim(text: &str) -> Option<(String, &'static str, String)> {
     let low = text.to_lowercase();
@@ -917,6 +926,14 @@ mod tests {
         assert_eq!(claim("Rahim works for MRA. He started in May"), Some(("rahim".into(), "works at", "mra".into())));
         assert_eq!(claim("Buy milk"), None);
         assert_eq!(claim("lives in Dhaka"), None, "no subject");
+    }
+
+
+    #[test]
+    fn dropped_details_spots_lost_names_places_and_numbers() {
+        assert_eq!(dropped_details("Rahim's phone is 01711000000, office in Banani", "Rahim's phone is 01711000000"), vec!["banani".to_string()]);
+        assert_eq!(dropped_details("Meeting on 12 Jan with Karim", "Meeting with Karim"), vec!["12".to_string(), "jan".to_string()]);
+        assert!(dropped_details("Plot in Purbachal, 5 katha", "Plot in Purbachal, 5 katha, south facing").is_empty());
     }
 
 }

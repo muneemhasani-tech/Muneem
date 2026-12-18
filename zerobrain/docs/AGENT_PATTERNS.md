@@ -84,7 +84,7 @@ models, and the exact model name `glm-4.7-flash` should be checked against Z.ai'
 
 ## Stress test against Sentient (added 2026-12-18)
 
-Sentient (github.com/sentient-agi/sentient-agent, commit e6d599c) is AGPL-3.0, so none of its code is copied here. We read its agent loop and its test suite, wrote the same failure cases against ZeroBrain in `tests/sentient_parity.rs`, and fixed what failed in our own code. Sentient itself was not run.
+Sentient (github.com/existence-master/Sentient, commit e6d599c) is AGPL-3.0, so none of its code is copied here. We read its agent loop and its test suite, wrote the same failure cases against ZeroBrain in `tests/sentient_parity.rs`, and fixed what failed in our own code. Sentient itself was not run.
 
 Before the fixes 17 of 21 cases failed; now all 23 pass (two added for watches).
 

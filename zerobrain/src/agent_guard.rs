@@ -20,6 +20,21 @@ pub const NOT_RUN: &str = "I tried to use one of my tools, but the step didn't g
 pub const CUT_OFF_NOTE: &str = "(My reply was cut off by the length limit. Say \"continue\" for the rest.)";
 pub const MEMORY_CORRECTION: &str = "(Correction: that was not saved to memory. Say \"remember ...\" and I'll save it.)";
 
+pub const ANNOUNCE_NUDGE: &str = "You said you would do something but made no tool call. If one of your tools can do it, call it now; otherwise give the owner the answer now.";
+pub const STOPPED: &str = "⏹ Stopped, as you asked. Nothing more runs until you send /resume.";
+pub const STEER_PREFIX: &str = "(The owner added this while you were working. Take it into account from here on:)";
+
+/// A short reply that only promises an action ("Let me check that now.") instead of doing it or answering.
+pub fn only_announces(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    if t.is_empty() || t.chars().count() > 160 || t.contains('?') || t.contains('\n') {
+        return false;
+    }
+    let starts = ["let me ", "i'll ", "i will ", "i'm going to ", "i am going to ", "one moment", "give me a moment", "hold on", "sure, i'll ", "ok, i'll ", "okay, i'll ", "sure, let me ", "ok, let me ", "okay, let me "];
+    let verbs = ["check", "search", "look", "find", "fetch", "open", "read", "run", "pull up", "get ", "see ", "browse"];
+    starts.iter().any(|p| t.starts_with(p)) && verbs.iter().any(|v| t.contains(v)) && !t.contains("can't") && !t.contains("cannot")
+}
+
 pub fn written_call_nudge(name: &str) -> String {
     format!("You wrote the {name} call out as text, so it did not run and the owner can't use it. Make the tool call itself now, or answer the owner in plain words.")
 }
@@ -394,7 +409,7 @@ pub fn claims_memory_save(answer: &str) -> bool {
 /// True when a tool result reports a failure (the agent writes those as `error: ...` / `denied ...`).
 pub fn is_failure(out: &str) -> bool {
     let o = out.trim_start().to_lowercase();
-    o.starts_with("error") || o.starts_with("denied") || o.starts_with("queued for owner approval")
+    o.starts_with("error") || o.starts_with("denied") || o.starts_with("not saved") || o.starts_with("queued for owner approval")
 }
 
 #[cfg(test)]
@@ -477,3 +492,19 @@ mod tests {
         assert!(!claims_memory_save("Your car is blue."));
     }
 }
+
+#[cfg(test)]
+mod announce_tests {
+    use super::only_announces;
+    #[test]
+    fn spots_a_promise_without_an_answer() {
+        assert!(only_announces("Let me check that for you now."));
+        assert!(only_announces("Sure, I'll look it up."));
+        assert!(only_announces("One moment, searching for the price."));
+        assert!(!only_announces("Let me know if you want more."), "a closing line is an answer");
+        assert!(!only_announces("Dhaka is 6 hours ahead of London."));
+        assert!(!only_announces("I'll need your email address. What is it?"));
+        assert!(!only_announces("Let me be honest: I can't check live prices."));
+    }
+}
+

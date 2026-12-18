@@ -243,6 +243,9 @@ impl Daemon {
 
     /// Fire due, enabled schedules. The day is marked before the run so a crash or slow run can't repeat it.
     pub async fn tick_skills(self: &Arc<Self>) {
+        if self.agent.is_stopped() {
+            return;
+        }
         let now = Utc::now();
         let due: Vec<String> = {
             let reg = self.skills.lock().unwrap();

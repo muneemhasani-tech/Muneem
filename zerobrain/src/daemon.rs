@@ -59,7 +59,7 @@ pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
 const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
@@ -269,7 +269,14 @@ impl Daemon {
             None => (text, ""),
         };
         let cmd_l = cmd.split('@').next().unwrap_or(cmd).to_lowercase();
+        if self.agent.is_stopped()
+            && !matches!(cmd_l.as_str(), "/resume" | "/stop" | "/status" | "/help" | "/start" | "/memory" | "/usage" | "/tasks" | "/jobs" | "/cancel" | "/deny" | "/forget" | "/remember")
+        {
+            return self.reply("⏹ I'm stopped, so I won't act on that. /resume to carry on.").await;
+        }
         match cmd_l.as_str() {
+            "/stop" => return self.stop_all().await,
+            "/resume" => return self.resume_all().await,
             "/start" | "/help" => return self.reply(&format!("{HELP}{CLOUD_HELP}")).await,
             "/status" => {
                 let t = crate::tools::status::StatusTool { bridge: self.bridge.clone(), scheduler: self.scheduler.clone() };
@@ -570,6 +577,10 @@ impl Daemon {
                     }
                 }
                 Action::SpawnClaude { id, key } => {
+                    if self.agent.is_stopped() {
+                        self.unclaim(&key); // stays PENDING_CLAUDE until /resume
+                        continue;
+                    }
                     if let HeavyDecision::Defer(why) = self.ledger.decide_heavy(&self.limits()) {
                         self.unclaim(&key); // stays PENDING_CLAUDE; re-checked on every pass
                         self.tell_deferred(&id, &why).await;
@@ -799,8 +810,44 @@ impl Daemon {
         }
     }
 
+    fn stop_flag(&self) -> std::path::PathBuf {
+        self.cfg.data_dir.join("stopped")
+    }
+
+    /// Restore a /stop that was in force before a restart.
+    pub fn load_stop(&self) {
+        if self.stop_flag().exists() {
+            self.agent.stop();
+        }
+    }
+
+    /// /stop: code, not a model call. Ends the chat turn and the Claude Code run in progress at their next step,
+    /// and pauses reminders, watches, skills, teaching and the tidy until /resume (also across restarts).
+    pub async fn stop_all(self: &Arc<Self>) {
+        self.agent.stop();
+        let _ = std::fs::write(self.stop_flag(), Utc::now().to_rfc3339());
+        let claude = self.executor.stop_running();
+        self.store.log("stopped", MemOrigin::Owner, "owner sent /stop", true);
+        self.reply(&format!(
+            "⏹ Stopped everything{}. Reminders, page watches, skills and teaching are paused, and nothing new starts.\n/resume to carry on.",
+            if claude { ", including the Claude Code job that was running" } else { "" }
+        ))
+        .await;
+    }
+
+    async fn resume_all(&self) {
+        let was = self.agent.is_stopped();
+        self.agent.resume();
+        let _ = std::fs::remove_file(self.stop_flag());
+        self.rearm.notify_one();
+        self.reply(if was { "▶️ Back on. Reminders and watches that came due while I was stopped will run once now." } else { "I wasn't stopped." }).await;
+    }
+
     /// Merge repeated facts and settle contradictions (newer wins). Tells the owner only when something changed.
     pub fn nightly_tidy(self: &Arc<Self>) {
+        if self.agent.is_stopped() {
+            return; // /stop pauses schedules, watches, teaching and the tidy until /resume
+        }
         let d = self.clone();
         tokio::spawn(async move {
             match d.store.tidy_at(Utc::now()) {
@@ -817,6 +864,9 @@ impl Daemon {
     /// Deliver due jobs.
     /// Every 15 s: start today's teaching run when it is due.
     pub fn tick_teach(self: &Arc<Self>) {
+        if self.agent.is_stopped() {
+            return; // /stop pauses schedules, watches, teaching and the tidy until /resume
+        }
         if let Some(t) = self.teacher.get() {
             if t.take_due(Utc::now()) {
                 self.teach(false);
@@ -850,6 +900,9 @@ impl Daemon {
     /// Every 15 s: check the web watches that are due, in the background. No model is called; the owner hears
     /// only when a page's text changed (or once, when a page keeps failing).
     pub fn tick_watches(self: &Arc<Self>) {
+        if self.agent.is_stopped() {
+            return; // /stop pauses schedules, watches, teaching and the tidy until /resume
+        }
         use std::sync::atomic::Ordering;
         let due = self.scheduler.due_watches(Utc::now());
         if due.is_empty() || self.watching.swap(true, Ordering::SeqCst) {
@@ -880,6 +933,9 @@ impl Daemon {
     }
 
     pub async fn tick_scheduler(&self) {
+        if self.agent.is_stopped() {
+            return; // /stop pauses schedules, watches, teaching and the tidy until /resume
+        }
         match self.scheduler.tick(Utc::now()) {
             Ok(fired) => {
                 for (_, msg) in fired {
@@ -904,6 +960,7 @@ impl Daemon {
     }
 
     pub async fn boot(self: &Arc<Self>) -> Result<()> {
+        self.load_stop();
         if let Ok(doc) = load_retry(&*self.bridge).await {
             let mut st = self.state.lock().unwrap();
             st.release_stale(&doc);
