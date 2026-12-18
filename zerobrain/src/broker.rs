@@ -159,6 +159,14 @@ impl Broker {
         map.retain(|_, p| p.at.elapsed() < ttl);
     }
 
+    /// Would `check` allow this call straight away? Changes nothing (no approval is queued).
+    pub fn peek(&self, tool: &str, args: &Value, origin: Origin) -> Verdict {
+        match self.rules.get(tool) {
+            Some(r) if r.tier == Tier::Auto && (origin != Origin::Untrusted || r.untrusted_ok) && !(tool == "schedule_job" && args["op"].as_str() == Some("watch")) => Verdict::Allow,
+            _ => Verdict::Deny(format!("'{tool}' is not allowed straight away")),
+        }
+    }
+
     pub fn check(&self, tool: &str, args: &Value, origin: Origin) -> Verdict {
         let Some(rule) = self.rules.get(tool) else {
             return Verdict::Deny(format!("'{tool}' has no policy (default-deny)"));

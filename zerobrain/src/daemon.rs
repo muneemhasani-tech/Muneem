@@ -59,7 +59,7 @@ pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
 const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
@@ -156,6 +156,11 @@ impl Daemon {
         if !rest.is_empty() {
             text.push_str("\n\n");
             text.push_str(&rest);
+        }
+        let lessons = crate::syllabus::lessons_block(&self.store, query);
+        if !lessons.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&lessons);
         }
         if !grounding.is_empty() {
             text.push_str("
@@ -270,7 +275,7 @@ impl Daemon {
         };
         let cmd_l = cmd.split('@').next().unwrap_or(cmd).to_lowercase();
         if self.agent.is_stopped()
-            && !matches!(cmd_l.as_str(), "/resume" | "/stop" | "/status" | "/help" | "/start" | "/memory" | "/usage" | "/tasks" | "/jobs" | "/cancel" | "/deny" | "/forget" | "/remember")
+            && !matches!(cmd_l.as_str(), "/resume" | "/stop" | "/status" | "/help" | "/start" | "/memory" | "/usage" | "/tasks" | "/jobs" | "/cancel" | "/deny" | "/forget" | "/remember" | "/syllabus")
         {
             return self.reply("⏹ I'm stopped, so I won't act on that. /resume to carry on.").await;
         }
@@ -335,6 +340,16 @@ impl Daemon {
                     Ok(false) => format!("no fact named '{arg}' (see /memory)"),
                     Err(e) => format!("❌ {e}"),
                 };
+                return self.reply(&s).await;
+            }
+            "/syllabus" => {
+                let next = self.teacher.get().map_or(0, |t| t.state().syllabus_next);
+                let in_use: std::collections::BTreeSet<String> =
+                    self.store.list_facts().into_iter().filter_map(|f| f.slug.strip_prefix("lesson-").map(String::from)).collect();
+                let mut s = crate::syllabus::get().progress_text(next, &in_use);
+                if self.teacher.get().is_none() {
+                    s.push_str("\nTeaching starts once Claude Code and the cloud Worker are both set up (see docs/GO_LIVE.md).");
+                }
                 return self.reply(&s).await;
             }
             "/tidy" => {

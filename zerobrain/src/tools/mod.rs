@@ -25,6 +25,12 @@ pub trait Tool: Send + Sync {
     fn returns_untrusted(&self) -> bool {
         false
     }
+    /// True if calling it changes nothing anywhere (reading a page, a mail, a file, memory). When the model asks for
+    /// several such calls at once they run side by side (an idea from Sentient; our own code). Results still go back
+    /// in the order asked, and taint and the broker work exactly as if they had run one by one.
+    fn read_only(&self) -> bool {
+        false
+    }
 }
 
 pub const MAX_OUTPUT: usize = 8 * 1024;

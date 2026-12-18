@@ -17,6 +17,7 @@ pub mod skillrun;
 pub mod skills;
 pub mod state;
 pub mod swarm;
+pub mod syllabus;
 pub mod teach;
 pub mod telegram;
 pub mod tgformat;

@@ -49,3 +49,10 @@ cp ~/zerobrain.env.backup ~/Muneem/zerobrain/.env
 sudo systemctl start zerobrain
 ```
 Worker: `npx wrangler rollback -c wrangler.live.toml`.
+
+## New commands once it's live
+
+- `/stop` stops everything at once (the answer in progress, a running Claude Code job, reminders, watches and
+  teaching). `/resume` carries on. It stays stopped across a restart.
+- `/syllabus` shows which unit of the syllabus every model is being taught.
+- A message you send while it's working on an answer is added to that answer.

@@ -99,3 +99,26 @@ What changed:
 ## Gemini subscriptions (checked 2026-12-18)
 
 A Google AI Plus subscription does not raise Gemini API key limits, which is what ZeroBrain uses. Gemini CLI did not support AI Plus at all, and Antigravity CLI (its replacement since 18 June 2026) gives AI Plus the same weekly quota and model as the free plan. Driving a consumer sign-in from a bot is also a grey area in Google's terms. More Gemini for ZeroBrain means a paid Gemini API key (pay as you go) in `LLM_API_KEY`; the free GLM backup already covers a used-up quota.
+
+## Sentient's breakthroughs, and where each one lives in ZeroBrain (18 Dec 2026)
+
+Read from existence-master/Sentient (README, docs/ARCHITECTURE.md, ADRs 0001 to 0035). Our own code throughout.
+
+| Breakthrough | In ZeroBrain |
+|---|---|
+| Watchers that wake the model only on a change | page watches in `scheduler.rs` |
+| Nightly memory tidy (dreaming) | `MemoryStore::tidy_at`, /tidy |
+| Plans shown once before a long job | watch plans wait for /approve (`broker.rs`) |
+| Outside content marked in prompts | `agent_guard::mark_outside` |
+| Empty and announce-only nudges | `agent_guard`, `agent.rs` |
+| Steering: messages sent mid-answer are used | `Agent::try_steer`, poll loop in `main.rs` |
+| Stop everything, in code | /stop and /resume (`daemon.rs`, `agent.rs`, `executor.rs`) |
+| A memory update can't drop a name, place or number | `store::dropped_details`, `memory_write.rs` |
+| Read-only tools side by side | `Tool::read_only`, `agent.rs` |
+| Risk checks and approvals | `broker.rs` (stricter: default deny) |
+| Untrusted content can't send or remember | taint in `agent.rs` (stricter: refused, not held) |
+| Self-written skills | skill lessons and Claude Code teaching |
+| Not taken: lasting Allow rules (would loosen safety), undo windows (sends already wait for /approve) | |
+| Still to build: checkpoint and resume, an "about you" picture with reasons, hands-free voice | |
+
+The match against Sentient is in [ARENA.md](ARENA.md) and the syllabus in [SYLLABUS.md](SYLLABUS.md).

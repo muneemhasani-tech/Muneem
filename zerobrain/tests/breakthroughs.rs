@@ -201,3 +201,61 @@ async fn a_model_rewrite_of_a_memory_cannot_silently_drop_a_place_or_number() {
     t.call(json!({"op":"remember","name":"rahim","text":"Rahim lives in Gulshan","replace":true})).await.unwrap();
     assert_eq!(store.list_facts()[0].text, "Rahim lives in Gulshan");
 }
+
+// ---------------------------------------------------------------- read-only calls side by side
+
+struct Slow {
+    name: &'static str,
+    untrusted: bool,
+    read_only: bool,
+}
+#[async_trait]
+impl Tool for Slow {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: self.name.into(), description: "slow read".into(), parameters: json!({"type":"object","properties":{"x":{"type":"integer"}}}) }
+    }
+    fn returns_untrusted(&self) -> bool {
+        self.untrusted
+    }
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+    async fn call(&self, a: Value) -> anyhow::Result<String> {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        Ok(format!("{}:{}", self.name, a["x"]))
+    }
+}
+fn calls(list: &[(&str, &str)]) -> Message {
+    Message {
+        role: "assistant".into(),
+        tool_calls: list.iter().enumerate().map(|(i, (n, a))| ToolCall { id: format!("c{i}"), name: (*n).into(), arguments: (*a).into(), extra: None }).collect(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn several_read_only_calls_run_side_by_side_and_come_back_in_order() {
+    let llm = Arc::new(Script { replies: Mutex::new(vec![calls(&[("read_a", r#"{"x":1}"#), ("read_b", r#"{"x":2}"#), ("read_a", r#"{"x":3}"#)]), say("done")].into()), seen: Mutex::new(vec![]), agent: Default::default(), hook_at: 0, hook: None });
+    let b = Arc::new(Broker::empty().rule("read_a", Tier::Auto, true).rule("read_b", Tier::Auto, true));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(Slow { name: "read_a", untrusted: false, read_only: true }), Arc::new(Slow { name: "read_b", untrusted: false, read_only: true })];
+    let a = Agent::with_broker(llm.clone(), tools, vec![], b);
+    let t = std::time::Instant::now();
+    assert_eq!(a.respond("read all three", "").await.unwrap(), "done");
+    assert!(t.elapsed() < std::time::Duration::from_millis(800), "three 300 ms reads took {:?}", t.elapsed());
+    let seen = llm.seen.lock().unwrap();
+    let outs: Vec<String> = seen[1].messages.iter().filter(|m| m.role == "tool").map(|m| m.content.clone()).collect();
+    assert_eq!(outs, vec!["read_a:1", "read_b:2", "read_a:3"]);
+}
+
+#[tokio::test]
+async fn a_page_read_alongside_a_send_still_blocks_the_send() {
+    let llm = Arc::new(Script { replies: Mutex::new(vec![calls(&[("web_a", r#"{"x":1}"#), ("web_b", r#"{"x":2}"#), ("email_send", r#"{"x":3}"#)]), say("ok")].into()), seen: Mutex::new(vec![]), agent: Default::default(), hook_at: 0, hook: None });
+    let b = Arc::new(Broker::empty().rule("web_a", Tier::Auto, true).rule("web_b", Tier::Auto, true).rule("email_send", Tier::Auto, false));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(Slow { name: "web_a", untrusted: true, read_only: true }), Arc::new(Slow { name: "web_b", untrusted: true, read_only: true }), Arc::new(Slow { name: "email_send", untrusted: false, read_only: false })];
+    let a = Agent::with_broker(llm.clone(), tools, vec![], b);
+    a.respond("read these", "").await.unwrap();
+    let seen = llm.seen.lock().unwrap();
+    let outs: Vec<String> = seen[1].messages.iter().filter(|m| m.role == "tool").map(|m| m.content.clone()).collect();
+    assert!(outs[0].contains("web_a:1") && outs[1].contains("web_b:2"), "{outs:?}");
+    assert!(outs[2].starts_with("denied by policy"), "the send after a page read must be refused: {outs:?}");
+}

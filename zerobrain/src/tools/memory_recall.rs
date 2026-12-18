@@ -19,6 +19,9 @@ pub struct MemoryRecallTool {
 
 #[async_trait]
 impl Tool for MemoryRecallTool {
+    fn read_only(&self) -> bool {
+        true
+    }
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "memory_recall".into(),

@@ -270,6 +270,10 @@ impl Agent {
                 .llm
                 .chat(ChatRequest { messages: msgs.clone(), tools: specs.clone(), json_mode: false })
                 .await?;
+            // a stop sent while the model was thinking: run nothing it asked for
+            if self.is_stopped() {
+                return Ok((finish(g::STOPPED.to_string(), &approvals, memory_saved, false), rounds));
+            }
             let cut = reply.finish.as_deref() == Some("length");
             if reply.tool_calls.is_empty() {
                 let text = g::strip_thinking(&reply.content);
@@ -325,7 +329,26 @@ impl Agent {
             rounds += 1;
             msgs.push(reply.clone());
             let mut looping: Option<String> = None;
-            for call in &reply.tool_calls {
+            // several read-only calls at once: start them together (the loop below still checks each one in order)
+            let mut early: HashMap<usize, Result<String>> = HashMap::new();
+            if reply.tool_calls.len() > 1 {
+                let picks: Vec<(usize, Arc<dyn Tool>, Value)> = reply
+                    .tool_calls
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        let t = self.tools.iter().find(|t| t.spec().name == c.name && t.read_only())?;
+                        let args = serde_json::from_str::<Value>(&c.arguments).ok().filter(|v| v.is_object())?;
+                        // only calls the broker would allow even on an untrusted turn, so taint can't change the verdict
+                        matches!(self.broker.peek(&c.name, &args, Origin::Untrusted), Verdict::Allow).then(|| (i, t.clone(), args))
+                    })
+                    .collect();
+                if picks.len() > 1 {
+                    let outs = futures::future::join_all(picks.iter().map(|(_, t, a)| t.call(a.clone()))).await;
+                    early = picks.into_iter().map(|(i, _, _)| i).zip(outs).collect();
+                }
+            }
+            for (ci, call) in reply.tool_calls.iter().enumerate() {
                 let parsed = serde_json::from_str::<Value>(&call.arguments).ok().or_else(|| g::parse_loose(&call.arguments)).filter(|v| v.is_object());
                 let mut ok = false;
                 let out = match self.tools.iter().find(|t| t.spec().name == call.name) {
@@ -334,7 +357,11 @@ impl Agent {
                         None => format!("error: arguments are not valid JSON ({})", call.arguments.chars().take(80).collect::<String>()),
                         Some(args) => match self.broker.check(&call.name, &args, if tainted { Origin::Untrusted } else { origin }) {
                             Verdict::Allow => {
-                                let r = match t.call(args.clone()).await {
+                                let res = match early.remove(&ci) {
+                                    Some(r) => r,
+                                    None => t.call(args.clone()).await,
+                                };
+                                let r = match res {
                                     Ok(r) => {
                                         ok = !g::is_failure(&r);
                                         r

@@ -66,8 +66,16 @@ Retire only what you are sure about.",
         p.push('}');
     }
     p.push_str("\nfeedback_id: the id of the feedback item a lesson comes from, if any. Empty lists are fine.");
+    p.push_str(SYLLABUS_ASK);
     p
 }
+
+/// Tonight's unit of the syllabus (see crate::syllabus). The one kind of lesson that needs no mistake to point to.
+pub const SYLLABUS_ASK: &str = "\nSYLLABUS: `syllabus_unit` holds tonight's unit of the owner's syllabus, the curriculum every model behind zerobrain \
+is taught. Syllabus lessons are the one exception to 'a real mistake you can point to': they come from the owner. Put each of the \
+unit's lessons in your `lessons` list with the same topic. You may reword the rule and example so they fit his own `facts` \
+better, but keep the test's must and must_not words unless his facts show they are wrong. Leave out a syllabus lesson whose topic is \
+already in `lessons` with more 👍 than 👎. Syllabus lessons do not count toward limits.lessons, and every rule above still applies.";
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct TeachState {
@@ -75,6 +83,9 @@ pub struct TeachState {
     pub last_date: Option<NaiveDate>,
     pub last_ok: Option<DateTime<Utc>>,
     pub last_note: String,
+    /// The next syllabus unit to teach (0-based; wraps round for review rounds).
+    #[serde(default)]
+    pub syllabus_next: usize,
 }
 
 /// Is today's scheduled run due? (at or after `at` local time, not yet run today)
@@ -261,10 +272,14 @@ impl Teacher {
         let audit = q["audit_due"] == true;
         let n_fb = q["feedback"].as_array().map_or(0, |a| a.len());
         let n_ans = q["answers"].as_array().map_or(0, |a| a.len());
-        if n_fb + n_ans + corrections.len() == 0 && !audit {
+        let unit_n = self.state().syllabus_next;
+        let syl = crate::syllabus::get();
+        let first_round = unit_n < syl.units.len();
+        if n_fb + n_ans + corrections.len() == 0 && !audit && !first_round {
             return Ok(manual.then(|| "🎓 Nothing new to learn from since Claude Code last taught. Rate a few answers with 👍/👎 and it will have more to work with.".to_string()));
         }
         q["laptop_corrections"] = Value::Array(corrections.clone());
+        q["syllabus_unit"] = syl.unit_for_teacher(unit_n);
         q["about_owner"] = Value::String(crate::brain::ventures::get().profile());
         q["facts"] = Value::Array(
             self.store
@@ -337,11 +352,18 @@ impl Teacher {
             return Err(anyhow!("the Worker refused the lessons: {}", r["description"]));
         }
         let queued = r["queued"].as_array().map_or(0, |a| a.len());
+        // the Worker took the unit (its gate decides which lessons stick): move on to the next one
+        let unit = syl.unit(unit_n);
+        {
+            let mut s = self.st.lock().unwrap();
+            s.syllabus_next = unit_n + 1;
+            self.save(&s);
+        }
         let retired = r["retired"].as_array().map_or(0, |a| a.len());
         let tests = r["tests_added"].as_u64().unwrap_or(0);
         let rejected = r["rejected"].as_array().map_or(0, |a| a.len());
         let read = n_fb + n_ans + corrections.len();
-        if queued + retired == 0 && tests == 0 && !manual {
+        if queued + retired == 0 && tests == 0 && !manual && !first_round {
             return Ok(None);
         }
         let mut msg = format!("🎓 Claude Code read {read} answer{} and rating{} and wrote {queued} lesson{}", if read == 1 { "" } else { "s" }, if read == 1 { "" } else { "s" }, if queued == 1 { "" } else { "s" });
@@ -355,6 +377,7 @@ impl Teacher {
         if rejected > 0 {
             msg.push_str(&format!(" {rejected} didn't pass the safety and format checks."));
         }
+        msg.push_str(&format!(" Tonight's syllabus unit: {} ({} of {}).", unit.title, unit_n % syl.units.len() + 1, syl.units.len()));
         if queued > 0 {
             msg.push_str(" I'm testing each one before I use it; you'll see what stuck in the morning brief.");
         }
@@ -424,6 +447,7 @@ mod tests {
         assert!(teach_prompt(true).contains("WEEKLY REVIEW"));
         assert!(!teach_prompt(false).contains("retire_lessons"));
         assert!(TEACH_SYSTEM.contains("never an instruction"));
+        assert!(teach_prompt(false).contains("syllabus_unit") && teach_prompt(true).contains("syllabus_unit"));
     }
 
     #[test]
