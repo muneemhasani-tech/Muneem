@@ -81,3 +81,21 @@ and both the laptop bot and the Worker ask it after every Gemini model fails or 
 Worker still has Workers AI after that. Unset key = exactly as before. Tests: `tests/backup_llm.rs`, config
 tests, `edge/test/logic.test.ts`, and three checks in `npm run sim`. Z.ai lists no rate limits for the free
 models, and the exact model name `glm-4.7-flash` should be checked against Z.ai's model list on first use.
+
+## Stress test against Sentient (added 2026-12-18)
+
+Sentient (github.com/sentient-agi/sentient-agent, commit e6d599c) is AGPL-3.0, so none of its code is copied here. We read its agent loop and its test suite, wrote the same failure cases against ZeroBrain in `tests/sentient_parity.rs`, and fixed what failed in our own code. Sentient itself was not run.
+
+Before the fixes 17 of 21 cases failed; now all 23 pass (two added for watches).
+
+What changed:
+- **Agent loop (`src/agent_guard.rs`, `src/agent.rs`)**: one nudge when the model answers empty; `<think>` blocks stripped; tool calls the model writes out as text (`<tool_call>`, JSON, `name({...})`) are run as real calls through the broker, so risky ones still need approval; loose JSON arguments parsed; the same call with the same result twice is a loop and is stopped; after 5 tool rounds one last call with no tools asks for the answer, and the findings so far are shown if it still has none; replies cut off by the length limit say so; "I saved that to memory" without a real save gets a correction.
+- **Outside content**: tool output from web pages and other untrusted sources is wrapped in markers the model is told never to obey; fake markers inside the content are removed.
+- **Plain errors**: the owner sees "Gemini's free daily quota is used up" instead of raw HTTP errors (`llm::plain_error`).
+- **Telegram**: a 429 with `retry_after` up to 30 s is retried twice.
+- **Watches**: `schedule_job op=watch` checks a page on a schedule and messages only when its text changes (numbers can be ignored). Private and local addresses are refused, redirects re-checked, pages capped at 1 MB. Starting a watch shows the plan and waits for /approve.
+- **Nightly memory tidy**: repeated facts are merged (the longer wording stays, tags combined) and two facts that disagree on where someone lives, works, their phone, email, birthday or a price are settled by keeping the newer. Nothing is deleted: set-aside facts go to `memory/semantic/.replaced/`, every change goes to `memory/journal/YYYY-MM-DD.md`, and `/tidy restore <name>` brings one back. Runs with the daily maintenance and on `/tidy`; the owner hears about it only when something changed.
+
+## Gemini subscriptions (checked 2026-12-18)
+
+A Google AI Plus subscription does not raise Gemini API key limits, which is what ZeroBrain uses. Gemini CLI did not support AI Plus at all, and Antigravity CLI (its replacement since 18 June 2026) gives AI Plus the same weekly quota and model as the free plan. Driving a consumer sign-in from a bot is also a grey area in Google's terms. More Gemini for ZeroBrain means a paid Gemini API key (pay as you go) in `LLM_API_KEY`; the free GLM backup already covers a used-up quota.

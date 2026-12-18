@@ -24,6 +24,8 @@ pub struct Message {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
     pub tool_call_id: Option<String>,
+    /// Why the model stopped ("stop", "length", "tool_calls"), when the provider says. Never sent back.
+    pub finish: Option<String>,
 }
 
 impl Message {
@@ -91,4 +93,58 @@ pub fn is_quota_exhausted(e: &anyhow::Error) -> bool {
 /// `Some(seconds)` if this error (or anything it wraps) is a cold start.
 pub fn cold_start_of(e: &anyhow::Error) -> Option<u64> {
     e.chain().find_map(|c| c.downcast_ref::<ColdStart>()).map(|c| c.retry_after_secs)
+}
+
+/// One plain sentence for a model failure, saying what happened and what helps. The raw error (with the
+/// provider's reply in it) is for the log only. Unknown failures get a general sentence, never the raw text.
+pub fn plain_error(e: &anyhow::Error) -> String {
+    if is_quota_exhausted(e) {
+        return "The AI service's free limit for today is used up, and the backup didn't answer either. It resets within a day.".into();
+    }
+    let t = format!("{e:#}").to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    if has(&["401", "403", "invalid api key", "api key not valid", "invalid_api_key", "unauthorized", "permission denied", "incorrect api key"]) {
+        "The AI service refused my key. Check the API key in the bot's settings (.env).".into()
+    } else if has(&["insufficient_quota", "exceeded your current quota", "insufficient balance", "payment required", "402", "credit"]) {
+        "The AI service says the account is out of credits or quota.".into()
+    } else if has(&["500 ", "502 ", "503 ", "504 ", "(500", "(502", "(503", "(504", "overloaded", "server error"]) {
+        "The AI service had a problem on its side. Try again in a minute.".into()
+    } else if has(&["429", "throttled", "rate limit", "too many requests", "resource_exhausted"]) {
+        "The AI service is busy or rate limited right now. Try again in a minute.".into()
+    } else if has(&["timed out", "timeout", "deadline"]) {
+        "The AI service took too long to answer. Try again, or ask something shorter.".into()
+    } else if has(&["connection refused", "dns error", "failed to lookup", "error trying to connect", "error sending request", "connect error", "network is unreachable", "no route to host"]) {
+        "I can't reach the AI service right now (no internet, or the service is down).".into()
+    } else if has(&["404", "model_not_found", "not a valid model", "does not exist", "unknown model", "no such model", "name no model"]) {
+        "The AI service doesn't know the model name in the bot's settings (LLM_MODEL).".into()
+    } else if has(&["non-json", "no choices", "expected value", "eof while parsing"]) {
+        "The AI service sent back an answer I couldn't read. Try again.".into()
+    } else {
+        "Something went wrong talking to the AI service.".into()
+    }
+}
+
+#[cfg(test)]
+mod plain_error_tests {
+    use super::*;
+    use anyhow::anyhow;
+
+    #[test]
+    fn known_failures_become_plain_sentences_without_the_raw_reply() {
+        let cases = [
+            (anyhow!("LLM error 401 Unauthorized: {{\"error\":{{\"message\":\"API key not valid. sk-abc\"}}}}"), "key"),
+            (anyhow!("LLM throttled/unavailable (429 Too Many Requests) after retries"), "rate limited"),
+            (anyhow!("LLM throttled/unavailable (503 Service Unavailable) after retries"), "on its side"),
+            (anyhow!("LLM error 404 Not Found: model gemini-9 does not exist"), "model name"),
+            (anyhow!("error sending request for url (https://x): connection refused").context("LLM request failed"), "can't reach"),
+            (anyhow!("operation timed out").context("LLM request failed"), "too long"),
+            (anyhow::Error::new(QuotaExhausted).context("gemini quota used up for today"), "free limit"),
+            (anyhow!("something odd"), "Something went wrong"),
+        ];
+        for (e, want) in cases {
+            let p = plain_error(&e);
+            assert!(p.contains(want), "{e:#} -> {p}");
+            assert!(!p.contains("sk-abc") && !p.contains('{'), "raw text leaked: {p}");
+        }
+    }
 }

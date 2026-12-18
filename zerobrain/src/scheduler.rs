@@ -1,6 +1,8 @@
 //! Persistent jobs in `schedules.json`: recurring reminders (5-field cron or `every 15m`)
 //! and one-shot watches (file change, process exit). The file is the only state, so jobs
 //! survive restarts; a job missed while down fires once if it is at most CATCHUP late.
+//! A web watch (`watch_url`) checks a page on its schedule with no model call and tells the owner only when the
+//! page's text changed (idea from Sentient's script watchers; our own code).
 
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
@@ -16,6 +18,8 @@ pub enum JobKind {
     Reminder,
     WatchFile,
     WatchCmdExit,
+    /// Recurring: fetch a web page on `schedule`; tell the owner only when its text changed.
+    WatchUrl,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +38,114 @@ pub struct Job {
     pub baseline: Option<String>,
     pub created: DateTime<Utc>,
     pub last_checked: DateTime<Utc>,
+    /// WatchUrl: the page's text at the last check (cut), to say what changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_text: Option<String>,
+    /// WatchUrl: compare with digits masked, so a visitor counter or a clock does not count as a change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignore_numbers: bool,
+    /// WatchUrl: checks in a row that failed (the owner hears once, at 3).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failures: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+pub const MAX_WATCHES: usize = 20;
+pub const MIN_WATCH_GAP_MINUTES: i64 = 15;
+const WATCH_TEXT_CHARS: usize = 20_000;
+
+/// A URL a watch may fetch: http(s), and never this laptop or its home network.
+pub fn check_watch_url(url: &str) -> Result<()> {
+    let u = url.trim();
+    let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")).ok_or_else(|| anyhow!("a watch needs an http(s) address"))?;
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host_port.contains('@') {
+        return Err(anyhow!("addresses with a user name are not watched"));
+    }
+    let host = if let Some(h) = host_port.strip_prefix('[') { h.split(']').next().unwrap_or("") } else { host_port.split(':').next().unwrap_or("") }.to_lowercase();
+    let private = host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "0.0.0.0"
+        || host == "::1"
+        || host.starts_with("127.")
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("169.254.")
+        || host.starts_with("fc")
+        || host.starts_with("fd")
+        || host.starts_with("fe80")
+        || (host.starts_with("172.") && host.split('.').nth(1).and_then(|o| o.parse::<u8>().ok()).is_some_and(|o| (16..=31).contains(&o)))
+        || !host.contains('.') && !host.contains(':');
+    if private {
+        return Err(anyhow!("watches only look at public websites, not this computer or its network"));
+    }
+    Ok(())
+}
+
+/// The readable text of an HTML page: no scripts, styles or tags, one line per block, spaces collapsed.
+pub fn page_text(html: &str) -> String {
+    let mut s = html.to_string();
+    for tag in ["script", "style", "noscript", "svg", "head"] {
+        loop {
+            let lower = s.to_lowercase();
+            let Some(a) = lower.find(&format!("<{tag}")) else { break };
+            let close = format!("</{tag}>");
+            let end = lower[a..].find(&close).map_or(s.len(), |i| a + i + close.len());
+            s.replace_range(a..end, " ");
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    let mut tag = String::new();
+    for ch in s.chars() {
+        match (in_tag, ch) {
+            (false, '<') => {
+                in_tag = true;
+                tag.clear();
+            }
+            (true, '>') => {
+                in_tag = false;
+                let name: String = tag.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+                if ["p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "td", "th", "ul", "ol", "table"].contains(&name.as_str()) {
+                    out.push('\n');
+                } else {
+                    out.push(' ');
+                }
+            }
+            (true, c) => tag.push(c),
+            (false, c) => out.push(c),
+        }
+    }
+    let decoded = out.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'");
+    let lines: Vec<String> = decoded.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()).collect();
+    let text = lines.join("\n");
+    text.chars().take(WATCH_TEXT_CHARS).collect()
+}
+
+fn mask_digits(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect()
+}
+
+/// What changed between two page texts: lines added and removed (at most 5 each, cut to 200 chars).
+pub fn describe_change(old: &str, new: &str) -> String {
+    let old_lines: std::collections::HashSet<&str> = old.lines().collect();
+    let new_lines: std::collections::HashSet<&str> = new.lines().collect();
+    let cut = |l: &str| if l.chars().count() > 200 { format!("{}…", l.chars().take(200).collect::<String>()) } else { l.to_string() };
+    let added: Vec<String> = new.lines().filter(|l| !old_lines.contains(l)).take(5).map(|l| format!("➕ {}", cut(l))).collect();
+    let removed: Vec<String> = old.lines().filter(|l| !new_lines.contains(l)).take(5).map(|l| format!("➖ {}", cut(l))).collect();
+    let mut parts = added;
+    parts.extend(removed);
+    if parts.is_empty() {
+        "the page's text moved around (same lines, new order)".into()
+    } else {
+        parts.join("\n")
+    }
 }
 
 pub enum Sched {
@@ -169,7 +281,7 @@ impl Scheduler {
             Err(_) => Vec::new(),
         };
         jobs.retain(|j| {
-            let ok = j.kind != JobKind::Reminder || j.schedule.as_deref().is_some_and(|s| parse_schedule(s).is_ok());
+            let ok = !matches!(j.kind, JobKind::Reminder | JobKind::WatchUrl) || j.schedule.as_deref().is_some_and(|s| parse_schedule(s).is_ok());
             if !ok {
                 eprintln!("dropping job {} with invalid schedule", j.id);
             }
@@ -205,6 +317,16 @@ impl Scheduler {
                     return Err(anyhow!("watch_cmd_exit needs a numeric pid"));
                 }
             }
+            JobKind::WatchUrl => {
+                check_watch_url(target.unwrap_or(""))?;
+                let spec = schedule.ok_or_else(|| anyhow!("a watch needs a schedule, like 'every 1h'"))?;
+                if min_gap(spec, self.tz.local_minus_utc() / 60, now)? < Duration::minutes(MIN_WATCH_GAP_MINUTES) {
+                    return Err(anyhow!("a watch checks at most every {MIN_WATCH_GAP_MINUTES} minutes"));
+                }
+                if self.jobs.lock().unwrap().iter().filter(|j| j.kind == JobKind::WatchUrl).count() >= MAX_WATCHES {
+                    return Err(anyhow!("watch limit ({MAX_WATCHES}) reached; cancel some first"));
+                }
+            }
         }
         let mut jobs = self.jobs.lock().unwrap();
         if jobs.len() >= MAX_JOBS {
@@ -220,9 +342,69 @@ impl Scheduler {
             target: target.map(String::from),
             created: now,
             last_checked: now,
+            last_text: None,
+            ignore_numbers: false,
+            failures: 0,
         });
         self.persist(&jobs)?;
         Ok(id)
+    }
+
+    /// Like `add` for a web watch, with the option to ignore digits.
+    pub fn add_watch(&self, url: &str, schedule: &str, message: &str, ignore_numbers: bool, now: DateTime<Utc>) -> Result<String> {
+        let id = self.add(JobKind::WatchUrl, Some(schedule), message, Some(url.trim()), now)?;
+        if ignore_numbers {
+            let mut jobs = self.jobs.lock().unwrap();
+            if let Some(j) = jobs.iter_mut().find(|j| j.id == id) {
+                j.ignore_numbers = true;
+            }
+            self.persist(&jobs)?;
+        }
+        Ok(id)
+    }
+
+    /// Web watches whose next check is due (a missed check is made once, not once per missed slot).
+    pub fn due_watches(&self, now: DateTime<Utc>) -> Vec<Job> {
+        let jobs = self.jobs.lock().unwrap();
+        jobs.iter()
+            .filter(|j| j.kind == JobKind::WatchUrl)
+            .filter(|j| {
+                // the first check comes right away, to take the page's starting text
+                j.last_text.is_none() && j.failures == 0
+                    || j.schedule.as_deref().and_then(|s| parse_schedule(s).ok()).and_then(|s| s.next_after(j.last_checked, self.tz)).is_some_and(|n| n <= now)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Record a check's page text. Returns what changed, or None (first look, or nothing new).
+    pub fn record_watch(&self, id: &str, now: DateTime<Utc>, text: &str) -> Result<Option<String>> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(j) = jobs.iter_mut().find(|j| j.id == id) else { return Ok(None) };
+        let text: String = text.chars().take(WATCH_TEXT_CHARS).collect();
+        let changed = match &j.last_text {
+            None => None,
+            Some(old) => {
+                let same = if j.ignore_numbers { mask_digits(old) == mask_digits(&text) } else { *old == text };
+                (!same).then(|| describe_change(old, &text))
+            }
+        };
+        j.last_text = Some(text);
+        j.last_checked = now;
+        j.failures = 0;
+        self.persist(&jobs)?;
+        Ok(changed)
+    }
+
+    /// Record a failed check. Returns true exactly when the owner should hear about it (the 3rd failure in a row).
+    pub fn watch_failed(&self, id: &str, now: DateTime<Utc>) -> Result<bool> {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(j) = jobs.iter_mut().find(|j| j.id == id) else { return Ok(false) };
+        j.failures += 1;
+        j.last_checked = now;
+        let tell = j.failures == 3;
+        self.persist(&jobs)?;
+        Ok(tell)
     }
 
     pub fn list(&self) -> Vec<Job> {
@@ -279,6 +461,7 @@ impl Scheduler {
                         finished.push(j.id.clone());
                     }
                 }
+                JobKind::WatchUrl => {} // checked by the daemon (it needs the network): due_watches / record_watch
                 JobKind::WatchCmdExit => {
                     if !pid_alive(j.target.as_deref().unwrap_or("")) {
                         fired.push((j.id.clone(), format!("🏁 {}", j.message)));
@@ -305,6 +488,74 @@ mod tests {
 
     fn utc(y: i32, m: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(y, m, d, h, mi, 0).unwrap()
+    }
+
+    #[test]
+    fn a_web_watch_speaks_only_when_the_text_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Scheduler::load(dir.path(), 360, 10).unwrap();
+        let t0 = utc(2026, 12, 18, 10, 0);
+        let id = s.add_watch("https://example.com/price", "every 30m", "price of the flat", false, t0).unwrap();
+        assert_eq!(s.due_watches(t0).len(), 1, "first look right away");
+        assert_eq!(s.record_watch(&id, t0, "Flat A\nPrice 100").unwrap(), None, "first look only takes the baseline");
+        assert!(s.due_watches(t0 + Duration::minutes(10)).is_empty());
+        let t1 = t0 + Duration::minutes(31);
+        assert_eq!(s.due_watches(t1).len(), 1);
+        assert_eq!(s.record_watch(&id, t1, "Flat A\nPrice 100").unwrap(), None, "same text: quiet, no model, no message");
+        let t2 = t1 + Duration::minutes(31);
+        let change = s.record_watch(&id, t2, "Flat A\nPrice 90").unwrap().unwrap();
+        assert!(change.contains("➕ Price 90") && change.contains("➖ Price 100"), "{change}");
+        // survives a restart with its baseline
+        let s2 = Scheduler::load(dir.path(), 360, 10).unwrap();
+        assert_eq!(s2.record_watch(&id, t2 + Duration::hours(1), "Flat A\nPrice 90").unwrap(), None);
+        // a reminder tick never touches a watch
+        assert!(s2.tick(t2 + Duration::hours(5)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_watch_can_ignore_counters_and_clocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Scheduler::load(dir.path(), 0, 10).unwrap();
+        let t0 = utc(2026, 12, 18, 10, 0);
+        let id = s.add_watch("https://example.com", "every 1h", "news", true, t0).unwrap();
+        s.record_watch(&id, t0, "Headline\nViews 120 · updated 10:01").unwrap();
+        assert_eq!(s.record_watch(&id, t0 + Duration::hours(1), "Headline\nViews 455 · updated 11:02").unwrap(), None);
+        assert!(s.record_watch(&id, t0 + Duration::hours(2), "New headline\nViews 455 · updated 11:02").unwrap().is_some());
+    }
+
+    #[test]
+    fn watches_refuse_private_addresses_fast_schedules_and_too_many() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Scheduler::load(dir.path(), 0, 10).unwrap();
+        let t = utc(2026, 12, 18, 10, 0);
+        for bad in ["http://localhost:8080", "http://127.0.0.1/", "https://192.168.1.1", "http://10.0.0.2", "http://172.20.0.1", "file:///etc/passwd", "https://router", "http://[::1]/", "https://user@example.com"] {
+            assert!(s.add_watch(bad, "every 1h", "x", false, t).is_err(), "{bad}");
+        }
+        assert!(s.add_watch("http://172.40.0.1/", "every 1h", "x", false, t).is_ok(), "172.40 is public");
+        assert!(s.add_watch("https://example.com", "every 5m", "x", false, t).is_err(), "too often");
+        assert!(s.add_watch("https://example.com", "*/5 * * * *", "x", false, t).is_err(), "too often as cron");
+        for i in 0..MAX_WATCHES - 1 {
+            s.add_watch(&format!("https://example.com/{i}"), "every 1h", "x", false, t).unwrap();
+        }
+        assert!(s.add_watch("https://example.com/last", "every 1h", "x", false, t).is_err(), "limit");
+    }
+
+    #[test]
+    fn three_failed_checks_in_a_row_are_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Scheduler::load(dir.path(), 0, 10).unwrap();
+        let t = utc(2026, 12, 18, 10, 0);
+        let id = s.add_watch("https://example.com", "every 1h", "x", false, t).unwrap();
+        let tells: Vec<bool> = (0..5).map(|i| s.watch_failed(&id, t + Duration::hours(i)).unwrap()).collect();
+        assert_eq!(tells, vec![false, false, true, false, false]);
+        s.record_watch(&id, t + Duration::hours(6), "ok").unwrap();
+        assert_eq!(s.list()[0].failures, 0);
+    }
+
+    #[test]
+    fn page_text_keeps_words_and_drops_code() {
+        let html = "<html><head><title>T</title><script>var x=1</script></head><body><h1>Flat&nbsp;A</h1><p>Price <b>90</b> lakh</p><style>p{}</style><ul><li>2 beds</li></ul></body></html>";
+        assert_eq!(page_text(html), "Flat A\nPrice 90 lakh\n2 beds");
     }
 
     #[test]

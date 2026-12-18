@@ -50,6 +50,8 @@ pub struct Daemon {
     pub teacher: std::sync::OnceLock<Arc<crate::teach::Teacher>>,
     indexing: Arc<std::sync::atomic::AtomicBool>,
     pub calllog: Arc<crate::brain::calllog::CallLog>,
+    /// Web watches in flight (one pass at a time).
+    watching: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub const WARMING_UP: &str = "⏳ warming up…";
@@ -57,7 +59,7 @@ pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
 const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
@@ -88,7 +90,7 @@ impl Daemon {
         }
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, watching: Default::default() })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -328,6 +330,33 @@ impl Daemon {
                 };
                 return self.reply(&s).await;
             }
+            "/tidy" => {
+                let (sub, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let s = match sub {
+                    "restore" => match self.store.restore(rest) {
+                        Ok(()) => {
+                            self.share_nudge();
+                            format!("♻️ '{}' is back in my memory", rest.trim())
+                        }
+                        Err(e) => format!("❌ {e}"),
+                    },
+                    "" => match self.store.tidy_at(Utc::now()) {
+                        Ok(r) if r.is_empty() => {
+                            let aside = self.store.set_aside_facts();
+                            if aside.is_empty() { "🧹 my memory is already tidy".to_string() } else {
+                                format!("🧹 my memory is already tidy. Set aside earlier: {}\n/tidy restore <name> brings one back.", aside.iter().take(10).cloned().collect::<Vec<_>>().join(", "))
+                            }
+                        }
+                        Ok(r) => {
+                            self.share_nudge();
+                            r.message().replacen(" overnight", "", 1)
+                        }
+                        Err(e) => format!("❌ {e}"),
+                    },
+                    _ => "Usage: /tidy (merge repeated facts, keep the newer of two that disagree) | /tidy restore <name>".to_string(),
+                };
+                return self.reply(&s).await;
+            }
             "/memory" => {
                 let f = self.store.list_facts();
                 let s = if f.is_empty() { "no remembered facts yet. /remember [name:] <fact>".to_string() } else {
@@ -433,7 +462,7 @@ impl Daemon {
             }
             Ok(_) => self.reply("(no answer)").await,
             Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
-            Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,
+            Err(e) => self.fast_brain_failed(&e).await,
         }
     }
 
@@ -450,6 +479,12 @@ impl Daemon {
         }
     }
 
+    /// The owner gets one plain sentence; the raw error (with the provider's reply in it) goes to the log.
+    async fn fast_brain_failed(&self, e: &anyhow::Error) {
+        eprintln!("fast brain: {}", redact(&format!("{e:#}"), &self.cfg.secrets()));
+        self.reply(&format!("⚠️ {}\nTry /code to use Claude instead.", crate::llm::plain_error(e))).await
+    }
+
     async fn do_self(&self, text: &str) {
         let (ctx, notes) = self.owner_context(text).await;
         let r = self.with_warmup(|| self.agent.respond(text, &ctx)).await;
@@ -462,7 +497,7 @@ impl Daemon {
             }
             Ok(_) => self.reply("(no answer)").await,
             Err(e) if crate::llm::cold_start_of(&e).is_some() => self.reply(STILL_LOADING).await,
-            Err(e) => self.reply(&format!("⚠️ Fast Brain unavailable: {e}\nTry /code to use Claude instead.")).await,
+            Err(e) => self.fast_brain_failed(&e).await,
         }
     }
 
@@ -717,7 +752,10 @@ impl Daemon {
         let ctx = self.context_for(&directive);
         let (st, text) = match self.agent.respond_once(&directive, &ctx).await {
             Ok(a) => (Status::Completed, a),
-            Err(e) => (Status::Failed, format!("Fast Brain failed: {e}")),
+            Err(e) => {
+                eprintln!("fast brain: {}", redact(&format!("{e:#}"), &self.cfg.secrets()));
+                (Status::Failed, format!("Fast Brain failed: {}", crate::llm::plain_error(&e)))
+            }
         };
         if let Err(e) = self.finish(id, st, &text).await {
             eprintln!("finish {id}: {e}");
@@ -761,6 +799,21 @@ impl Daemon {
         }
     }
 
+    /// Merge repeated facts and settle contradictions (newer wins). Tells the owner only when something changed.
+    pub fn nightly_tidy(self: &Arc<Self>) {
+        let d = self.clone();
+        tokio::spawn(async move {
+            match d.store.tidy_at(Utc::now()) {
+                Ok(r) if !r.is_empty() => {
+                    d.share_nudge();
+                    d.reply(&r.message()).await;
+                }
+                Ok(_) => {}
+                Err(e) => eprintln!("memory tidy failed: {e}"),
+            }
+        });
+    }
+
     /// Deliver due jobs.
     /// Every 15 s: start today's teaching run when it is due.
     pub fn tick_teach(self: &Arc<Self>) {
@@ -791,6 +844,38 @@ impl Daemon {
                     }
                 }
             }
+        });
+    }
+
+    /// Every 15 s: check the web watches that are due, in the background. No model is called; the owner hears
+    /// only when a page's text changed (or once, when a page keeps failing).
+    pub fn tick_watches(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        let due = self.scheduler.due_watches(Utc::now());
+        if due.is_empty() || self.watching.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let d = self.clone();
+        tokio::spawn(async move {
+            for j in due {
+                let url = j.target.clone().unwrap_or_default();
+                match fetch_page(&url).await {
+                    Ok(text) => match d.scheduler.record_watch(&j.id, Utc::now(), &text) {
+                        Ok(Some(change)) => {
+                            d.reply(&format!("👀 {} changed ({}, {}):\n{change}\n\n/cancel {} to stop watching.", url, j.message, j.id, j.id)).await
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!("watch {}: {e}", j.id),
+                    },
+                    Err(e) => {
+                        eprintln!("watch {} ({url}): {e}", j.id);
+                        if d.scheduler.watch_failed(&j.id, Utc::now()).unwrap_or(false) {
+                            d.reply(&format!("👀 I couldn't read {url} three times in a row ({e}). I'll keep trying; /cancel {} to stop.", j.id)).await;
+                        }
+                    }
+                }
+            }
+            d.watching.store(false, Ordering::SeqCst);
         });
     }
 
@@ -833,4 +918,32 @@ impl Daemon {
         }
         self.process().await
     }
+}
+
+/// Fetch a public web page for a watch: GET only, 20 s, at most 1 MB, redirects only to other public addresses.
+pub async fn fetch_page(url: &str) -> Result<String> {
+    crate::scheduler::check_watch_url(url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (zerobrain page watch)")
+        .redirect(reqwest::redirect::Policy::custom(|a| {
+            if a.previous().len() >= 4 || crate::scheduler::check_watch_url(a.url().as_str()).is_err() {
+                a.stop()
+            } else {
+                a.follow()
+            }
+        }))
+        .build()?;
+    let mut resp = client.get(url.trim()).send().await.map_err(|e| anyhow::anyhow!("{}", e.without_url()))?;
+    if !resp.status().is_success() {
+        anyhow::bail!("the site answered {}", resp.status());
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| anyhow::anyhow!("{}", e.without_url()))? {
+        body.extend_from_slice(&chunk);
+        if body.len() > 1_000_000 {
+            break;
+        }
+    }
+    Ok(crate::scheduler::page_text(&String::from_utf8_lossy(&body)))
 }

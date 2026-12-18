@@ -618,7 +618,7 @@ pub async fn run(ctx: &Ctx<'_>, args: &str) -> Result<Out> {
                 calendar_section(&text, date).ok_or_else(|| anyhow!("no entry for {date} in the calendar file"))?
             };
             let excerpt: String = calendar.chars().take(3000).collect();
-            let reply = ctx.llm.chat(ChatRequest { messages: brief_messages(kind, date, &excerpt), tools: vec![], json_mode: true }).await.map_err(|e| anyhow!("Fast Brain unavailable: {e}"))?;
+            let reply = ctx.llm.chat(ChatRequest { messages: brief_messages(kind, date, &excerpt), tools: vec![], json_mode: true }).await.map_err(|e| anyhow!("Fast Brain unavailable: {}", crate::llm::plain_error(&e)))?;
             let brief = parse_brief(&reply.content)?;
             let problems = blocking_problems(kind, &brief);
             let warnings = grounding_warnings(&brief, &excerpt);

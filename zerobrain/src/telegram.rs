@@ -192,18 +192,38 @@ impl Telegram {
 
 impl Telegram {
     async fn post_message(&self, body: Value) -> Result<(reqwest::StatusCode, String)> {
-        let r = self
-            .http
-            .post(format!("{}/sendMessage", self.base))
-            .timeout(Duration::from_secs(30))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| anyhow!("telegram send failed: {}", e.without_url()))?;
-        let st = r.status();
-        let text = if st.is_success() { String::new() } else { r.text().await.unwrap_or_default() };
-        Ok((st, text))
+        let mut attempt = 0;
+        loop {
+            let r = self
+                .http
+                .post(format!("{}/sendMessage", self.base))
+                .timeout(Duration::from_secs(30))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| anyhow!("telegram send failed: {}", e.without_url()))?;
+            let st = r.status();
+            let text = if st.is_success() { String::new() } else { r.text().await.unwrap_or_default() };
+            // Telegram's flood control: wait as long as it asks (up to 30 s), at most twice, instead of losing the reply
+            match flood_wait(st.as_u16(), &text) {
+                Some(secs) if attempt < 2 => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(secs)).await;
+                }
+                _ => return Ok((st, text)),
+            }
+        }
     }
+}
+
+/// Seconds to wait before sending again, when Telegram answered 429 with a `retry_after` of at most 30 s.
+pub fn flood_wait(status: u16, body: &str) -> Option<u64> {
+    if status != 429 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(body).ok()?;
+    let secs = v.pointer("/parameters/retry_after").and_then(Value::as_u64).unwrap_or(1);
+    (secs <= 30).then_some(secs.max(1))
 }
 
 /// The ids of approval prompts in a message: only the two lines zerobrain itself writes
@@ -290,6 +310,15 @@ impl Notifier for Telegram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flood_control_waits_only_when_telegram_asks_briefly() {
+        assert_eq!(flood_wait(429, r#"{"ok":false,"error_code":429,"parameters":{"retry_after":5}}"#), Some(5));
+        assert_eq!(flood_wait(429, r#"{"ok":false,"parameters":{"retry_after":0}}"#), Some(1));
+        assert_eq!(flood_wait(429, r#"{"ok":false,"parameters":{"retry_after":600}}"#), None, "a long ban is not waited out");
+        assert_eq!(flood_wait(400, r#"{"ok":false}"#), None);
+        assert_eq!(flood_wait(429, "not json"), None);
+    }
 
     #[test]
     fn approval_prompts_get_buttons() {

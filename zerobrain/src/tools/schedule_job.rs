@@ -16,10 +16,14 @@ impl Tool for ScheduleJobTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "schedule_job".into(),
-            description: "Manage persistent reminders. op=add needs schedule ('0 9 * * 1-5' 5-field cron, or 'every 15m') and message; op=list; op=cancel needs id.".into(),
+            description: "Manage persistent reminders and web watches. op=add needs schedule ('0 9 * * 1-5' 5-field cron, or 'every 15m') and message; \
+                op=watch checks a public web page on a schedule (at most every 15m, e.g. 'every 1h') and tells the owner only when its text changes: \
+                needs url, schedule and message (what it is for), optional ignore_numbers=true to skip counters and clocks; the owner approves a watch \
+                before it starts. op=list; op=cancel needs id.".into(),
             parameters: json!({"type":"object","properties":{
-                "op":{"type":"string","enum":["add","list","cancel"]},
-                "schedule":{"type":"string"},"message":{"type":"string"},"id":{"type":"string"}},
+                "op":{"type":"string","enum":["add","watch","list","cancel"]},
+                "schedule":{"type":"string"},"message":{"type":"string"},"id":{"type":"string"},
+                "url":{"type":"string"},"ignore_numbers":{"type":"boolean"}},
                 "required":["op"]}),
         }
     }
@@ -31,6 +35,14 @@ impl Tool for ScheduleJobTool {
                 let id = self.scheduler.add(JobKind::Reminder, Some(sched), msg, None, Utc::now())?;
                 Ok(format!("scheduled {id}: '{sched}' -> {msg}"))
             }
+            "watch" => {
+                let url = args["url"].as_str().ok_or_else(|| anyhow!("url required"))?;
+                let sched = args["schedule"].as_str().unwrap_or("every 1h");
+                let msg = args["message"].as_str().unwrap_or("page watch");
+                let ignore = args["ignore_numbers"].as_bool().unwrap_or(false);
+                let id = self.scheduler.add_watch(url, sched, msg, ignore, Utc::now())?;
+                Ok(format!("watching {url} as {id} ({sched}); first look now, then a message only when its text changes"))
+            }
             "list" => {
                 let jobs = self.scheduler.list();
                 if jobs.is_empty() {
@@ -38,7 +50,10 @@ impl Tool for ScheduleJobTool {
                 }
                 Ok(jobs
                     .iter()
-                    .map(|j| format!("{} [{:?}] {} {}", j.id, j.kind, j.schedule.clone().unwrap_or_default(), j.message))
+                    .map(|j| match j.kind {
+                        JobKind::WatchUrl => format!("{} [watch] {} {} ({})", j.id, j.schedule.clone().unwrap_or_default(), j.target.clone().unwrap_or_default(), j.message),
+                        _ => format!("{} [{:?}] {} {}", j.id, j.kind, j.schedule.clone().unwrap_or_default(), j.message),
+                    })
                     .collect::<Vec<_>>()
                     .join("\n"))
             }

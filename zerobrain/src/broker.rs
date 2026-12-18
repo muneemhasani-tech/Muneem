@@ -169,7 +169,9 @@ impl Broker {
         if origin == Origin::Untrusted && !rule.untrusted_ok {
             return Verdict::Deny(format!("'{tool}' cannot be used from untrusted content"));
         }
-        if rule.tier == Tier::Auto {
+        // plan approval: a new recurring web watch runs on its own for weeks, so the owner sees the plan and approves it first
+        let watch_plan = tool == "schedule_job" && args["op"].as_str() == Some("watch");
+        if rule.tier == Tier::Auto && !watch_plan {
             return Verdict::Allow;
         }
         let shown = escape_invisible(&args.to_string());
@@ -183,7 +185,17 @@ impl Broker {
         }
         g.0 += 1;
         let id = format!("CAP-{}", g.0);
-        let summary = format!("{tool} {shown}");
+        let summary = if watch_plan {
+            escape_invisible(&format!(
+                "plan: check {} {} and message you only when its text changes ({}{}). Exact call: {tool} {shown}",
+                args["url"].as_str().unwrap_or("?"),
+                args["schedule"].as_str().unwrap_or("every 1h"),
+                args["message"].as_str().unwrap_or("page watch"),
+                if args["ignore_numbers"].as_bool() == Some(true) { "; counters and clocks ignored" } else { "" }
+            ))
+        } else {
+            format!("{tool} {shown}")
+        };
         g.1.insert(id.clone(), Pending { tool: tool.to_string(), args: args.clone(), summary: summary.clone(), at: Instant::now() });
         drop(g);
         self.save();

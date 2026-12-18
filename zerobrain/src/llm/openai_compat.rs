@@ -104,6 +104,7 @@ impl OpenAiCompat {
             content: m["content"].as_str().unwrap_or("").into(),
             tool_calls: calls,
             tool_call_id: None,
+            finish: v.pointer("/choices/0/finish_reason").and_then(Value::as_str).map(String::from),
         })
     }
 }
