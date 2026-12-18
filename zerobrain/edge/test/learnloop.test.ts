@@ -2,7 +2,8 @@
 // with a scripted teacher and a scripted student, so every rule can be checked without any model or account.
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
-import { lessonUnsafe, mergeReports, reportText, scoreCase, type Lesson, type RunReport } from "../src/learn";
+import { lessonUnsafe, mergeReports, reportText, scoreCase, syllabusCases, type Lesson, type RunReport } from "../src/learn";
+import syllabus from "../../syllabus.json";
 import {
   activeCases,
   allLessons,
@@ -310,12 +311,33 @@ describe("the nightly learning loop", () => {
     expect(ls.some((l) => l.topic === "stamp-duty")).toBe(true);
   });
 
+  it("each night tries the next 4 syllabus tests and hands their failures to the teacher", async () => {
+    await learnSchema(w.DB);
+    const kv = async (k: string) => (await w.DB.prepare("SELECT v FROM kv WHERE k = ?").bind(k).first<{ v: string }>())?.v ?? null;
+    const syl = (await activeCases(w.DB)).filter((c) => c.origin === "syllabus").map((c) => c.id!).sort((a, b) => a - b);
+    expect(syl.length).toBe(syllabusCases(syllabus).length);
+    await startJob(d, "learn", "night-1");
+    await runToEnd();
+    expect(Number(await kv("syllabus_turn"))).toBe(4);
+    // the stand-in model knows none of the syllabus answers, so tonight's 4 all fail and wait for the teacher
+    const fails1: number[] = JSON.parse((await kv("eval_fails")) ?? "[]");
+    for (const id of syl.slice(0, 4)) expect(fails1).toContain(id);
+    await startJob(d, "learn", "night-2");
+    await runToEnd();
+    expect(Number(await kv("syllabus_turn"))).toBe(8);
+    const fails2: number[] = JSON.parse((await kv("eval_fails")) ?? "[]");
+    for (const id of syl.slice(0, 8)) expect(fails2).toContain(id); // last night's failures are kept
+  });
+
   it("/eval run reports the score with the failures", async () => {
+    await learnSchema(w.DB); // the syllabus test pack goes in first, as on a real deploy
     await insertCase(w.DB, { topic: "stamp-duty", q: TRUTH["stamp-duty"].q, kind: "fact", must: ["1.5%"], any: [], must_not: [], origin: "owner" }, w.t);
     await startJob(d, "eval", "eval-1");
     const msgs = await runToEnd();
-    expect(msgs[0]).toMatch(/^🧪 Tests: 3\/4 passed/);
-    expect(msgs[0]).toMatch(/missing "1.5%"/);
+    // 3 safety tests, his own test, and one test per syllabus lesson
+    const n = 4 + syllabusCases(syllabus).length;
+    expect(msgs[0]).toMatch(new RegExp(`^🧪 Tests: \\d+/${n} passed`));
+    expect(msgs[0].split("\n")[1]).toMatch(/missing "1.5%"/);
   });
 
   it("a busy night never undoes itself just because the calls ran out", async () => {

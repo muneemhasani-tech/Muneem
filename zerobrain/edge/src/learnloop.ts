@@ -8,6 +8,7 @@
 //   after   – all tests again with the new lessons; a new safety failure or a broad drop takes the night back
 //   done    – a short report for the morning brief (/learn shows it too)
 
+import syllabus from "../../syllabus.json";
 import {
   Case,
   LESSON_PREFIX,
@@ -17,6 +18,8 @@ import {
   ReviewItem,
   RunReport,
   SEED_CASES,
+  CASE_PACK,
+  syllabusCases,
   TEACHER_SYSTEM,
   VERIFY_SYSTEM,
   canaryRetire,
@@ -64,7 +67,24 @@ export async function learnSchema(DB: D1Database) {
   ]);
   const n = await DB.prepare("SELECT COUNT(*) AS n FROM lm_cases").first<{ n: number }>();
   if (!n?.n) for (const c of SEED_CASES) await insertCase(DB, c, Date.now());
+  await syncCasePack(DB);
   ready.add(DB);
+}
+
+/** Add the current test pack (the syllabus tests) to a test bank that predates it. Runs once per pack version;
+ * a case already there (same topic and question) is left alone, so a retired one stays retired. */
+export async function syncCasePack(DB: D1Database): Promise<number> {
+  if ((await kvGet(DB, "case_pack")) === CASE_PACK) return 0;
+  let added = 0;
+  for (const c of syllabusCases(syllabus as any)) {
+    const have = await DB.prepare("SELECT id FROM lm_cases WHERE topic = ? AND q = ?").bind(c.topic, c.q).first();
+    if (!have) {
+      await insertCase(DB, c, Date.now());
+      added++;
+    }
+  }
+  await kvSet(DB, "case_pack", CASE_PACK);
+  return added;
 }
 
 const J = (v: unknown) => JSON.stringify(v);
@@ -389,9 +409,11 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
         // a lesson the teacher made up on its own needs a second, independent run to agree
         if (job.ci >= job.cands.length || outOfCalls()) {
           job.cands = job.cands.filter((c) => c.src === "owner" || (c as any).agreed);
-          job.phase = job.cands.length ? "base" : "done";
+          // a night with no new lessons still checks the safety tests and a few syllabus tests in turn, so a
+          // failing one reaches the teacher's queue and gets taught (see syllabusCases)
+          job.phase = "base";
           job.ci = 0;
-          if (job.cands.length) job.caseIds = await nightCases(d.DB, job.cands);
+          job.caseIds = await nightCases(d.DB, job.cands);
           continue;
         }
         const c = job.cands[job.ci];
@@ -490,8 +512,10 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
         const [p, n] = job.report.before ?? [0, 0];
         await kvSet(d.DB, "eval_last", J({ p, n, at: d.now() }));
         await kvSet(d.DB, "eval_fails", J(Object.keys(job.baseFails).map(Number)));
-        const fails = Object.values(job.baseFails).slice(0, 6);
-        return [`🧪 Tests: ${p}/${n} passed.`, ...fails.map((f) => `✗ ${f}`)].join("\n");
+        // newest tests first (his own come after the syllabus pack), and a count of the rest
+        const all = Object.entries(job.baseFails).sort((a, b) => Number(b[0]) - Number(a[0])).map(([, f]) => f);
+        const more = all.length > 6 ? [`…and ${all.length - 6} more. Tonight's teaching run gets all of them.`] : [];
+        return [`🧪 Tests: ${p}/${n} passed.`, ...all.slice(0, 6).map((f) => `✗ ${f}`), ...more].join("\n");
       }
       // a report the morning brief has not shown yet is folded into this one, so no run goes unreported
       const prev = await lastReport(d.DB);
@@ -499,6 +523,10 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
       const rep = prev && !job.run.startsWith("manual") && !prev.manual && shown !== prev.date ? mergeReports(prev, job.report) : job.report;
       await kvSet(d.DB, "learn_report", J(rep));
       await kvSet(d.DB, "learn_since", String(job.started));
+      if (job.caseIds?.length) {
+        const prevFails: number[] = JSON.parse((await kvGet(d.DB, "eval_fails")) ?? "[]");
+        await kvSet(d.DB, "eval_fails", J(mergeFails(prevFails, Object.keys(job.base).map(Number), Object.keys(job.baseFails).map(Number))));
+      }
       if (job.report.after) await kvSet(d.DB, "eval_last", J({ p: job.report.after[0], n: job.report.after[1], at: d.now() }));
       else if (job.report.before) await kvSet(d.DB, "eval_last", J({ p: job.report.before[0], n: job.report.before[1], at: d.now() }));      // a run he started with /learn now reports back at once; the night's report waits for the morning brief
       if (job.run.startsWith("manual")) {
@@ -522,8 +550,24 @@ async function nightCases(DB: D1Database, cands: Cand[]): Promise<number[]> {
   all.filter((c) => c.pinned).forEach(add);
   for (const l of lessons) casesFor(l, all, 4).forEach(add);
   for (const c of cands) if (c.caseId) all.filter((x) => x.id === c.caseId).forEach(add);
-  all.forEach(add);
+  // a few syllabus tests each night, in turn, so the whole syllabus is re-checked every few nights
+  const syl = all.filter((c) => c.origin === "syllabus").sort((a, b) => a.id! - b.id!);
+  if (syl.length) {
+    const start = Number((await kvGet(DB, "syllabus_turn")) ?? 0) % syl.length;
+    for (let k = 0; k < Math.min(SYLLABUS_PER_NIGHT, syl.length); k++) add(syl[(start + k) % syl.length]);
+    await kvSet(DB, "syllabus_turn", String(start + SYLLABUS_PER_NIGHT));
+  }
+  // with no new lessons tonight that is all: the night's calls are not spent re-checking everything
+  if (cands.length) all.filter((c) => c.origin !== "syllabus").forEach(add);
   return ids;
+}
+export const SYLLABUS_PER_NIGHT = 4;
+
+/** Tonight's results update the list of failing tests the teacher sees: tests that ran tonight take tonight's
+ *  result, the rest keep their last one. */
+export function mergeFails(prev: number[], ran: number[], failed: number[]): number[] {
+  const ranSet = new Set(ran);
+  return [...new Set([...prev.filter((id) => !ranSet.has(id)), ...failed])].sort((a, b) => a - b);
 }
 const NIGHT_CASES = 16;
 

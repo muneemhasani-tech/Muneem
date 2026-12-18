@@ -66,6 +66,8 @@ describe("routing", () => {
     expect(isHoldReply("HOLD_FOR_LAPTOP")).toBe(true);
     expect(isHoldReply("  hold_for_laptop\n")).toBe(true);
     expect(isHoldReply("Stamp duty is 1%.")).toBe(false);
+    // seen live on 15 Dec: a line in front of the token, which then reached the owner as text
+    expect(isHoldReply("*Assuming MRA Real Estate:*\n\nHOLD_FOR_LAPTOP")).toBe(true);
   });
 });
 

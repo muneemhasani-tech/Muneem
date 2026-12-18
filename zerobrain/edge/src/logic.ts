@@ -230,8 +230,10 @@ export function route(inc: Incoming): Route {
 
 export const EDGE_SYSTEM = edgeSystem("");
 
+/** The model handed the question to the laptop. It sometimes puts a line in front of the token ("Assuming MRA
+ * Real Estate: HOLD_FOR_LAPTOP", seen live on 15 Dec), so the token counts wherever it is. */
 export function isHoldReply(reply: string): boolean {
-  return reply.trim().toUpperCase().startsWith(HOLD_TOKEN);
+  return reply.toUpperCase().includes(HOLD_TOKEN);
 }
 
 export function agoText(ms: number | null, now: number): string {

@@ -75,7 +75,7 @@ pub const SYLLABUS_ASK: &str = "\nSYLLABUS: `syllabus_unit` holds tonight's unit
 is taught. Syllabus lessons are the one exception to 'a real mistake you can point to': they come from the owner. Put each of the \
 unit's lessons in your `lessons` list with the same topic. You may reword the rule and example so they fit his own `facts` \
 better, but keep the test's must and must_not words unless his facts show they are wrong. Leave out a syllabus lesson whose topic is \
-already in `lessons` with more 👍 than 👎. Syllabus lessons do not count toward limits.lessons, and every rule above still applies.";
+already in `lessons` with more 👍 than 👎. Syllabus lessons do not count toward limits.lessons, and every rule above still applies. A test in `tests` with origin syllabus that is marked failing means that lesson has not taken, whatever unit it is in: teach it again first, under the same topic with the same test words, with a clearer rule or a closer example. The laptop's own test run writes its failures into the corrections the same way (each says 'Syllabus test failed').";
 
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct TeachState {

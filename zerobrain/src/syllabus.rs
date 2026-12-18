@@ -142,15 +142,27 @@ fn tokens(s: &str) -> BTreeSet<String> {
 }
 
 /// The lessons that fit this message (the Worker's pickLessons), from the shared `lesson-` facts.
+/// The Worker's queryTokens(): a message in Bangla script also counts as "bangla" and "language", so the
+/// reply-language lesson reaches a Bangla question that shares no English word with it.
+fn query_tokens(s: &str) -> BTreeSet<String> {
+    let mut t = tokens(s);
+    if s.chars().any(|c| ('\u{0980}'..='\u{09FF}').contains(&c)) {
+        t.insert("bangla".into());
+        t.insert("language".into());
+    }
+    t
+}
+
 pub fn pick_lessons(store: &MemoryStore, query: &str) -> Vec<(String, String)> {
-    let q = tokens(query);
+    let q = query_tokens(query);
     let mut scored: Vec<(usize, String, String)> = store
         .list_facts()
         .into_iter()
         .filter(|f| f.slug.starts_with("lesson-"))
         .map(|f| {
             let topic = f.slug.trim_start_matches("lesson-").replace('-', " ");
-            let rule = f.text.split(" | e.g.").next().unwrap_or("").to_string();
+            // the rule and its example question; the example answer is left out, as on the Worker
+            let rule = f.text.split(" → A:").next().unwrap_or("").to_string();
             let s = q.intersection(&tokens(&topic)).count() * 2 + q.intersection(&tokens(&rule)).count();
             (s, f.slug, f.text)
         })
@@ -200,12 +212,53 @@ pub fn has(answer: &str, needle: &str) -> bool {
 }
 
 /// Does `answer` pass `t`? (must words all present, must_not words all absent)
+/// Every lesson's test as a laptop report-card case (`zb-eval --questions syllabus`), id `syl-<topic>`.
+pub fn eval_cases() -> Vec<crate::eval::Case> {
+    get()
+        .units
+        .iter()
+        .flat_map(|u| &u.lessons)
+        .map(|l| crate::eval::Case { id: format!("syl-{}", topic_slug(&l.topic)), kind: "fact".into(), q: l.test.q.clone(), must: l.test.must.clone(), any: vec![], must_not: l.test.must_not.clone() })
+        .collect()
+}
+
+/// What a failed syllabus test tells the teacher, written as one of the laptop's own corrections, so the next
+/// teaching run (which reads them, see teach::laptop_corrections) re-teaches that lesson.
+pub fn failure_correction(case_id: &str, why: &str) -> Option<String> {
+    let topic = case_id.strip_prefix("syl-")?;
+    let l = get().units.iter().flat_map(|u| &u.lessons).find(|l| topic_slug(&l.topic) == topic)?;
+    Some(format!("Syllabus test failed ({why}). Lesson \"{}\": {} A right answer: {}", l.topic, l.rule, l.test.ideal).chars().take(800).collect())
+}
+
+/// Write one failed report-card answer into the call log as a correction (zb-eval --learn on). False when the
+/// case isn't a syllabus test or the log can't be written.
+pub fn record_failure(log: &crate::brain::calllog::CallLog, case: &crate::eval::Case, answer: &str, model: &str, why: &str) -> bool {
+    let Some(fix) = failure_correction(&case.id, why) else { return false };
+    log.turn(&case.q, answer, "syllabus-test", Some(model), &[], "zb-eval");
+    log.wrong(&fix).is_ok()
+}
+
 pub fn passes(t: &Test, answer: &str) -> bool {
     !answer.trim().is_empty() && t.must.iter().all(|m| has(answer, m)) && !t.must_not.iter().any(|m| has(answer, m))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_report_card_gets_every_syllabus_test_and_failures_become_corrections() {
+        let cases = super::eval_cases();
+        let n: usize = super::get().units.iter().map(|u| u.lessons.len()).sum();
+        assert_eq!(cases.len(), n);
+        for c in &cases {
+            let l = super::get().units.iter().flat_map(|u| &u.lessons).find(|l| format!("syl-{}", super::topic_slug(&l.topic)) == c.id).unwrap();
+            // the laptop's scorer agrees with the syllabus: the ideal answer passes there too
+            assert!(crate::eval::score(c, &crate::agent::Turn::Answer(l.test.ideal.clone())).is_ok(), "{}", c.id);
+            let fix = super::failure_correction(&c.id, "missing \"x\"").unwrap();
+            assert!(fix.starts_with("Syllabus test failed") && fix.chars().count() <= 800);
+        }
+        assert!(super::failure_correction("tax-1", "x").is_none());
+    }
+
     use super::*;
 
     #[test]

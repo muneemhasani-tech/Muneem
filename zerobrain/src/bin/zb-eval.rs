@@ -1,7 +1,12 @@
 //! zb-eval: the model report card (see src/eval.rs).
 //!
-//!   zb-eval --env <file> --questions <file.jsonl> --models a,b [--mode baseline|grounded|both]
-//!           [--data-dir <dir>] [--memory <AGENT_MEMORY.md>] [--out <dir>] [--delay <secs>]
+//!   zb-eval --env <file> --questions <file.jsonl | syllabus> --models a,b [--mode baseline|grounded|both]
+//!           [--data-dir <dir>] [--memory <AGENT_MEMORY.md>] [--out <dir>] [--delay <secs>] [--learn on]
+//!
+//! `--questions syllabus` runs every syllabus lesson's test. With `--data-dir`, each question also gets the
+//! lessons the bot has learned (as the bot adds them), so the score shows whether a lesson took. `--learn on`
+//! writes each failed syllabus test into the bot's call log as a correction, which the evening teaching run
+//! reads, so Claude Code re-teaches what didn't take (docs/TESTING.md).
 //!
 //! Reads only LLM_BASE_URL / LLM_API_KEY from the env file. Each question gets a fresh agent with no tools,
 //! the bot's own system prompt, the Persistent Context and (grounded mode) the reference notes, exactly as
@@ -45,7 +50,10 @@ async fn main() -> Result<()> {
     let env = dotenvy::from_path_iter(get("env")?)?.collect::<Result<HashMap<_, _>, _>>()?;
     let base = env.get("LLM_BASE_URL").ok_or_else(|| anyhow!("LLM_BASE_URL missing in env file"))?;
     let key = env.get("LLM_API_KEY").ok_or_else(|| anyhow!("LLM_API_KEY missing in env file"))?;
-    let cases = parse_cases(&std::fs::read_to_string(get("questions")?).context("questions file")?)?;
+    let questions = get("questions")?;
+    let cases = if questions == "syllabus" { zerobrain::syllabus::eval_cases() } else { parse_cases(&std::fs::read_to_string(&questions).context("questions file")?)? };
+    let tz: i32 = a.get("tz").and_then(|t| t.parse().ok()).unwrap_or(360);
+    let learn = a.get("learn").map(String::as_str) == Some("on");
     let models = zerobrain::llm::chain::parse_models(&get("models")?);
     let modes: Vec<&str> = match a.get("mode").map(String::as_str).unwrap_or("both") {
         "both" => vec!["baseline", "grounded"],
@@ -58,6 +66,13 @@ async fn main() -> Result<()> {
         return Err(anyhow!("grounded mode needs --data-dir (holding reference/MRA_DATA_CENTER.md)"));
     }
     let memory = a.get("memory").map(PathBuf::from);
+    if learn && data_dir.is_none() {
+        return Err(anyhow!("--learn on needs --data-dir (the bot's data folder, where its call log is)"));
+    }
+    // the lessons the bot has learned (synced from the cloud), added to each question the way the bot adds them
+    let lesson_store = data_dir.as_ref().map(|d| zerobrain::brain::store::MemoryStore::open(d, tz, vec![]));
+    let calllog = if learn { data_dir.as_ref().map(|d| zerobrain::brain::calllog::CallLog::open(d, tz, vec![])) } else { None };
+    let mut taught = 0usize;
     let delay = Duration::from_secs(a.get("delay").and_then(|d| d.parse().ok()).unwrap_or(5));
     let out = a.get("out").map(PathBuf::from);
     if let Some(o) = &out {
@@ -93,6 +108,13 @@ async fn main() -> Result<()> {
             let mut by_kind: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
             for c in &cases {
                 let mut ctx = base_ctx.clone();
+                if let Some(st) = &lesson_store {
+                    let block = zerobrain::syllabus::lessons_block(st, &c.q);
+                    if !block.is_empty() {
+                        ctx.push_str("\n\n");
+                        ctx.push_str(&block);
+                    }
+                }
                 if *mode == "grounded" {
                     let g = match zerobrain::brain::reference::grounding_hybrid(data_dir.as_ref().unwrap(), &c.q, retr.as_ref()).await {
                         Some((g, p)) => {
@@ -128,6 +150,9 @@ async fn main() -> Result<()> {
                     pass += 1;
                     k.0 += 1;
                 }
+                if let (Some(log), Err(why)) = (&calllog, &verdict) {
+                    taught += zerobrain::syllabus::record_failure(log, c, &answer, model, why) as usize;
+                }
                 println!("{model} {mode:8} {:<14} {} {}", c.id, if verdict.is_ok() { "PASS" } else { "FAIL" }, verdict.as_ref().err().map(String::as_str).unwrap_or(""));
                 rows.push(serde_json::json!({"model":model,"mode":mode,"id":c.id,"kind":c.kind,"q":c.q,"pass":verdict.is_ok(),"why":verdict.err(),"answer":answer}).to_string());
                 tokio::time::sleep(delay).await;
@@ -139,6 +164,9 @@ async fn main() -> Result<()> {
     println!("\n== report card ==");
     for s in &summary {
         println!("{s}");
+    }
+    if learn {
+        println!("learning: {taught} failed syllabus tests written as corrections; the evening teaching run picks them up (or /teach now)");
     }
     if let Some(o) = out {
         let f = o.join(format!("eval-{}.jsonl", chrono::Utc::now().format("%Y%m%d-%H%M%S")));
