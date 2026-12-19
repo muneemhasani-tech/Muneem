@@ -30,11 +30,31 @@ pub enum Route {
     Ask,
 }
 
-const DELEGATE_KEYWORDS: &[&str] = &[
+pub const DELEGATE_KEYWORDS: &[&str] = &[
     "git commit", "git push", "git rebase", "git merge", "git checkout", "git branch", "pull request",
     "refactor", "fix the bug", "fix this bug", "failing test", "run the tests", "run tests", "cargo build",
     "npm install", "across the repo", "whole codebase", "in the codebase", "implement ", "unit test for",
 ];
+
+/// Words that mean work on files or a repo even when no DELEGATE_KEYWORDS phrase is there (whole words, so
+/// "commitment" or "digital" don't count). "edit" is left out on purpose: editing a caption is writing.
+const FILE_WORK: &[&str] = &[
+    "file", "files", "folder", "folders", "repo", "repos", "repository", "git", "github", "commit", "commits", "build", "builds",
+    "rebuild", "compile", "deploy", "redeploy", "codebase",
+];
+
+/// A request that changes code or files: it goes to Claude Code, never to the engine worker (docs/AUTONOMY.md
+/// section 7). Plan, write, long reading and research over notes are not.
+pub fn is_code_change(text: &str) -> bool {
+    let l = text.to_lowercase();
+    if DELEGATE_KEYWORDS.iter().any(|k| l.contains(k)) {
+        return true;
+    }
+    if crate::engines::kind_of(text, false) == "code" {
+        return true;
+    }
+    l.split(|c: char| !c.is_alphanumeric()).any(|w| FILE_WORK.contains(&w))
+}
 
 /// Strip a leading `/code` (optionally `/code@BotName`). `Some("")` = bare `/code`.
 pub fn strip_code_prefix(text: &str) -> Option<String> {
@@ -121,6 +141,16 @@ mod tests {
         assert!(matches!(rules("git push origin main"), Some(Route::Delegate(_))));
         assert_eq!(rules("remind me to refactor tomorrow at 9"), Some(Route::SelfHandle));
         assert_eq!(rules("how's the disk?"), None);
+    }
+
+    #[test]
+    fn code_changes_are_told_apart_from_plans_and_writing() {
+        for t in ["refactor the auth module", "fix the bug in main.rs", "update the website files with the new price", "commit and push it", "rebuild the site", "add a function that sorts leads"] {
+            assert!(is_code_change(t), "{t:?}");
+        }
+        for t in ["make a plan for the REHAB fair week", "write a reel script for the Gulshan flat", "summarise my notes on Aqualight buyers", "our commitment to buyers this quarter", "draft an email to the buyer", "edit this caption to be shorter"] {
+            assert!(!is_code_change(t), "{t:?}");
+        }
     }
 
     #[test]

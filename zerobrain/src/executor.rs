@@ -54,6 +54,9 @@ pub struct Executor {
     pub ledger: Arc<Ledger>,
     /// Only one Claude job at a time (cost, file contention, predictability).
     pub gate: tokio::sync::Semaphore,
+    /// Process group of the Claude Code run in progress, so /stop can end it.
+    running: Mutex<Option<u32>>,
+    halted: std::sync::atomic::AtomicBool,
 }
 
 fn kill_group(pid: u32) {
@@ -68,7 +71,7 @@ fn tail(s: &str, n: usize) -> String {
 
 impl Executor {
     pub fn new(cfg: Arc<Config>, bridge: Arc<dyn MemoryBridge>, state: Arc<Mutex<State>>, ledger: Arc<Ledger>) -> Executor {
-        Executor { cfg, bridge, state, ledger, gate: tokio::sync::Semaphore::new(1) }
+        Executor { cfg, bridge, state, ledger, gate: tokio::sync::Semaphore::new(1), running: Mutex::new(None), halted: std::sync::atomic::AtomicBool::new(false) }
     }
 
     async fn fail(&self, id: &str, why: &str) -> Result<()> {
@@ -135,12 +138,29 @@ impl Executor {
             task.directive
         );
         let mem_dir = self.cfg.memory_path.parent().map(|p| p.display().to_string()).unwrap_or_else(|| ".".into());
+        // Swarm: sub-agents save their full findings here; only a gist and a file name come back to the lead.
+        let artifacts = self.cfg.data_dir.join("artifacts").join(id);
+        let swarm = self.cfg.swarm;
+        let agents = crate::swarm::agents_json(swarm);
+        if agents.is_some() {
+            std::fs::create_dir_all(artifacts.join("routines"))?;
+        }
+        let system = format!("{PROTOCOL}{}", crate::swarm::playbook(swarm, self.cfg.swarm_max_agents));
+        let tools = if agents.is_some() { format!("{},Agent", self.cfg.allowed_tools) } else { self.cfg.allowed_tools.clone() };
         let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
         cmd.arg("-p").arg(&prompt)
-            .arg("--append-system-prompt").arg(PROTOCOL)
-            .arg("--allowedTools").arg(&self.cfg.allowed_tools)
+            .arg("--append-system-prompt").arg(&system)
+            .arg("--allowedTools").arg(&tools)
             .arg("--add-dir").arg(&mem_dir)
             .arg("--output-format").arg("json");
+        if let Some(a) = &agents {
+            cmd.arg("--agents").arg(a)
+                .arg("--add-dir").arg(&artifacts)
+                .env("AGENT_ARTIFACT_DIR", &artifacts)
+                // only the lead coordinates: sub-agents cannot start their own sub-agents
+                .env("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1")
+                .env("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", self.cfg.swarm_max_agents.to_string());
+        }
         if let Some(b) = &self.cfg.claude_max_budget_usd {
             cmd.arg("--max-budget-usd").arg(b);
         }
@@ -149,6 +169,7 @@ impl Executor {
             // Claude's Bash tool must not be able to read the bot token / LLM key.
             .env_remove("TELEGRAM_BOT_TOKEN")
             .env_remove("LLM_API_KEY")
+            .env_remove("EDGE_KEY")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -159,6 +180,7 @@ impl Executor {
             Err(e) => Err(format!("could not start '{}': {e}", self.cfg.claude_bin)),
             Ok(mut child) => {
                 let pid = child.id().unwrap_or(0);
+                *self.running.lock().unwrap() = Some(pid);
                 // Read the pipes in tasks and wait for the *process* (not pipe EOF): a background
                 // child that inherited stdout would otherwise hold us until it exits.
                 let mut so = child.stdout.take();
@@ -182,7 +204,10 @@ impl Executor {
                 if pid != 0 {
                     kill_group(pid);
                 }
+                *self.running.lock().unwrap() = None;
+                let stopped = self.halted.swap(false, std::sync::atomic::Ordering::SeqCst);
                 match waited {
+                    _ if stopped => Err("stopped by you (/stop)".to_string()),
                     Err(_) => Err(format!("timed out after {}s (process group killed)", self.cfg.claude_timeout_secs)),
                     Ok(Err(e)) => Err(format!("wait failed: {e}")),
                     Ok(Ok(status)) => {
@@ -239,6 +264,19 @@ impl Executor {
     }
 
     /// Crash recovery: tasks we were running when the daemon died become FAILED.
+    /// /stop: end the Claude Code run in progress (its whole process group). True if one was running.
+    pub fn stop_running(&self) -> bool {
+        let pid = *self.running.lock().unwrap();
+        match pid {
+            Some(p) if p != 0 => {
+                self.halted.store(true, std::sync::atomic::Ordering::SeqCst);
+                kill_group(p);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub async fn recover(&self) -> Result<Vec<String>> {
         let ids: Vec<String> = self.state.lock().unwrap().spawned.iter().cloned().collect();
         let mut failed = Vec::new();

@@ -539,7 +539,7 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
         let messages = if round == 0 { build_daily_prompt(skill, rules, &avoid, &winners, &lesson_texts) } else { build_repair_prompt(skill, rules, &need, &failures, &avoid) };
         let reply = match llm.chat(ChatRequest { messages, tools: vec![], json_mode: true }).await {
             Ok(r) => r,
-            Err(e) if round == 0 => return Err(anyhow!("Fast Brain unavailable: {e}")),
+            Err(e) if round == 0 => return Err(anyhow!("Fast Brain unavailable: {}", crate::llm::plain_error(&e))),
             Err(_) => break,
         };
         let parsed = match parse_output(&reply.content) {

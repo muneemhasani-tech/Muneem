@@ -1,0 +1,3 @@
+# ZeroBrain meeting recorder (Windows). pip install -r requirements-recorder.txt
+numpy>=1.26
+soundcard>=0.4.3   # WASAPI mic + loopback; 0.4.3+ works with numpy 2

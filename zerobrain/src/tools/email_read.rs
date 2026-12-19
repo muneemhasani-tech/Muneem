@@ -104,6 +104,9 @@ pub struct EmailReadTool {
 
 #[async_trait]
 impl Tool for EmailReadTool {
+    fn read_only(&self) -> bool {
+        true
+    }
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "email_read".into(),

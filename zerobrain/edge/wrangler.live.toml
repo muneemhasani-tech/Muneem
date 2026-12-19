@@ -22,3 +22,23 @@ LAPTOP_TIMEOUT_S = "90"
 SWEEP_AFTER_S = "60"
 
 # Secrets (never in this file): TELEGRAM_BOT_TOKEN, TELEGRAM_USER_ID, WEBHOOK_SECRET, EDGE_KEY, LLM_API_KEY
+# Optional secret BACKUP_LLM_API_KEY: free GLM-4.7-Flash on Z.ai, tried after LLM_MODEL fails (vars BACKUP_LLM_BASE_URL, BACKUP_LLM_MODEL optional)
+# Optional free secrets GROQ_API_KEY (groq-gpt-oss, groq-qwen) and OPENROUTER_API_KEY (openrouter-free): each engine in
+# ../engines.json joins the router once its key is set (docs/AUTONOMY.md). <ENGINE_ID>_MODEL vars (e.g. GEMINI_FLASH_MODEL)
+# rename a model without a code change; LLM_MODEL and WORKERS_AI_MODEL above still name gemini-flash-lite's and
+# workers-ai-llama's models.
+
+# Instagram replies and the post queue (src/instagram.ts, src/scheduler.ts). Each stays off until its secrets are set:
+#   IG_ACCESS_TOKEN, IG_USER_ID          Instagram API with Instagram Login: long-lived token (60 days, refreshed weekly by
+#                                        the Worker and kept encrypted in D1) and the account id, from your Meta app
+#   FB_PAGE_ID, FB_PAGE_TOKEN            Facebook Page posting: Page id and a Page token with pages_manage_posts
+#   THREADS_USER_ID, THREADS_TOKEN       Threads posting: user id and long-lived token (refreshed weekly like Instagram's)
+#   LINKEDIN_TOKEN, LINKEDIN_PERSON_URN  LinkedIn personal profile: token with w_member_social (60 days, no refresh) and
+#                                        urn:li:person:<id>
+#   SOCIAL_KEY (optional)                encrypts refreshed tokens in D1; WEBHOOK_SECRET is used when it is not set
+# Optional vars: PUBLIC_URL (this Worker's https address, for media links; learned from Telegram's calls otherwise),
+# IG_DIGEST_HOUR (daily lead digest, default 20), IG_DISCLOSURE, META_GRAPH_VERSION (default v25.0), LINKEDIN_VERSION.
+# Photos and videos sent from Telegram for /schedule are kept in R2. Create a bucket, then uncomment:
+# [[r2_buckets]]
+# binding = "MEDIA"
+# bucket_name = "zerobrain-media-live"

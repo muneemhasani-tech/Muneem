@@ -2,6 +2,7 @@ pub mod browser;
 pub mod computer;
 pub mod email;
 pub mod email_read;
+pub mod memory_recall;
 pub mod memory_write;
 pub mod path_policy;
 pub mod read_file;
@@ -22,6 +23,12 @@ pub trait Tool: Send + Sync {
     /// True if the output carries attacker-controlled text (web pages, email). After such a tool runs, the rest
     /// of the turn is treated as untrusted by the broker, so injected instructions cannot reach owner-level tools.
     fn returns_untrusted(&self) -> bool {
+        false
+    }
+    /// True if calling it changes nothing anywhere (reading a page, a mail, a file, memory). When the model asks for
+    /// several such calls at once they run side by side (an idea from Sentient; our own code). Results still go back
+    /// in the order asked, and taint and the broker work exactly as if they had run one by one.
+    fn read_only(&self) -> bool {
         false
     }
 }

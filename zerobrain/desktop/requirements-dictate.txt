@@ -1,0 +1,8 @@
+# ZeroBrain dictation (Windows). pip install -r requirements-dictate.txt
+numpy>=1.26
+soundcard>=0.4.3      # microphone
+pynput>=1.7.6         # hold-to-talk hotkey and Ctrl+V / typing
+pyperclip>=1.8.2      # clipboard (text only)
+faster-whisper>=1.0   # local Whisper, int8 on CPU (downloads the model on first run)
+# Optional, English only, faster than Whisper on CPU. Remove the # to install it:
+# useful-moonshine-onnx

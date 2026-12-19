@@ -230,8 +230,10 @@ export function route(inc: Incoming): Route {
 
 export const EDGE_SYSTEM = edgeSystem("");
 
+/** The model handed the question to the laptop. It sometimes puts a line in front of the token ("Assuming MRA
+ * Real Estate: HOLD_FOR_LAPTOP", seen live on 15 Dec), so the token counts wherever it is. */
 export function isHoldReply(reply: string): boolean {
-  return reply.trim().toUpperCase().startsWith(HOLD_TOKEN);
+  return reply.toUpperCase().includes(HOLD_TOKEN);
 }
 
 export function agoText(ms: number | null, now: number): string {
@@ -318,4 +320,16 @@ export function safeEqual(a: string, b: string): boolean {
   const n = Math.max(a.length, b.length);
   for (let i = 0; i < n; i++) diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
   return diff === 0;
+}
+
+export const ZAI_BASE_URL = "https://api.z.ai/api/paas/v4";
+export const ZAI_FREE_MODEL = "glm-4.7-flash";
+
+/** The backup provider (free GLM on Z.ai by default), or null when its key is empty or its address is not https. */
+export function backupOf(env: { BACKUP_LLM_BASE_URL?: string; BACKUP_LLM_API_KEY?: string; BACKUP_LLM_MODEL?: string }): { base: string; key: string; model: string } | null {
+  const key = (env.BACKUP_LLM_API_KEY || "").trim();
+  if (!key) return null;
+  const base = (env.BACKUP_LLM_BASE_URL || "").trim().replace(/\/+$/, "") || ZAI_BASE_URL;
+  if (!/^https:\/\//.test(base) && !/^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(base)) return null;
+  return { base, key, model: (env.BACKUP_LLM_MODEL || "").trim() || ZAI_FREE_MODEL };
 }

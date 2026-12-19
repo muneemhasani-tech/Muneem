@@ -33,6 +33,36 @@ impl ModelChain {
     }
 }
 
+/// One provider for a model list on the main endpoint, followed by any backup provider's models
+/// (e.g. Z.ai's free GLM-4.7-Flash): the first model that answers wins.
+pub fn build(
+    http: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    list: &str,
+    backup: Option<&crate::config::BackupLlm>,
+) -> Result<Arc<dyn LlmProvider>> {
+    use super::openai_compat::OpenAiCompat;
+    let names = parse_models(list);
+    if names.is_empty() {
+        return Err(anyhow!("LLM_MODEL / LLM_MODEL_LIGHT name no model"));
+    }
+    let backup_names: Vec<String> = backup.map(|b| parse_models(&b.models)).unwrap_or_default();
+    if names.len() == 1 && backup_names.is_empty() {
+        return Ok(Arc::new(OpenAiCompat::new(http.clone(), base_url, api_key, &names[0])?));
+    }
+    let mut links: Vec<(String, Arc<dyn LlmProvider>)> = Vec::new();
+    for n in names {
+        links.push((n.clone(), Arc::new(OpenAiCompat::new(http.clone(), base_url, api_key, &n)?.with_attempts(2))));
+    }
+    if let Some(b) = backup {
+        for n in backup_names {
+            links.push((format!("backup:{n}"), Arc::new(OpenAiCompat::new(http.clone(), &b.base_url, &b.api_key, &n)?.with_attempts(2))));
+        }
+    }
+    Ok(Arc::new(ModelChain::new(links)))
+}
+
 /// "a, b ,c" -> ["a","b","c"] (empty items dropped).
 pub fn parse_models(list: &str) -> Vec<String> {
     list.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()

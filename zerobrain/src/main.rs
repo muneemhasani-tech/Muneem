@@ -5,7 +5,6 @@ use std::time::Duration;
 use zerobrain::agent::Agent;
 use zerobrain::config::Config;
 use zerobrain::daemon::Daemon;
-use zerobrain::llm::openai_compat::OpenAiCompat;
 use zerobrain::memory::fs_bridge::FsBridge;
 use zerobrain::memory::MemoryBridge;
 use zerobrain::notify::Notifier;
@@ -21,6 +20,9 @@ async fn main() -> Result<()> {
     // The secrets now live only in `cfg`; keep them out of the process environment (child
     // processes, /proc/<pid>/environ).
     for k in ["TELEGRAM_BOT_TOKEN", "LLM_API_KEY", "EDGE_KEY"] {
+        std::env::remove_var(k);
+    }
+    for k in Config::engine_key_names() {
         std::env::remove_var(k);
     }
 
@@ -41,25 +43,32 @@ async fn main() -> Result<()> {
     let ledger = Arc::new(zerobrain::brain::tokens::Ledger::open(&cfg.data_dir, cfg.tz_offset_minutes));
     // Model chains: the first model that answers wins; a model whose free daily quota is used up is skipped.
     // Heavy work (posts, visual briefs) uses LLM_MODEL; chat and tools use LLM_MODEL_LIGHT (default: the same).
-    let build_chain = |list: &str| -> Result<Arc<dyn zerobrain::llm::LlmProvider>> {
-        let names = zerobrain::llm::chain::parse_models(list);
-        if names.is_empty() {
-            return Err(anyhow!("LLM_MODEL / LLM_MODEL_LIGHT name no model"));
-        }
-        if names.len() == 1 {
-            return Ok(Arc::new(OpenAiCompat::new(http.clone(), &cfg.llm_base_url, &cfg.llm_api_key, &names[0])?));
-        }
-        let mut links: Vec<(String, Arc<dyn zerobrain::llm::LlmProvider>)> = Vec::new();
-        for n in names {
-            links.push((n.clone(), Arc::new(OpenAiCompat::new(http.clone(), &cfg.llm_base_url, &cfg.llm_api_key, &n)?.with_attempts(2))));
-        }
-        Ok(Arc::new(zerobrain::llm::chain::ModelChain::new(links)))
-    };
+    // Backup provider (e.g. Z.ai's free GLM-4.7-Flash) is tried after every main model.
+    let build_chain = |list: &str| zerobrain::llm::chain::build(&http, &cfg.llm_base_url, &cfg.llm_api_key, list, cfg.backup_llm.as_ref());
     let heavy_list = cfg.llm_model.clone();
     let light_list = if cfg.llm_model_light.trim().is_empty() { heavy_list.clone() } else { cfg.llm_model_light.clone() };
     eprintln!("models: chat = {light_list}; posts = {heavy_list}");
+    if let Some(b) = &cfg.backup_llm {
+        eprintln!("backup models after those: {} at {}", b.models, b.base_url);
+    }
     let llm = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&heavy_list)?, ledger.clone()));
-    let llm_light = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&light_list)?, ledger));
+    // The Fast Brain: with more than one engine set up (engines.json plus the keys in .env), the router picks the
+    // engine for each kind of task and learns from the verdicts; with one, the model chain as before.
+    let plan = zerobrain::engines::plan_from_config(&cfg);
+    let mut router: Option<Arc<zerobrain::engines::RoutedLlm>> = None;
+    let fast: Arc<dyn zerobrain::llm::LlmProvider> = if plan.usable.len() > 1 {
+        let eng_ledger = Arc::new(zerobrain::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
+        let r = Arc::new(zerobrain::engines::RoutedLlm::from_plan(&http, &plan, eng_ledger)?);
+        eprintln!("engines: {} (chat order: {})", plan.usable.len(), r.order_for("chat", true, &[]).join(", "));
+        if !plan.missing.is_empty() {
+            eprintln!("engines with no key here: {}", plan.missing.join(", "));
+        }
+        router = Some(r.clone());
+        r
+    } else {
+        build_chain(&light_list)?
+    };
+    let llm_light = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(fast, ledger));
 
     let mut roots = cfg.workspace_allowlist.clone();
     roots.push(cfg.default_workspace.clone());
@@ -71,9 +80,11 @@ async fn main() -> Result<()> {
         Arc::new(StatusTool { bridge: bridge.clone(), scheduler: scheduler.clone() }),
         Arc::new(ScheduleJobTool { scheduler: scheduler.clone() }),
     ];
-    tools.push(Arc::new(zerobrain::tools::memory_write::MemoryWriteTool {
-        store: Arc::new(zerobrain::brain::store::MemoryStore::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets())),
-    }));
+    let tool_store = Arc::new(zerobrain::brain::store::MemoryStore::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
+    tools.push(Arc::new(zerobrain::tools::memory_write::MemoryWriteTool { store: tool_store.clone() }));
+    if cfg.recall_on_demand {
+        tools.push(Arc::new(zerobrain::tools::memory_recall::MemoryRecallTool { store: tool_store }));
+    }
     tools.push(Arc::new(zerobrain::tools::email::EmailDraftTool { dir: cfg.data_dir.join("outbox").join("drafts") }));
     if let Some(e) = &cfg.email {
         let mailer = Arc::new(zerobrain::tools::email::SmtpMailer::new(e.clone()));
@@ -93,9 +104,12 @@ async fn main() -> Result<()> {
     if !cfg.browser_domains.is_empty() {
         tools.push(Arc::new(zerobrain::tools::browser::BrowserReadTool::new(cfg.browser_domains.clone())));
     }
-    let agent = Arc::new(Agent::new(llm_light, tools, cfg.secrets()));
+    let agent = Arc::new(Agent::with_approval_store(llm_light, tools, cfg.secrets(), cfg.data_dir.join("approvals.json")));
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());
+    if let Some(r) = router {
+        let _ = daemon.router.set(r);
+    }
 
     if cfg.headless && std::env::var("CLAUDE_RUNS_AS_OTHER_USER").map_or(true, |v| !v.eq_ignore_ascii_case("true")) {
         eprintln!("WARNING: headless Claude runs as the same user as this daemon and can read its secrets (acknowledged via CLAUDE_CAN_READ_DAEMON_SECRETS)");
@@ -106,6 +120,9 @@ async fn main() -> Result<()> {
         let _ = daemon.retriever.set(Arc::new(zerobrain::brain::reference::Retriever::new(emb, &cfg.data_dir, cfg.embed_floor).with_margin(cfg.embed_margin)));
         eprintln!("meaning search: {} via {} ({}), floor {}, margin {}", cfg.embed_model, cfg.embed_base, cfg.embed_transport, cfg.embed_floor, cfg.embed_margin);
         daemon.start_indexing();
+    }
+    if cfg.headless {
+        eprintln!("swarm: {} (up to {} sub-agents at once); recall on demand: {}", cfg.swarm.label(), cfg.swarm_max_agents, cfg.recall_on_demand);
     }
     daemon.boot().await?;
     eprintln!("zerobrain up: memory={} headless={}", cfg.memory_path.display(), cfg.headless);
@@ -133,8 +150,8 @@ async fn main() -> Result<()> {
             let mut day = tokio::time::interval(Duration::from_secs(24 * 3600));
             loop {
                 tokio::select! {
-                    _ = t.tick() => { d.tick_scheduler().await; d.tick_skills().await }
-                    _ = day.tick() => { let _ = d.archive(); d.maintain(); }
+                    _ = t.tick() => { d.tick_scheduler().await; d.tick_watches(); d.tick_skills().await; d.tick_teach(); d.tick_meetings() }
+                    _ = day.tick() => { let _ = d.archive(); d.maintain(); d.nightly_tidy(); }
                 }
             }
         });
@@ -145,6 +162,11 @@ async fn main() -> Result<()> {
         let sm = zerobrain::brain::shared::SharedMemory::new(http.clone(), &e.url, &e.key, daemon.store.clone(), daemon.agent.clone(), &cfg.data_dir, cfg.secrets());
         let _ = daemon.shared.set(sm.clone());
         tokio::spawn(sm.run());
+    }
+    // Claude Code teaches the bot every evening (and when he taps 🎓 Claude teach); see src/teach.rs.
+    if let Some(t) = zerobrain::teach::Teacher::from_config(http.clone(), cfg.clone(), daemon.store.clone(), daemon.ledger.clone()) {
+        eprintln!("teaching: Claude Code teaches the bot daily at {}", cfg.teach_at.map(|t| t.format("%H:%M").to_string()).unwrap_or_default());
+        let _ = daemon.teacher.set(t);
     }
 
     // Brain heartbeat to the cloud Worker every 30 s. It stops while a message has been in progress for over
@@ -164,7 +186,10 @@ async fn main() -> Result<()> {
                 }
                 let after = st.lock().unwrap().edge_log_after;
                 match tg.heartbeat(after).await {
-                    Ok(log) => {
+                    Ok((log, teach)) => {
+                        if teach {
+                            d.teach(true);
+                        }
                         let mut last = after;
                         // when shared-memory sync is working it brings the cloud's turns itself: logging them here too would double them
                         let synced = d.shared.get().is_some_and(|s| s.active());
@@ -196,6 +221,45 @@ async fn main() -> Result<()> {
     let mut backoff = 1u64;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
+    // One worker answers messages in order; the poll loop keeps reading meanwhile, so /stop works at once and
+    // plain messages sent while an answer is being worked on join that answer (steering).
+    let (work_tx, mut work_rx) = tokio::sync::mpsc::unbounded_channel::<zerobrain::telegram::Incoming>();
+    {
+        let (daemon, busy_since) = (daemon.clone(), busy_since.clone());
+        tokio::spawn(async move {
+            let mut later: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+            loop {
+                let m = match later.pop_front() {
+                    Some(t) => zerobrain::telegram::Incoming { text: t, forwarded: false, edited: false, media: None, callback: None, file: None },
+                    None => match work_rx.recv().await {
+                        Some(m) => m,
+                        None => return,
+                    },
+                };
+                busy_since.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::SeqCst);
+                if m.forwarded {
+                    // someone else's words: refused, never acted on (the cloud Worker does the same)
+                    daemon.handle_forwarded().await;
+                } else if let (Some(f), true) = (m.file.clone(), zerobrain::meetings::is_notes_request(&m.text)) {
+                    // a recording with the caption "notes" (or "/notes" in reply to one): meeting notes
+                    daemon.notes_from_telegram(f, zerobrain::meetings::notes_title(&m.text)).await;
+                } else if m.file.is_some() && m.text.trim().is_empty() {
+                    daemon.reply_pub(&format!("I can't open a {} yet. For meeting notes, send it again with the caption notes.", zerobrain::telegram::media_name(m.media.as_deref().unwrap_or("audio")))).await;
+                } else if let Some(kind) = m.media.as_deref().filter(|_| m.text.trim().is_empty()) {
+                    daemon.reply_pub(&format!("I can't open a {} yet. Please type what you need.", zerobrain::telegram::media_name(kind))).await;
+                } else {
+                    if let Some(kind) = &m.media {
+                        daemon.reply_pub(&format!("(I can't see the attached {}; answering your caption only.)", zerobrain::telegram::media_name(kind))).await;
+                    }
+                    daemon.handle_text(&m.text).await;
+                }
+                // messages that arrived after the answer's last step become their own turns
+                later.extend(daemon.agent.take_late_steer());
+                busy_since.store(0, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+    }
+
     loop {
         let offset = state.lock().unwrap().update_offset;
         tokio::select! {
@@ -211,22 +275,20 @@ async fn main() -> Result<()> {
                             s.save().ok();
                         }
                         if let Some(m) = extract(&u, user) {
-                            busy_since.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::SeqCst);
                             if let Some(id) = &m.callback {
                                 tg.answer_callback(id).await;
                             }
-                            if m.forwarded {
-                                // someone else's words: refused, never acted on (the cloud Worker does the same)
-                                daemon.handle_forwarded().await;
-                            } else if let Some(kind) = m.media.as_deref().filter(|_| m.text.trim().is_empty()) {
-                                daemon.reply_pub(&format!("I can't open a {} yet. Please type what you need.", zerobrain::telegram::media_name(kind))).await;
+                            let text = m.text.trim();
+                            let plain = !m.forwarded && m.media.is_none() && m.callback.is_none() && !text.is_empty();
+                            let first = text.split_whitespace().next().unwrap_or("").split('@').next().unwrap_or("").to_lowercase();
+                            if plain && first == "/stop" {
+                                let d = daemon.clone();
+                                tokio::spawn(async move { d.stop_all().await });
+                            } else if plain && !text.starts_with('/') && daemon.agent.try_steer(text) {
+                                daemon.reply_pub("➕ Got it, I'm adding that to what I'm working on.").await;
                             } else {
-                                if let Some(kind) = &m.media {
-                                    daemon.reply_pub(&format!("(I can't see the attached {}; answering your caption only.)", zerobrain::telegram::media_name(kind))).await;
-                                }
-                                daemon.handle_text(&m.text).await;
+                                let _ = work_tx.send(m);
                             }
-                            busy_since.store(0, std::sync::atomic::Ordering::SeqCst);
                         }
                     }
                 }

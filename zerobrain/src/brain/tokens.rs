@@ -1,5 +1,6 @@
-//! Token ledger + Heavy Brain budget. Fast Brain numbers are ESTIMATES (chars/4: the provider's real usage is
-//! not exposed through `LlmProvider`); Heavy Brain numbers come from `claude -p --output-format json` when present.
+//! Token ledger + Heavy Brain budget. Fast Brain numbers are the provider's real `usage` when it sends one and
+//! ESTIMATES (chars/4) otherwise; Heavy Brain numbers come from `claude -p --output-format json` when present.
+//! The per-engine ledger (src/engines.rs) is kept alongside this one, not instead of it.
 
 use crate::llm::{ChatRequest, LlmProvider, Message};
 use anyhow::Result;
@@ -190,8 +191,10 @@ impl LlmProvider for MeteredLlm {
         let input: u64 = req.messages.iter().map(msg_tokens).sum::<u64>() + req.tools.iter().map(|t| estimate(&t.description) + estimate(&t.parameters.to_string())).sum::<u64>();
         let class = if req.json_mode { "triage" } else { "chat" };
         let r = self.inner.chat(req).await;
-        let out = r.as_ref().map(msg_tokens).unwrap_or(0);
-        self.ledger.record(BrainKind::Fast, class, input, out, 0.0, true);
+        match r.as_ref().ok().and_then(|m| m.usage) {
+            Some((i, o)) => self.ledger.record(BrainKind::Fast, class, i, o, 0.0, false),
+            None => self.ledger.record(BrainKind::Fast, class, input, r.as_ref().map(msg_tokens).unwrap_or(0), 0.0, true),
+        }
         r
     }
 }

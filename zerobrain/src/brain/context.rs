@@ -20,6 +20,14 @@ impl Default for Budgets {
     }
 }
 
+impl Budgets {
+    /// Small preload for recall-on-demand: the stable owner context stays whole (it is the cached prefix), the
+    /// query-dependent parts shrink, and the model fetches more with `memory_recall` only when it needs it.
+    pub fn lean() -> Self {
+        Budgets { persistent: 800, semantic: 250, summary: 150, episodic: 200, cap: 1400 }
+    }
+}
+
 #[derive(Debug)]
 pub struct Assembled {
     pub text: String,
@@ -73,6 +81,14 @@ mod tests {
     use super::*;
     use crate::brain::store::Origin;
     use chrono::TimeZone;
+
+    #[test]
+    fn lean_preload_keeps_the_owner_context_and_shrinks_the_rest() {
+        let (l, d) = (Budgets::lean(), Budgets::default());
+        assert_eq!(l.persistent, d.persistent, "the cached prefix must not change size");
+        assert!(l.semantic < d.semantic && l.summary < d.summary && l.episodic < d.episodic);
+        assert!(l.cap <= d.cap * 6 / 10);
+    }
 
     #[test]
     fn sections_are_budgeted_ordered_stable_first_and_capped() {
