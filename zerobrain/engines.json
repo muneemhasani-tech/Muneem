@@ -1,0 +1,216 @@
+{
+ "version": 1,
+ "about": "Every model engine ZeroBrain can hand work to, read by the laptop (src/engines.rs) and the Worker (edge/src/engines.ts). Values marked unverified are filled in by research (docs/ENGINES.md). The router picks an order for each kind of task from these and from what each engine got right and wrong before.",
+ "router": {
+  "explore": 0,
+  "quota_weight": 0.2,
+  "slow_ms": 12000,
+  "slow_penalty": 0.1,
+  "prior": 4,
+  "window_days": 60,
+  "quota_stop": 0.95,
+  "learned_kinds": [
+   "plan",
+   "write",
+   "code",
+   "long"
+  ]
+ },
+ "kinds": [
+  "chat",
+  "lookup",
+  "plan",
+  "write",
+  "code",
+  "long",
+  "vision",
+  "bangla",
+  "verify"
+ ],
+ "engines": [
+  {
+   "id": "gemini-flash-lite",
+   "provider": "google",
+   "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+   "model": "gemini-3.5-flash-lite",
+   "key": "LLM_API_KEY",
+   "free": true,
+   "daily_requests": 500,
+   "rpm": 15,
+   "ctx_tokens": 1048576,
+   "tools": true,
+   "vision": true,
+   "strengths": [
+    "chat",
+    "lookup",
+    "bangla",
+    "long",
+    "verify"
+   ],
+   "where": [
+    "cloud",
+    "laptop"
+   ],
+   "verified": true
+  },
+  {
+   "id": "gemini-flash",
+   "provider": "google",
+   "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+   "model": "gemini-3.8-flash",
+   "key": "LLM_API_KEY",
+   "free": true,
+   "daily_requests": 20,
+   "rpm": 10,
+   "ctx_tokens": 1048576,
+   "tools": true,
+   "vision": true,
+   "strengths": [
+    "plan",
+    "write",
+    "code",
+    "long"
+   ],
+   "where": [
+    "cloud",
+    "laptop"
+   ],
+   "verified": true
+  },
+  {
+   "id": "glm-flash",
+   "provider": "zai",
+   "base_url": "https://api.z.ai/api/paas/v4",
+   "model": "glm-4.7-flash",
+   "key": "BACKUP_LLM_API_KEY",
+   "free": true,
+   "daily_requests": 1000,
+   "rpm": 10,
+   "ctx_tokens": 200000,
+   "tools": true,
+   "vision": false,
+   "strengths": [
+    "code",
+    "plan"
+   ],
+   "where": [
+    "cloud",
+    "laptop"
+   ],
+   "verified": true
+  },
+  {
+   "id": "workers-ai-llama",
+   "provider": "cloudflare",
+   "base_url": "binding:AI",
+   "model": "@cf/zai-org/glm-4.7-flash",
+   "key": "",
+   "free": true,
+   "daily_requests": 400,
+   "rpm": 300,
+   "ctx_tokens": 131072,
+   "tools": true,
+   "vision": false,
+   "strengths": [
+    "chat",
+    "verify",
+    "code"
+   ],
+   "where": [
+    "cloud"
+   ],
+   "verified": true
+  },
+  {
+   "id": "groq-gpt-oss",
+   "provider": "groq",
+   "base_url": "https://api.groq.com/openai/v1",
+   "model": "openai/gpt-oss-120b",
+   "key": "GROQ_API_KEY",
+   "free": true,
+   "daily_requests": 100,
+   "rpm": 10,
+   "ctx_tokens": 131072,
+   "tools": true,
+   "vision": false,
+   "strengths": [
+    "code",
+    "plan",
+    "verify"
+   ],
+   "where": [
+    "cloud",
+    "laptop"
+   ],
+   "verified": true
+  },
+  {
+   "id": "groq-qwen",
+   "provider": "groq",
+   "base_url": "https://api.groq.com/openai/v1",
+   "model": "qwen/qwen3.8-27b",
+   "key": "GROQ_API_KEY",
+   "free": true,
+   "daily_requests": 100,
+   "rpm": 10,
+   "ctx_tokens": 131072,
+   "tools": true,
+   "vision": false,
+   "strengths": [
+    "chat",
+    "write",
+    "lookup"
+   ],
+   "where": [
+    "cloud",
+    "laptop"
+   ],
+   "verified": true
+  },
+  {
+   "id": "gemma",
+   "provider": "google",
+   "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+   "model": "gemma-4-31b-it",
+   "key": "LLM_API_KEY",
+   "free": true,
+   "daily_requests": 100,
+   "rpm": 10,
+   "ctx_tokens": 256000,
+   "tools": true,
+   "vision": true,
+   "strengths": [
+    "vision",
+    "write",
+    "chat"
+   ],
+   "where": [
+    "cloud",
+    "laptop"
+   ],
+   "verified": true
+  },
+  {
+   "id": "openrouter-free",
+   "provider": "openrouter",
+   "base_url": "https://openrouter.ai/api/v1",
+   "model": "openrouter/free",
+   "key": "OPENROUTER_API_KEY",
+   "free": true,
+   "daily_requests": 50,
+   "rpm": 20,
+   "ctx_tokens": 200000,
+   "tools": true,
+   "vision": true,
+   "strengths": [
+    "chat",
+    "vision"
+   ],
+   "where": [
+    "cloud",
+    "laptop"
+   ],
+   "verified": true
+  }
+ ]
+}

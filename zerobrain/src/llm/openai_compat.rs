@@ -18,6 +18,16 @@ pub fn is_daily_quota_body(body: &str) -> bool {
     body.contains("PerDay")
 }
 
+/// `(prompt_tokens, completion_tokens)` from an OpenAI-style `usage` object; None when the provider sends none.
+pub fn usage_of(v: &Value) -> Option<(u64, u64)> {
+    let u = v.get("usage")?;
+    let (i, o) = (u["prompt_tokens"].as_u64(), u["completion_tokens"].as_u64());
+    if i.is_none() && o.is_none() {
+        return None;
+    }
+    Some((i.unwrap_or(0), o.unwrap_or(0)))
+}
+
 impl OpenAiCompat {
     pub fn new(http: reqwest::Client, base_url: &str, api_key: &str, model: &str) -> Result<Self> {
         Ok(Self {
@@ -105,6 +115,7 @@ impl OpenAiCompat {
             tool_calls: calls,
             tool_call_id: None,
             finish: v.pointer("/choices/0/finish_reason").and_then(Value::as_str).map(String::from),
+            usage: usage_of(v),
         })
     }
 }
@@ -195,6 +206,14 @@ mod tests {
     fn only_a_per_day_quota_counts_as_used_up() {
         assert!(is_daily_quota_body(r#"{"error":{"code":429,"details":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}}"#));
         assert!(!is_daily_quota_body(r#"{"error":{"code":429,"details":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}]}}"#));
+    }
+
+    #[test]
+    fn real_usage_is_read_when_the_provider_sends_it() {
+        let v = json!({"choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":120,"completion_tokens":7,"total_tokens":127}});
+        assert_eq!(OpenAiCompat::parse_response(&v).unwrap().usage, Some((120, 7)));
+        assert_eq!(OpenAiCompat::parse_response(&json!({"choices":[{"message":{"content":"hi"}}]})).unwrap().usage, None);
+        assert_eq!(usage_of(&json!({"usage":{}})), None);
     }
 
     #[test]

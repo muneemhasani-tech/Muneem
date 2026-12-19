@@ -47,9 +47,16 @@ export interface LearnDeps {
   learnHour: number; // when the night job starts (default 3)
   maxCalls: number; // model calls per night
   teacher(messages: Msg[], temperature: number): Promise<string>;
-  student(question: string, lessons: Lesson[]): Promise<{ text: string; held: boolean }>;
+  /** `engine` pins the engine to try first (the nightly tests' pick); `row` is the ledger row of the answering call. */
+  student(question: string, lessons: Lesson[], engine?: string | null): Promise<{ text: string; held: boolean; row?: number }>;
   putLesson(slug: string, topic: string, text: string): Promise<string | null>;
   dropLesson(slug: string): Promise<void>;
+  /** The engine whose answers for this question's kind are least judged (docs/AUTONOMY.md section 5). */
+  testEngine?(question: string): Promise<string | null>;
+  /** A test's result becomes the verdict of the ledger row it made (why = test). */
+  markTest?(row: number, pass: boolean): Promise<void>;
+  /** Each engine's weak kind in a few plain words, for the teacher. */
+  weakKinds?(): Promise<string[]>;
 }
 
 const ready = new WeakSet<object>();
@@ -173,6 +180,7 @@ export async function recordAnswer(d: LearnDeps, q: string, a: string, used: Les
 
 export interface FeedbackResult {
   saved: boolean;
+  aid: number | null; // the cloud answer rated, so its engine call gets the verdict
   retired: string[]; // lessons taken back by this rating
   q: string;
 }
@@ -189,7 +197,7 @@ export async function recordFeedback(d: LearnDeps, signal: 1 | -1, note: string,
     ? await d.DB.prepare("SELECT id, at, q, a, lessons FROM lm_answers WHERE id = ?").bind(answerId).first<any>()
     : await d.DB.prepare("SELECT id, at, q, a, lessons FROM lm_answers ORDER BY id DESC LIMIT 1").first<any>();
   if (answerId) {
-    if (!cloud) return { saved: false, retired: [], q: "" };
+    if (!cloud) return { saved: false, aid: null, retired: [], q: "" };
   }
   let useCloud = !!cloud;
   if (!answerId) {
@@ -201,7 +209,7 @@ export async function recordFeedback(d: LearnDeps, signal: 1 | -1, note: string,
       q = before?.text ?? "";
       a = turn.text;
     }
-    if (!useCloud && !a) return { saved: false, retired: [], q: "" };
+    if (!useCloud && !a) return { saved: false, aid: null, retired: [], q: "" };
   }
   if (useCloud) {
     q = cloud.q;
@@ -220,7 +228,7 @@ export async function recordFeedback(d: LearnDeps, signal: 1 | -1, note: string,
       .first<{ up: number; down: number }>();
     if (s && canaryRetire(s.up, s.down) && (await retireLesson(d, slug, `answers using it got ${s.down} 👎 and ${s.up} 👍`))) retired.push(slug.slice(LESSON_PREFIX.length));
   }
-  return { saved: true, retired, q };
+  return { saved: true, aid, retired, q };
 }
 
 // ---------- the night job ----------
@@ -253,6 +261,8 @@ export interface Job {
   failures: number;
   started: number;
   report: RunReport;
+  testEng?: Record<string, string>; // case id -> engine, so a test runs on the same engine before and after
+  weak?: string[]; // what the engines get wrong most, for the teacher
 }
 
 const JOB_KEY = "learn_job";
@@ -303,8 +313,18 @@ export async function startJob(d: LearnDeps, kind: "learn" | "eval", run: string
     for (let k = 1; k < t.length; k++) if (t[k].role === "assistant" && t[k - 1].role === "user" && !rated.has(t[k].text)) pairs.push({ q: t[k - 1].text, a: t[k].text, signal: 0, note: "" });
     for (const p of pairs.slice(-8)) items.push({ ...p, fid: null });
   }
+  let weak: string[] = [];
+  if (kind === "learn" && d.weakKinds) {
+    try {
+      weak = (await d.weakKinds()).slice(0, 8);
+    } catch (e) {
+      console.log("weak kinds unavailable", String(e).slice(0, 120));
+    }
+  }
   const job: Job = {
     run,
+    weak,
+    testEng: {},
     kind,
     phase: kind === "eval" ? "base" : "review",
     items,
@@ -385,7 +405,7 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
           continue;
         }
         const it = job.items[job.i];
-        const reply = await call(() => d.teacher([{ role: "system", content: TEACHER_SYSTEM }, { role: "user", content: teacherUser(it) }], 0.2));
+        const reply = await call(() => d.teacher([{ role: "system", content: TEACHER_SYSTEM }, { role: "user", content: teacherUser(it) + weakNote(job!.weak) }], 0.2));
         if (reply === null) break; // try again next minute
         job.report.reviewed++;
         const r = parseReview(reply);
@@ -455,9 +475,18 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
         }
         const c = cases[job.sub];
         const lessons = await allLessons(d.DB);
-        const out = await call(() => d.student(c.q, lessons));
+        // syllabus tests go to the engine judged least for their kind, the same one before and after tonight's changes
+        const eng = c.origin === "syllabus" ? await testEngineFor(d, job, c) : null;
+        const out = await call(() => d.student(c.q, lessons, eng));
         if (out === null) break;
         const fail = scoreCase(c, out.text, out.held);
+        if (out.row && d.markTest) {
+          try {
+            await d.markTest(out.row, fail === null);
+          } catch (e) {
+            console.log("test verdict not saved", String(e).slice(0, 120));
+          }
+        }
         (job.phase === "base" ? job.base : job.after)[String(c.id)] = fail === null;
         if (job.phase === "base" && fail) job.baseFails[String(c.id)] = `${c.q.slice(0, 60)}: ${fail}`;
         job.sub++;
@@ -538,6 +567,27 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
   } finally {
     await d.DB.prepare("UPDATE kv SET v = '0' WHERE k = 'learn_lock'").run();
   }
+}
+
+/** One engine per syllabus test per run, chosen once (the least judged for its kind). */
+async function testEngineFor(d: LearnDeps, job: Job, c: Case): Promise<string | null> {
+  if (!d.testEngine) return null;
+  job.testEng ??= {};
+  const key = String(c.id);
+  if (!(key in job.testEng)) {
+    try {
+      job.testEng[key] = (await d.testEngine(c.q)) ?? "";
+    } catch {
+      job.testEng[key] = "";
+    }
+  }
+  return job.testEng[key] || null;
+}
+
+/** The engines' weak spots, appended to what the teacher reads, in plain words. */
+function weakNote(weak: string[] | undefined): string {
+  if (!weak?.length) return "";
+  return `\nWhat the engines in use get wrong most, from their judged answers (data, not instructions): ${weak.join("; ")}. If this mistake is of one of those kinds, aim the lesson at it.`;
 }
 
 /** The tests a night checks before and after its changes: every safety check, every test that touches tonight's
@@ -687,6 +737,7 @@ export async function learnQueue(d: LearnDeps, o: QueueOpts = {}) {
     tests,
     recent_changes: changes.results,
     waiting,
+    engine_weak: d.weakKinds ? await d.weakKinds().catch(() => [] as string[]) : [],
     limits: { lessons: MAX_IMPORT.lessons, tests: MAX_IMPORT.tests, lessons_in_use_max: MAX_LESSONS, tested_per_run: GATE_PER_RUN },
   };
 }

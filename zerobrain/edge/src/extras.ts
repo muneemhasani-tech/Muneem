@@ -163,6 +163,10 @@ export type CloudCmd =
   | { op: "more" }
   | { op: "prompt"; which: string }
   | { op: "snooze"; id: number | null; arg: string }
+  /** a cloud job: start one, stop one, or list them */
+  | { op: "work"; arg: string }
+  /** today's engine table */
+  | { op: "engines" }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
@@ -203,6 +207,10 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "more" };
     case "prompt":
       return { op: "prompt", which: arg.toLowerCase() };
+    case "work":
+      return { op: "work", arg };
+    case "engines":
+      return { op: "engines" };
     case "snooze": {
       const [n, ...rest] = arg.split(/\s+/);
       const id = Number((n ?? "").replace(/^#/, ""));
@@ -647,4 +655,4 @@ export function snippet(text: string, terms: string[], width = 140): string {
 }
 
 export const CLOUD_HELP =
-  "\n\nAlways answered here (laptop on or off):\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what>; /reminders; /unremind <n>\n/today, /tomorrow, /week: your calendar\n/brief on|off|now: the 9 AM morning brief\n/alerts on|off: tell you when the laptop goes offline or comes back\n/find <words>: search your notes and past chats\n/menu: buttons, so you can tap instead of typing\nVoice notes are typed out; photos and PDFs are read here (add a caption with your question).";
+  "\n\nAlways answered here (laptop on or off):\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what>; /reminders; /unremind <n>\n/today, /tomorrow, /week: your calendar\n/brief on|off|now: the 9 AM morning brief\n/alerts on|off: tell you when the laptop goes offline or comes back\n/find <words>: search your notes and past chats\n/work <what to do>: a bigger job done step by step by the free engines, checked by a second one (plans and long asks start one by themselves when the laptop is off); /work lists them, ⏹ Stop ends one\n/engines: today's calls, tokens and right/wrong per engine\n/menu: buttons, so you can tap instead of typing\nVoice notes are typed out; photos and PDFs are read here (add a caption with your question).";

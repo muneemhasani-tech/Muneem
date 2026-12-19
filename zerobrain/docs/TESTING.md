@@ -33,6 +33,16 @@ the call log as a correction ("Syllabus test failed ..."), and the evening teach
 - The bot said `HOLD_FOR_LAPTOP` to you on 15 Dec because the model put a line before it. Any reply that
   contains it now counts as "wait for the laptop".
 
+## Engine routing (19 Dec 2026)
+
+- `node edge/sim/engine-router-sim.mjs` replays 60 days of traffic on 20 seeds and picked the router
+  constants in engines.json (docs/AUTONOMY.md section 4).
+- `edge/test/engines.test.ts`: kinds of task, the router order, verdicts, fallthrough on errors, a cloud job
+  from plan to checked answer over several cron ticks, Stop, and `/engines`.
+- `tests/engines.rs`: the laptop sends non-code work to the engines and not to Claude Code, falls back to
+  Claude Code after two failed checks, and gives the same engine order as the Worker for the 8 shared cases in
+  `edge/test/router-vectors.json`.
+
 ## On the laptop (once PR #7 is built there)
 
 The report card against your real Gemini model, with the lessons the bot has learned so far:
@@ -58,8 +68,8 @@ Free Gemini quota: 19 questions is 19 calls. Add `--delay 5` if it hits the per-
 ## The full test suites (developer)
 
 ```
-cargo test --no-fail-fast            # laptop: 228 unit tests plus the integration suites
-cd edge && npx tsc --noEmit && npx vitest run   # Worker: 132 tests
+cargo test --no-fail-fast            # laptop: 251 unit tests plus the integration suites
+cd edge && npx tsc --noEmit && npx vitest run   # Worker: 169 tests
 ```
 
 `tests/hashmem.rs` needs the local tokenizer files on the laptop (`ZB_TOKENIZERS`), so it only passes there.

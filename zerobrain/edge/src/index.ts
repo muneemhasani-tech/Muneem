@@ -6,9 +6,10 @@
 // - The laptop's brain also posts /edge/heartbeat every 30 s; the answer carries the cloud's own replies so
 //   the laptop's memory has the whole conversation.
 // - When the laptop has not polled (or its brain has not beaten) for LAPTOP_TIMEOUT_S, the edge answers plain
-//   questions itself (Gemini, then Workers AI as fallback) and holds commands, media and buttons for the laptop.
+//   questions itself (the free engines in engines.json, in the router's order) and holds commands, media and
+//   buttons for the laptop. Bigger asks become cloud jobs, done step by step by the cron (work.ts).
 
-import { backupOf,
+import {
   ALLOWED_UPDATES,
   FORWARD_REFUSAL,
   Fact,
@@ -33,7 +34,6 @@ import { backupOf,
   remaining,
   route,
   safeEqual,
-  shouldRetry,
   splitMessage,
   statusText,
 } from "./logic";
@@ -127,6 +127,8 @@ import {
   cmdBtn,
   promptBtn,
 } from "./buttons";
+import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
+import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
 
 export interface Env {
   DB: D1Database;
@@ -143,6 +145,9 @@ export interface Env {
   BACKUP_LLM_API_KEY?: string;
   BACKUP_LLM_MODEL?: string;
   WORKERS_AI_MODEL?: string;
+  /** Optional free engines (engines.json): set the key and the engine joins the router. */
+  GROQ_API_KEY?: string;
+  OPENROUTER_API_KEY?: string;
   TELEGRAM_API_BASE?: string; // tests point this at a mock
   LAPTOP_TIMEOUT_S?: string;
   SWEEP_AFTER_S?: string;
@@ -173,7 +178,7 @@ const ANSWER_BUDGET_MS = 25_000;
 const FALLBACK_RESERVE_MS = 8_000;
 
 // Secrets set from Windows PowerShell arrive with a trailing CR/LF; none of them may contain whitespace.
-const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY"] as const;
+const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"] as const;
 export function cleanEnv(env: Env): Env {
   const out: Env = { ...env };
   for (const k of SECRET_KEYS) {
@@ -253,74 +258,15 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms))]);
 }
 
-/** Time kept back for the backup provider when one is set. */
-const BACKUP_RESERVE_MS = 7_000;
+/** His local midnight: engine quotas count his day. */
+const dayStart = (env: Env) => localMidnight(now(), tzOff(env));
 
-/** One OpenAI-compatible provider with one retry on 429/5xx/network errors, keeping `reserveMs` of the budget back. */
-async function askOpenAI(
-  label: string,
-  p: { base: string; key: string; model: string },
-  messages: Array<{ role: string; content: string }>,
-  left: () => number,
-  reserveMs: number,
-): Promise<string | null> {
-  for (let attempt = 0; ; attempt++) {
-    const callMs = Math.min(12_000, left() - reserveMs);
-    if (callMs < 3_000) return null;
-    let status: number | null = null;
-    let retryAfterS = 1;
-    try {
-      const r = await fetch(`${p.base.replace(/\/$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${p.key}` },
-        body: JSON.stringify({ model: p.model, messages }),
-        signal: AbortSignal.timeout(callMs),
-      });
-      status = r.status;
-      if (r.ok) {
-        const j: any = await r.json();
-        const c = j?.choices?.[0]?.message?.content;
-        if (typeof c === "string" && c.trim()) return c.trim();
-        status = 502; // empty answer: worth one more try
-      } else {
-        retryAfterS = Number(r.headers.get("retry-after")) || 1;
-        console.log(label, "LLM HTTP", r.status, (await r.text()).slice(0, 200));
-      }
-    } catch (e) {
-      console.log(label, "LLM error", String(e));
-    }
-    const waitMs = Math.min(retryAfterS, 2) * 1000;
-    if (!shouldRetry(status, attempt, left() - waitMs, 3_000 + reserveMs)) return null;
-    await sleep(waitMs);
-  }
+/** The free engines in the router's order for this kind, inside the answer budget; a ledger row per call. */
+function ask(env: Env, messages: Msg[], start: number, o: Omit<AskOpts, "start" | "now" | "dayStart">): Promise<Answer> {
+  return askEngines(env, messages, { budgetMs: ANSWER_BUDGET_MS, ...o, start, now, dayStart: dayStart(env) });
 }
-
-/** Primary model, then the backup provider (free GLM), then Workers AI, all inside the answer budget. */
-async function askLLM(env: Env, messages: Array<{ role: string; content: string }>, start: number): Promise<string> {
-  const left = () => remaining(start, ANSWER_BUDGET_MS, now());
-  const backup = backupOf(env);
-  const aiReserve = env.AI ? FALLBACK_RESERVE_MS : 1_000;
-  if (env.LLM_BASE_URL && env.LLM_API_KEY && env.LLM_MODEL) {
-    const c = await askOpenAI("primary", { base: env.LLM_BASE_URL, key: env.LLM_API_KEY, model: env.LLM_MODEL }, messages, left, aiReserve + (backup ? BACKUP_RESERVE_MS : 0));
-    if (c) return c;
-  }
-  if (backup) {
-    const c = await askOpenAI("backup", backup, messages, left, aiReserve);
-    if (c) return c;
-  }
-  if (env.AI && left() > 2_000) {
-    try {
-      const run = env.AI.run((env.WORKERS_AI_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast") as any, { messages } as any);
-      const out: any = await withTimeout(run as Promise<unknown>, left() - 1_000);
-      // older models answer { response }, newer ones the OpenAI shape
-      const c = typeof out?.response === "string" ? out.response : out?.choices?.[0]?.message?.content;
-      if (typeof c === "string" && c.trim()) return c.trim();
-      console.log("workers AI: empty response", JSON.stringify(out).slice(0, 200));
-    } catch (e) {
-      console.log("workers AI error", String(e).slice(0, 300));
-    }
-  }
-  throw new Error("no model answered in time");
+async function askLLM(env: Env, messages: Msg[], start: number, kind: Kind = "chat"): Promise<string> {
+  return (await ask(env, messages, start, { kind })).text;
 }
 
 // ---------- shared memory: one D1 memory read and written by the cloud and the laptop ----------
@@ -339,7 +285,7 @@ async function ensureSchema(env: Env) {
   schemaReady = true;
 }
 
-const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? ""];
+const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? "", env.GROQ_API_KEY ?? "", env.OPENROUTER_API_KEY ?? ""];
 
 async function nextRev(env: Env): Promise<number> {
   const r = await env.DB.prepare("INSERT INTO kv (k, v) VALUES ('mem_rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1 RETURNING v").first<{ v: string }>();
@@ -529,7 +475,7 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       if (sent) await logCloudReply(env, updateId, question, out.text.slice(0, 1500));
       return sent;
     };
-    if (cr.kind === "cloud") return okm(inc.text, await cloudCommand(env, cr.cmd, inc));
+    if (cr.kind === "cloud") return okm(inc.text, await cloudCommand(env, cr.cmd, inc, updateId));
     if (cr.kind === "learn") return okm(inc.text, await learnCommand(env, cr.cmd, inc));
     if (cr.kind === "feedback") return onFeedbackTap(env, cr.up, cr.id, inc, body);
     const f = fileOf(body);
@@ -565,14 +511,28 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       return ok;
     }
     case "hold":
+      // /stop while the laptop is off ends the cloud's jobs; with none running it waits for the laptop as before
+      if (/^\/stop(?:@\S+)?$/i.test(inc.text.trim())) {
+        const st = await stopWork(workDeps(env), null);
+        if (st.stopped.length) return reply(inc.text, st.text);
+      }
       return hold();
     case "mem":
       return reply(inc.text, await memoryCommand(env, r.cmd));
     case "chat":
       try {
+        // plans and long asks become a cloud job (a few minutes, checked by a second engine); quick asks stay quick
+        const kind = kindOf(inc.text, false);
+        if ((kind === "plan" || kind === "long") && !inc.edited) {
+          const w = await startWork(workDeps(env), inc.text, kind, updateId);
+          const sent = await tgSend(env, w.text, w.markup);
+          if (sent) await logCloudReply(env, updateId, inc.text, w.text);
+          return sent;
+        }
         const ctx = await memoryContext(env, inc.text);
         const used = await lessonsFor(env, inc.text);
-        const out = await askLLM(env, buildMessages(withLessons(edgeSystem(inc.text, ctx.facts), used), ctx.turns, inc.text), start);
+        const a = await ask(env, buildMessages(withLessons(edgeSystem(inc.text, ctx.facts), used), ctx.turns, inc.text), start, { kind });
+        const out = a.text;
         if (isHoldReply(out)) {
           console.log("model chose HOLD");
           return hold();
@@ -581,6 +541,8 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
         let aid = 0;
         try {
           aid = await recordAnswer(learnDeps(env), inc.text, out, used);
+          // the engine call that answered is judged by his 👍/👎 or /fix on this answer
+          if (aid) await linkRef(env.DB, a.row, String(aid));
         } catch (e) {
           console.log("answer not recorded", String(e));
         }
@@ -661,33 +623,19 @@ async function toText(env: Env, name: string, mime: string, bytes: Uint8Array): 
   return String(one.data ?? "");
 }
 
-/** The primary model (Gemini) looks at the picture itself; without it, Workers AI describes it in words first. */
+/** An engine that can see looks at the picture itself; without one, Workers AI describes it in words first. */
 async function askAboutPhoto(env: Env, question: string, bytes: Uint8Array, start: number): Promise<string> {
-  if (env.LLM_BASE_URL && env.LLM_API_KEY && env.LLM_MODEL) {
-    try {
-      const r = await fetch(`${env.LLM_BASE_URL.replace(/\/$/, "")}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${env.LLM_API_KEY}` },
-        body: JSON.stringify({
-          model: env.LLM_MODEL,
-          messages: [
-            { role: "system", content: FILE_SYSTEM },
-            { role: "user", content: [{ type: "text", text: question }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${toBase64(bytes)}` } }] },
-          ],
-        }),
-        signal: AbortSignal.timeout(Math.max(3_000, remaining(start, ANSWER_BUDGET_MS, now()) - FALLBACK_RESERVE_MS)),
-      });
-      if (r.ok) {
-        const j: any = await r.json();
-        const c = j?.choices?.[0]?.message?.content;
-        if (typeof c === "string" && c.trim()) return c.trim();
-      } else console.log("vision HTTP", r.status, (await r.text()).slice(0, 200));
-    } catch (e) {
-      console.log("vision error", String(e));
-    }
+  const messages: Msg[] = [
+    { role: "system", content: FILE_SYSTEM },
+    { role: "user", content: [{ type: "text", text: question }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${toBase64(bytes)}` } }] },
+  ];
+  try {
+    return (await ask(env, messages, start, { kind: "vision", budgetMs: ANSWER_BUDGET_MS - FALLBACK_RESERVE_MS })).text;
+  } catch (e) {
+    console.log("vision:", String(e).slice(0, 200));
   }
   const described = clipDoc(await toText(env, "photo.jpg", "image/jpeg", bytes)).text;
-  return askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: `Description of the picture (made by a vision model):\n<<<\n${described}\n>>>\n\nQuestion: ${question}` }], start);
+  return askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: `Description of the picture (made by a vision model):\n<<<\n${described}\n>>>\n\nQuestion: ${question}` }], start, kindOf(question, false));
 }
 
 /** Answer the owner's question about a photo or document he sent. Errors become a plain sentence. */
@@ -703,7 +651,9 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
     const doc = clipDoc(redactSecrets(raw, secretsOf(env)));
     if (!doc.text) throw new Error("the file has no readable text (a scanned PDF? send it as a photo instead)");
     const q = caption.trim() || DOC_DEFAULT_Q;
-    const out = await askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: `File: ${f.name}\n<<<\n${doc.text}\n>>>\n\nQuestion: ${q}` }], start);
+    // a document is text by now: its kind comes from the question and the file together (a long file is `long`)
+    const prompt = `File: ${f.name}\n<<<\n${doc.text}\n>>>\n\nQuestion: ${q}`;
+    const out = await askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: prompt }], start, kindOf(prompt, false));
     return `📄 ${out}${doc.clipped ? "\n\n(It is a long file: I read the first part only.)" : ""}`;
   } catch (e) {
     return `I couldn't read that ${kind === "photo" ? "photo" : "file"}: ${String((e as Error)?.message ?? e).slice(0, 200)}.`;
@@ -849,9 +799,13 @@ async function pendingReminderIds(env: Env): Promise<number[]> {
 }
 
 /** Every cloud command, with buttons for the next likely step so he rarely has to type. */
-async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming): Promise<Out> {
+async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0): Promise<Out> {
   await ensureSchema(env);
   switch (cmd.op) {
+    case "work":
+      return workCommand(env, cmd.arg, inc, updateId);
+    case "engines":
+      return { text: await enginesText(env, dayStart(env)), markup: kb([[cmdBtn("🔄 Refresh", "/engines"), cmdBtn("🛠 Jobs", "/work")]]) };
     case "menu":
       return { text: MENU_TEXT, markup: MENU_KEYBOARD };
     case "more":
@@ -909,11 +863,16 @@ function learnDeps(env: Env): LearnDeps {
     learnHour: Number(env.LEARN_HOUR ?? 3),
     maxCalls: Number(env.LEARN_MAX_CALLS || 120),
     teacher: (messages, temperature) => askTeacher(env, messages, temperature),
-    student: async (q, lessons) => {
+    student: async (q, lessons, engine) => {
       const ctx = await memoryContext(env, q);
-      const text = await askLLM(env, buildMessages(withLessons(edgeSystem(q, ctx.facts), lessons), [], q), now());
-      return { text, held: isHoldReply(text) };
+      const a = await ask(env, buildMessages(withLessons(edgeSystem(q, ctx.facts), lessons), [], q), now(), { kind: kindOf(q, false), first: engine ?? null });
+      return { text: a.text, held: isHoldReply(a.text), row: a.row };
     },
+    testEngine: (q) => leastJudged(env, env.DB, kindOf(q, false), now(), dayStart(env)),
+    markTest: async (row, pass) => {
+      await setVerdictRow(env.DB, row, pass ? 1 : 0, "test");
+    },
+    weakKinds: () => weakKinds(env.DB, now()),
     putLesson: (slug, topic, text) => putFact(env, { slug, text, tags: lessonTags(topic) }, "learner"),
     dropLesson: async (slug) => {
       await putFact(env, { slug, deleted: true }, "learner");
@@ -996,11 +955,13 @@ async function learnCommand(env: Env, cmd: LearnCmd, inc: Incoming): Promise<Out
   switch (cmd.op) {
     case "good": {
       const r = await recordFeedback(d, 1, "", null);
+      await judge(env, r.aid, 1, "thumb");
       return { text: r.saved ? "👍 Thanks, noted." : "There's no answer of mine to rate yet." };
     }
     case "bad": {
       const r = await recordFeedback(d, -1, cleanText(cmd.note, 1000), null);
       if (!r.saved) return { text: "There's no answer of mine to rate yet." };
+      await judge(env, r.aid, 0, "thumb");
       return { text: `👎 Noted. I'll look at it tonight.${retiredLine(r.retired)}`, markup: cmd.note ? undefined : FEEDBACK_FIX_BUTTONS };
     }
     case "fix": {
@@ -1008,6 +969,7 @@ async function learnCommand(env: Env, cmd: LearnCmd, inc: Incoming): Promise<Out
       if (!cmd.note) return { text: PROMPTS.fix.text, markup: promptMarkup("fix") };
       const r = await recordFeedback(d, -1, redactSecrets(cleanText(cmd.note, 1000), secretsOf(env)), null);
       if (!r.saved) return { text: "There's no answer of mine to correct yet." };
+      await judge(env, r.aid, 0, "fix");
       return { text: `✍️ Got it. Tonight this becomes a lesson and a test, so I answer it right next time.${retiredLine(r.retired)}`, markup: kb([[cmdBtn("▶️ Learn it now", "/learn now")]]) };
     }
     case "learn":
@@ -1086,6 +1048,7 @@ async function learnCommand(env: Env, cmd: LearnCmd, inc: Incoming): Promise<Out
 async function onFeedbackTap(env: Env, up: boolean, id: number, inc: Incoming, body: any): Promise<boolean> {
   await ensureSchema(env);
   const r = await recordFeedback(learnDeps(env), up ? 1 : -1, "", id);
+  if (r.saved) await judge(env, id, up ? 1 : 0, "thumb");
   if (inc.callback) await tgAnswerCallback(env, inc.callback, r.saved ? (up ? "👍 Thanks" : "👎 Noted") : "That answer is too old to rate");
   // the chosen button gets a tick; pressing the other one changes the rating
   const msg = body?.callback_query?.message;
@@ -1105,6 +1068,91 @@ async function onFeedbackTap(env: Env, up: boolean, id: number, inc: Incoming, b
     return tgSend(env, `What should I have said? Tap below and tell me, and I'll learn it tonight.${extra}`, FEEDBACK_FIX_BUTTONS);
   }
   return true;
+}
+
+/** His rating becomes the verdict of the engine call behind that answer (a test's or a checker's gives way). */
+async function judge(env: Env, aid: number | null, verdict: 0 | 1, why: "thumb" | "fix") {
+  if (!aid) return;
+  try {
+    await setVerdict(env.DB, String(aid), verdict, why);
+  } catch (e) {
+    console.log("verdict not saved", String(e).slice(0, 200));
+  }
+}
+
+// ---------- cloud jobs ----------
+
+/** A job's tick may take longer than a chat answer (the cron has minutes, not seconds), but each call stays bounded. */
+const WORK_BUDGET_MS = 45_000;
+const WORK_CALL_MS = 20_000;
+
+function workDeps(env: Env): WorkDeps {
+  return {
+    DB: env.DB,
+    now,
+    ask: (messages, o) => askEngines(env, messages, { ...o, start: now(), budgetMs: WORK_BUDGET_MS, perCallMs: WORK_CALL_MS, now, dayStart: dayStart(env) }),
+    context: async (q) => {
+      const ctx = await memoryContext(env, q);
+      return withLessons(edgeSystem(q, ctx.facts), await lessonsFor(env, q));
+    },
+    send: (text, markup) => tgSend(env, text, markup),
+    read: {
+      notes: (q) => findText(env, q),
+      calendar: async (which) => {
+        const from = localMidnight(now(), tzOff(env)) + (which === "tomorrow" ? 86_400_000 : 0);
+        return (await agenda(env, from, which === "week" ? 7 : 1)) ?? "His calendar is not linked, so there is nothing to read.";
+      },
+      reminders: () => remindersList(env),
+    },
+    recordAnswer: (q, a) => recordAnswer(learnDeps(env), q, a, []),
+    remember: async (j, reply) => {
+      await logCloudReply(env, j.update_id, j.ask, reply.slice(0, 1500));
+      await addTurn(env, "cloud", "user", j.ask);
+      await addTurn(env, "cloud", "assistant", j.answer);
+    },
+    hold: async (updateId) => {
+      // a typed /work means nothing to the laptop: only a plain message goes back to its queue
+      const row = await env.DB.prepare("SELECT body FROM updates WHERE update_id = ?").bind(updateId).first<{ body: string }>();
+      const inc = row ? extractOwner(JSON.parse(row.body), Number(env.TELEGRAM_USER_ID)) : null;
+      if (!inc || inc.text.trim().startsWith("/")) return null;
+      await env.DB.prepare("UPDATE updates SET state = 'held' WHERE update_id = ?").bind(updateId).run();
+      return heldText(await heldCount(env));
+    },
+  };
+}
+
+/** /work <ask> starts a job, /work stop [n] stops, /work alone lists them. */
+async function workCommand(env: Env, arg: string, inc: Incoming, updateId: number): Promise<Out> {
+  const d = workDeps(env);
+  if (!arg) return workListText(d);
+  const stop = /^stop(?:\s+#?(\d+))?$/i.exec(arg);
+  if (stop) {
+    const r = await stopWork(d, stop[1] ? Number(stop[1]) : null);
+    return { text: r.text, markup: kb([[cmdBtn("🛠 Jobs", "/work")]]) };
+  }
+  if (inc.edited) return { text: "Edits don't start jobs. Send /work again." };
+  const text = redactSecrets(cleanText(arg, 8000), secretsOf(env));
+  // he asked for a job, so a plain chat-like ask is treated as a plan (it gets a plan and a check)
+  const k = kindOf(text, false);
+  const w = await startWork(d, text, k === "chat" ? "plan" : k, updateId);
+  return { text: w.text, markup: w.markup };
+}
+
+/** Every minute: the running cloud job moves one step; old jobs and ledger rows go. */
+async function workJob(env: Env) {
+  try {
+    await ensureSchema(env);
+    await workTick(workDeps(env));
+  } catch (e) {
+    console.log("work tick failed", String(e).slice(0, 300));
+  }
+  try {
+    await workSchema(env.DB);
+    await env.DB.prepare("DELETE FROM work_jobs WHERE state IN ('done','stopped','failed') AND at < ?").bind(now() - 30 * 86_400_000).run();
+    await ledgerHousekeeping(env.DB, now());
+  } catch (e) {
+    console.log("work housekeeping failed", String(e).slice(0, 200));
+  }
 }
 
 /** Every minute: moves the nightly learning (or a test run) forward a little. */
@@ -1348,5 +1396,6 @@ export default {
     const e = cleanEnv(env);
     ctx.waitUntil(sweep(e));
     ctx.waitUntil(learnJob(e));
+    ctx.waitUntil(workJob(e));
   },
 } satisfies ExportedHandler<Env>;

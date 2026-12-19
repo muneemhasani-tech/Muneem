@@ -1,7 +1,7 @@
 // Stress tests for the real learning loop (src/learnloop.ts) against a real SQLite database standing in for D1,
 // with a scripted teacher and a scripted student, so every rule can be checked without any model or account.
-import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, it } from "vitest";
+import { d1 } from "./d1";
 import { lessonUnsafe, mergeReports, reportText, scoreCase, syllabusCases, type Lesson, type RunReport } from "../src/learn";
 import syllabus from "../../syllabus.json";
 import {
@@ -24,40 +24,7 @@ import {
   type LearnDeps,
 } from "../src/learnloop";
 
-// ---------- a D1 stand-in over node:sqlite ----------
-
-const val = (v: unknown) => (v === undefined ? null : typeof v === "boolean" ? (v ? 1 : 0) : v);
-class Stmt {
-  constructor(
-    private db: DatabaseSync,
-    private sql: string,
-    private args: unknown[] = [],
-  ) {}
-  bind(...a: unknown[]) {
-    return new Stmt(this.db, this.sql, a.map(val));
-  }
-  async first<T>() {
-    return (this.db.prepare(this.sql).get(...(this.args as any[])) as T) ?? null;
-  }
-  async all<T>() {
-    return { results: this.db.prepare(this.sql).all(...(this.args as any[])) as T[] };
-  }
-  async run() {
-    const r = this.db.prepare(this.sql).run(...(this.args as any[]));
-    return { meta: { changes: Number(r.changes) } };
-  }
-}
-function d1(): any {
-  const db = new DatabaseSync(":memory:");
-  db.exec("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
-  db.exec("CREATE TABLE mem_facts (slug TEXT PRIMARY KEY, text TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '', rev INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL, at INTEGER NOT NULL)");
-  db.exec("CREATE TABLE mem_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, source TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL)");
-  return {
-    raw: db,
-    prepare: (sql: string) => new Stmt(db, sql),
-    batch: async (stmts: Stmt[]) => Promise.all(stmts.map((s) => s.run())),
-  };
-}
+// a D1 stand-in over node:sqlite: test/d1.ts
 
 // ---------- a scripted world ----------
 
@@ -327,6 +294,39 @@ describe("the nightly learning loop", () => {
     expect(Number(await kv("syllabus_turn"))).toBe(8);
     const fails2: number[] = JSON.parse((await kv("eval_fails")) ?? "[]");
     for (const id of syl.slice(0, 8)) expect(fails2).toContain(id); // last night's failures are kept
+  });
+
+  it("syllabus tests run on the least-judged engine, the same one before and after, and their results become test verdicts", async () => {
+    const seen: Array<{ q: string; engine: string | null | undefined }> = [];
+    const marks: Array<[number, boolean]> = [];
+    const prompts: string[] = [];
+    let row = 0;
+    d = deps({
+      student: async (q, l, engine) => (seen.push({ q, engine }), { ...student(q, l), row: ++row }),
+      testEngine: async () => "glm-flash",
+      markTest: async (r, pass) => void marks.push([r, pass]),
+      weakKinds: async () => ["glm-flash gets write asks wrong most (3 of 4 judged wrong)"],
+      teacher: async (m) => (prompts.push(m[1].content), teacher(m)),
+    });
+    const id = await wrongAnswer("stamp-duty");
+    await recordFeedback(d, -1, "", id);
+    const syl = new Set((await activeCases(w.DB, 200)).filter((c) => c.origin === "syllabus").map((c) => c.q));
+    await startJob(d, "learn", "night-eng");
+    await runToEnd();
+    const sylCalls = seen.filter((s) => syl.has(s.q));
+    expect(sylCalls.length).toBeGreaterThanOrEqual(4);
+    expect(sylCalls.every((s) => s.engine === "glm-flash")).toBe(true);
+    expect(seen.filter((s) => !syl.has(s.q)).every((s) => !s.engine)).toBe(true); // his own tests use the router's pick
+    expect(marks.length).toBeGreaterThanOrEqual(sylCalls.length);
+    expect(prompts[0]).toContain("glm-flash gets write asks wrong most");
+    expect((await learnQueue(d)).engine_weak).toEqual(["glm-flash gets write asks wrong most (3 of 4 judged wrong)"]);
+  });
+
+  it("a rating says which cloud answer it judged", async () => {
+    const id = await wrongAnswer("site-visit");
+    expect((await recordFeedback(d, 1, "", id)).aid).toBe(id);
+    expect((await recordFeedback(d, -1, "", null)).aid).toBe(id);
+    expect((await recordFeedback(d, -1, "", 9999)).aid).toBeNull();
   });
 
   it("/eval run reports the score with the failures", async () => {

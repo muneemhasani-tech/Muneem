@@ -50,6 +50,9 @@ pub enum Turn {
     Delegate,
 }
 
+/// What the short history says for a request that went to Claude Code.
+pub const HANDED_OVER: &str = "(sent to Claude Code)";
+
 pub fn is_delegate(answer: &str) -> bool {
     answer.trim().trim_matches(|c: char| c == '`' || c == '.' || c.is_whitespace()).eq_ignore_ascii_case(DELEGATE_TOKEN)
 }
@@ -181,12 +184,36 @@ impl Agent {
             asked.push_str(&format!("\n{a}"));
         }
         h.push(Message::new("user", &asked));
-        h.push(Message::new("assistant", if delegate { "(sent to Claude Code)" } else { &answer }));
+        h.push(Message::new("assistant", if delegate { HANDED_OVER } else { &answer }));
         let n = h.len();
         if n > HISTORY_MESSAGES {
             h.drain(..n - HISTORY_MESSAGES);
         }
         Ok(if delegate { Turn::Delegate } else { Turn::Answer(answer) })
+    }
+
+    /// The engine worker (docs/AUTONOMY.md section 7): an owner request this agent first handed over, done here
+    /// with the same tools and approvals but no hand-over. `note` carries a checker's reason on the retry. The
+    /// history is left alone; `settle_handover` puts the final answer in place of the hand-over once it is accepted.
+    pub async fn work(&self, user_text: &str, context: &str, note: Option<&str>) -> Result<String> {
+        let mut prior = self.history.lock().unwrap().clone();
+        // the hand-over this request just left in the history is not part of the conversation it answers
+        if prior.last().is_some_and(|m| m.role == "assistant" && m.content == HANDED_OVER) {
+            prior.truncate(prior.len().saturating_sub(2));
+        }
+        let text = match note {
+            Some(n) => format!("{user_text}\n\n(A checker read your last answer to this and said: {n}. Give a corrected, complete answer.)"),
+            None => user_text.to_string(),
+        };
+        Ok(self.run_with(&text, context, prior, Origin::Owner, false, false).await?.0)
+    }
+
+    /// The engine worker's answer was accepted: the history shows it instead of "(sent to Claude Code)".
+    pub fn settle_handover(&self, answer: &str) {
+        let mut h = self.history.lock().unwrap();
+        if let Some(m) = h.iter_mut().rev().find(|m| m.role == "assistant" && m.content == HANDED_OVER) {
+            m.content = answer.chars().take(4000).collect();
+        }
     }
 
     /// Stateless turn over text the owner did not write (forwarded messages, Claude-authored free-text tasks).

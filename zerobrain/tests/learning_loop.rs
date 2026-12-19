@@ -80,4 +80,12 @@ async fn failed_syllabus_tests_reach_the_teacher_and_pass_once_taught() {
     let missed: Vec<&str> = second.lines().filter(|l| l.contains(" FAIL")).collect();
     assert!(missed.is_empty(), "lessons the laptop did not put in front of their own test question:\n{}", missed.join("\n"));
     assert!(second.contains(&format!("{n}/{n} pass")) && second.contains("learning: 0 failed"), "{second}");
+
+    // the engine ledger saw both runs: every tested answer is a judged row (why=test) of the model's engine,
+    // first all wrong, then all right, so the router learns which engine passes which kind of task
+    let rows = zerobrain::engines::EngineLedger::open(&data, 360).rows_at(chrono::Utc::now(), 1);
+    let judged: Vec<_> = rows.iter().filter(|r| r.verdict.is_some()).collect();
+    assert_eq!(judged.len(), 2 * n, "{rows:?}");
+    assert!(judged.iter().all(|r| r.why == "test" && r.engine == "env-stand-in"));
+    assert_eq!(judged.iter().filter(|r| r.verdict == Some(1)).count(), n);
 }

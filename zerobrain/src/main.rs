@@ -22,6 +22,9 @@ async fn main() -> Result<()> {
     for k in ["TELEGRAM_BOT_TOKEN", "LLM_API_KEY", "EDGE_KEY"] {
         std::env::remove_var(k);
     }
+    for k in Config::engine_key_names() {
+        std::env::remove_var(k);
+    }
 
     // Single instance: a second daemon would double-send and double-spawn.
     std::fs::create_dir_all(&cfg.data_dir)?;
@@ -49,7 +52,23 @@ async fn main() -> Result<()> {
         eprintln!("backup models after those: {} at {}", b.models, b.base_url);
     }
     let llm = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&heavy_list)?, ledger.clone()));
-    let llm_light = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(build_chain(&light_list)?, ledger));
+    // The Fast Brain: with more than one engine set up (engines.json plus the keys in .env), the router picks the
+    // engine for each kind of task and learns from the verdicts; with one, the model chain as before.
+    let plan = zerobrain::engines::plan_from_config(&cfg);
+    let mut router: Option<Arc<zerobrain::engines::RoutedLlm>> = None;
+    let fast: Arc<dyn zerobrain::llm::LlmProvider> = if plan.usable.len() > 1 {
+        let eng_ledger = Arc::new(zerobrain::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
+        let r = Arc::new(zerobrain::engines::RoutedLlm::from_plan(&http, &plan, eng_ledger)?);
+        eprintln!("engines: {} (chat order: {})", plan.usable.len(), r.order_for("chat", true, &[]).join(", "));
+        if !plan.missing.is_empty() {
+            eprintln!("engines with no key here: {}", plan.missing.join(", "));
+        }
+        router = Some(r.clone());
+        r
+    } else {
+        build_chain(&light_list)?
+    };
+    let llm_light = Arc::new(zerobrain::brain::tokens::MeteredLlm::new(fast, ledger));
 
     let mut roots = cfg.workspace_allowlist.clone();
     roots.push(cfg.default_workspace.clone());
@@ -88,6 +107,9 @@ async fn main() -> Result<()> {
     let agent = Arc::new(Agent::with_approval_store(llm_light, tools, cfg.secrets(), cfg.data_dir.join("approvals.json")));
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());
+    if let Some(r) = router {
+        let _ = daemon.router.set(r);
+    }
 
     if cfg.headless && std::env::var("CLAUDE_RUNS_AS_OTHER_USER").map_or(true, |v| !v.eq_ignore_ascii_case("true")) {
         eprintln!("WARNING: headless Claude runs as the same user as this daemon and can read its secrets (acknowledged via CLAUDE_CAN_READ_DAEMON_SECRETS)");

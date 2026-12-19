@@ -26,6 +26,9 @@ pub struct Message {
     pub tool_call_id: Option<String>,
     /// Why the model stopped ("stop", "length", "tool_calls"), when the provider says. Never sent back.
     pub finish: Option<String>,
+    /// Real token counts (prompt, completion) from the provider's `usage`, when it sends them. Never sent back;
+    /// the engine ledger uses them instead of the chars/4 estimate.
+    pub usage: Option<(u64, u64)>,
 }
 
 impl Message {

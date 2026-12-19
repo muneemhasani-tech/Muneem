@@ -50,6 +50,11 @@ pub struct Daemon {
     pub teacher: std::sync::OnceLock<Arc<crate::teach::Teacher>>,
     indexing: Arc<std::sync::atomic::AtomicBool>,
     pub calllog: Arc<crate::brain::calllog::CallLog>,
+    /// One row per engine call, judged later (docs/AUTONOMY.md section 3). /wrong, /good and /bad set verdicts here.
+    pub engine_ledger: Arc<crate::engines::EngineLedger>,
+    /// The routed Fast Brain provider, when more than one engine is set up (set by main). Without it there is no
+    /// engine worker: handed-over requests go to Claude Code as before.
+    pub router: std::sync::OnceLock<Arc<crate::engines::RoutedLlm>>,
     /// Web watches in flight (one pass at a time).
     watching: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -59,10 +64,22 @@ pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/engines – each free engine today: calls, tokens, failures, right and wrong\n/skills – list skills; /skill <name> [args]\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
 const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
+
+/// The one line the owner hears about which path a job took: only when the engines tried and Claude Code takes over.
+pub const ENGINES_FELL_BACK: &str = "🔁 The free engines couldn't get this right, so Claude Code is taking it.";
+
+/// What the engine worker did with a handed-over request.
+enum Offload {
+    Answered(String),
+    /// tried, and the answer failed the check twice (or no engine answered)
+    Failed,
+    /// code or file work, or only one engine set up: Claude Code as before
+    NotTried,
+}
 
 fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -90,7 +107,8 @@ impl Daemon {
         }
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, watching: Default::default() })
+        let engine_ledger = Arc::new(crate::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default() })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -138,9 +156,16 @@ impl Daemon {
         });
     }
 
-    fn log_turn(&self, q: &str, a: &str, outcome: &str, notes: Option<&crate::brain::reference::Picked>) {
+    fn log_turn(&self, id: &str, q: &str, a: &str, outcome: &str, notes: Option<&crate::brain::reference::Picked>) {
         let (h, m) = notes.map(|p| (p.headings.clone(), p.method.clone())).unwrap_or_else(|| (vec![], "no reference file".into()));
-        self.calllog.turn(q, a, outcome, self.agent.last_model().as_deref(), &h, &m);
+        self.calllog.turn_with_id(id, Utc::now(), q, a, outcome, self.agent.last_model().as_deref(), &h, &m);
+    }
+
+    /// A new owner turn: its id (for the call log and the engine ledger) and the tag every model call in it carries.
+    fn new_turn(&self, text: &str) -> (String, crate::engines::TurnTag) {
+        let id = crate::brain::calllog::CallLog::new_id(Utc::now());
+        let tag = crate::engines::TurnTag::new(crate::engines::kind_of(text, false), &id);
+        (id, tag)
     }
 
     fn context_with(&self, query: &str, grounding: &str) -> String {
@@ -275,7 +300,7 @@ impl Daemon {
         };
         let cmd_l = cmd.split('@').next().unwrap_or(cmd).to_lowercase();
         if self.agent.is_stopped()
-            && !matches!(cmd_l.as_str(), "/resume" | "/stop" | "/status" | "/help" | "/start" | "/memory" | "/usage" | "/tasks" | "/jobs" | "/cancel" | "/deny" | "/forget" | "/remember" | "/syllabus")
+            && !matches!(cmd_l.as_str(), "/resume" | "/stop" | "/status" | "/help" | "/start" | "/memory" | "/usage" | "/engines" | "/tasks" | "/jobs" | "/cancel" | "/deny" | "/forget" | "/remember" | "/syllabus")
         {
             return self.reply("⏹ I'm stopped, so I won't act on that. /resume to carry on.").await;
         }
@@ -311,14 +336,29 @@ impl Daemon {
                 let s = match self.scheduler.remove(arg) { Ok(true) => format!("cancelled {arg}"), Ok(false) => format!("no job '{arg}'"), Err(e) => e.to_string() };
                 return self.reply(&s).await;
             }
-            "/wrong" => {
+            // /fix, /good and /bad are the cloud's names; they reach the laptop only when it reads Telegram itself
+            "/wrong" | "/fix" => {
                 if arg.is_empty() {
-                    return self.reply("Usage: /wrong <what the right answer is>  (attaches to my last answer)").await;
+                    return self.reply(&format!("Usage: {cmd_l} <what the right answer is>  (attaches to my last answer)")).await;
                 }
                 return match self.calllog.wrong(arg) {
-                    Ok(_) => self.reply("📝 noted against my last answer. It goes into the report card and future training notes; it does not change today's answers.").await,
+                    Ok(of) => {
+                        // the engine that wrote that answer was wrong for its kind of task: the router learns from it
+                        self.engine_ledger.set_verdict(&of, None, false, "fix");
+                        self.reply("📝 noted against my last answer. It goes into the report card and future training notes; it does not change today's answers.").await
+                    }
                     Err(e) => self.reply(&format!("❌ {e}")).await,
                 };
+            }
+            "/good" | "/bad" => {
+                let Some(of) = self.calllog.last_turn() else { return self.reply("❌ no answer to rate yet (since the last restart)").await };
+                let good = cmd_l == "/good";
+                self.engine_ledger.set_verdict(&of, None, good, "thumb");
+                return self.reply(if good { "👍 noted." } else { "👎 noted. /wrong <the right answer> tells me what it should have been." }).await;
+            }
+            "/engines" => {
+                let p = crate::engines::plan_from_config(&self.cfg);
+                return self.reply(&crate::engines::engines_report(&p, &self.engine_ledger.today_at(Utc::now()))).await;
             }
             "/remember" => {
                 let r = parse_remember_args(arg).and_then(|(name, text)| self.store.remember(name.as_deref(), &[], &text).map(|slug| (slug, text)));
@@ -470,15 +510,30 @@ impl Daemon {
     /// becomes a Claude Code task (never an LLM rewrite).
     async fn do_self_or_delegate(&self, text: &str) {
         let (ctx, notes) = self.owner_context(text).await;
-        let r = self.with_warmup(|| self.agent.respond_or_delegate(text, &ctx)).await;
+        let (tid, tag) = self.new_turn(text);
+        let r = self.with_warmup(|| crate::engines::with_turn(tag.clone(), self.agent.respond_or_delegate(text, &ctx))).await;
         match r {
-            Ok(crate::agent::Turn::Delegate) => {
-                self.log_turn(text, "", "handed to Claude Code", notes.as_ref());
-                self.do_delegate(text.trim()).await
-            }
+            Ok(crate::agent::Turn::Delegate) => match self.engine_work(text, &ctx, &tid).await {
+                Offload::Answered(a) => {
+                    let a = crate::brain::reference::with_rate_disclaimer(&a);
+                    self.agent.settle_handover(&a);
+                    self.log_turn(&tid, text, &a, "answered by the engines", notes.as_ref());
+                    self.share_turn(text, &a);
+                    self.reply(&a).await
+                }
+                Offload::Failed => {
+                    self.log_turn(&tid, text, "", "handed to Claude Code after the engines failed", notes.as_ref());
+                    self.reply(ENGINES_FELL_BACK).await;
+                    self.do_delegate(text.trim()).await
+                }
+                Offload::NotTried => {
+                    self.log_turn(&tid, text, "", "handed to Claude Code", notes.as_ref());
+                    self.do_delegate(text.trim()).await
+                }
+            },
             Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => {
                 let a = crate::brain::reference::with_rate_disclaimer(&a);
-                self.log_turn(text, &a, "answered", notes.as_ref());
+                self.log_turn(&tid, text, &a, "answered", notes.as_ref());
                 self.share_turn(text, &a);
                 self.reply(&a).await
             }
@@ -507,13 +562,54 @@ impl Daemon {
         self.reply(&format!("⚠️ {}\nTry /code to use Claude instead.", crate::llm::plain_error(e))).await
     }
 
+    /// Engines before Claude Code (docs/AUTONOMY.md section 7). A request the Fast Brain handed over, that does not
+    /// change code or files, is first done by the engine worker (the same agent loop, tools and approvals) and
+    /// checked by a second engine with another model. A FAIL gets one retry on the next engine with the reason.
+    async fn engine_work(&self, text: &str, ctx: &str, turn: &str) -> Offload {
+        let Some(router) = self.router.get().cloned() else { return Offload::NotTried };
+        if crate::triage::is_code_change(text) {
+            return Offload::NotTried;
+        }
+        let kind = crate::engines::kind_of(text, false);
+        let mut exclude: Vec<String> = Vec::new();
+        let mut note: Option<String> = None;
+        for _attempt in 0..2 {
+            let tag = crate::engines::TurnTag { exclude: exclude.clone(), ..crate::engines::TurnTag::new(kind, turn) };
+            let r = self.with_warmup(|| crate::engines::with_turn(tag.clone(), self.agent.work(text, ctx, note.as_deref()))).await;
+            let answer = match r {
+                Ok(a) if !a.trim().is_empty() => a,
+                Ok(_) => return Offload::Failed,
+                Err(e) => {
+                    eprintln!("engine worker: {}", redact(&format!("{e:#}"), &self.cfg.secrets()));
+                    return Offload::Failed;
+                }
+            };
+            // a /stop while it worked: say so, never hand the job on
+            if self.agent.is_stopped() {
+                return Offload::Answered(answer);
+            }
+            let Some(by) = tag.answered_by() else { return Offload::Answered(answer) };
+            match router.verify(text, &answer, &by, turn).await {
+                // no checker could answer: an unchecked answer beats spending Claude Code on a checker outage
+                crate::engines::Check::Pass | crate::engines::Check::Unchecked => return Offload::Answered(answer),
+                crate::engines::Check::Fail(why) => {
+                    eprintln!("engine worker: {by}'s answer failed the check: {why}");
+                    exclude.push(by);
+                    note = Some(why);
+                }
+            }
+        }
+        Offload::Failed
+    }
+
     async fn do_self(&self, text: &str) {
         let (ctx, notes) = self.owner_context(text).await;
-        let r = self.with_warmup(|| self.agent.respond(text, &ctx)).await;
+        let (tid, tag) = self.new_turn(text);
+        let r = self.with_warmup(|| crate::engines::with_turn(tag.clone(), self.agent.respond(text, &ctx))).await;
         match r {
             Ok(a) if !a.is_empty() => {
                 let a = crate::brain::reference::with_rate_disclaimer(&a);
-                self.log_turn(text, &a, "answered", notes.as_ref());
+                self.log_turn(&tid, text, &a, "answered", notes.as_ref());
                 self.share_turn(text, &a);
                 self.reply(&a).await
             }

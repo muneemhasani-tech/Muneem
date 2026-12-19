@@ -6,11 +6,12 @@
 //! `--questions syllabus` runs every syllabus lesson's test. With `--data-dir`, each question also gets the
 //! lessons the bot has learned (as the bot adds them), so the score shows whether a lesson took. `--learn on`
 //! writes each failed syllabus test into the bot's call log as a correction, which the evening teaching run
-//! reads, so Claude Code re-teaches what didn't take (docs/TESTING.md).
+//! reads, so Claude Code re-teaches what didn't take (docs/TESTING.md). It also writes one engine ledger row per
+//! question with the test's verdict (why=test), so the router learns which engine passes which kind of task.
 //!
 //! Reads only LLM_BASE_URL / LLM_API_KEY from the env file. Each question gets a fresh agent with no tools,
 //! the bot's own system prompt, the Persistent Context and (grounded mode) the reference notes, exactly as
-//! the bot builds them. Nothing is sent to Telegram and nothing is written to the bot's ledger.
+//! the bot builds them. Nothing is sent to Telegram; only `--learn on` writes to the bot's data folder.
 
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
@@ -72,6 +73,10 @@ async fn main() -> Result<()> {
     // the lessons the bot has learned (synced from the cloud), added to each question the way the bot adds them
     let lesson_store = data_dir.as_ref().map(|d| zerobrain::brain::store::MemoryStore::open(d, tz, vec![]));
     let calllog = if learn { data_dir.as_ref().map(|d| zerobrain::brain::calllog::CallLog::open(d, tz, vec![])) } else { None };
+    // the engine ledger: each tested answer becomes a judged row of the engine that runs this model
+    let eng_ledger = if learn { data_dir.as_ref().map(|d| Arc::new(zerobrain::engines::EngineLedger::open(d, tz))) } else { None };
+    let eng_plan = zerobrain::engines::plan(zerobrain::engines::catalog(), &env);
+    let run_id = format!("{}-{}", chrono::Utc::now().timestamp_millis(), std::process::id());
     let mut taught = 0usize;
     let delay = Duration::from_secs(a.get("delay").and_then(|d| d.parse().ok()).unwrap_or(5));
     let out = a.get("out").map(PathBuf::from);
@@ -102,7 +107,27 @@ async fn main() -> Result<()> {
     let mut summary: Vec<String> = Vec::new();
     let mut rows: Vec<String> = Vec::new();
     for model in &models {
-        let llm = Arc::new(OpenAiCompat::new(http.clone(), base, key, model)?.with_attempts(3));
+        let plain: Arc<dyn zerobrain::llm::LlmProvider> = Arc::new(OpenAiCompat::new(http.clone(), base, key, model)?.with_attempts(3));
+        let engine_id = zerobrain::engines::id_for_model(&eng_plan, model);
+        let llm: Arc<dyn zerobrain::llm::LlmProvider> = match &eng_ledger {
+            Some(l) => {
+                let engine = zerobrain::engines::Engine {
+                    id: engine_id.clone(),
+                    provider: "eval".into(),
+                    base_url: base.clone(),
+                    model: model.clone(),
+                    key: String::new(),
+                    daily_requests: 0,
+                    tools: true,
+                    vision: false,
+                    strengths: vec![],
+                    runs_on: vec!["laptop".into()],
+                };
+                let link = zerobrain::engines::Link { engine, llm: plain };
+                Arc::new(zerobrain::engines::RoutedLlm::new(vec![link], zerobrain::engines::catalog().router.clone(), l.clone()))
+            }
+            None => plain,
+        };
         for mode in &modes {
             let (mut pass, mut errors) = (0usize, 0usize);
             let mut by_kind: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
@@ -131,7 +156,9 @@ async fn main() -> Result<()> {
                     }
                 }
                 let agent = Agent::new(llm.clone(), vec![], vec![key.clone()]);
-                let r = agent.respond_or_delegate(&c.q, &ctx).await;
+                let reference = format!("test-{run_id}-{engine_id}-{mode}-{}", c.id);
+                let tag = zerobrain::engines::TurnTag::new(zerobrain::engines::kind_of(&c.q, false), &reference);
+                let r = zerobrain::engines::with_turn(tag, agent.respond_or_delegate(&c.q, &ctx)).await;
                 let (verdict, answer) = match &r {
                     // the same code-enforced wording rule the bot applies before replying
                     Ok(Turn::Answer(s)) => {
@@ -149,6 +176,9 @@ async fn main() -> Result<()> {
                 if verdict.is_ok() {
                     pass += 1;
                     k.0 += 1;
+                }
+                if let Some(l) = &eng_ledger {
+                    l.set_verdict(&reference, None, verdict.is_ok(), "test");
                 }
                 if let (Some(log), Err(why)) = (&calllog, &verdict) {
                     taught += zerobrain::syllabus::record_failure(log, c, &answer, model, why) as usize;

@@ -53,7 +53,18 @@ impl CallLog {
 
     #[allow(clippy::too_many_arguments)]
     pub fn turn_at(&self, at: DateTime<Utc>, question: &str, answer: &str, outcome: &str, model: Option<&str>, notes: &[String], method: &str) -> String {
-        let id = format!("t{}", at.format("%Y%m%d%H%M%S%3f"));
+        self.turn_with_id(&Self::new_id(at), at, question, answer, outcome, model, notes, method)
+    }
+
+    /// A turn id made before the turn runs, so the engine ledger's rows for that turn carry it and a later
+    /// /wrong or 👍 on the turn finds them.
+    pub fn new_id(at: DateTime<Utc>) -> String {
+        format!("t{}", at.format("%Y%m%d%H%M%S%3f"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn turn_with_id(&self, id: &str, at: DateTime<Utc>, question: &str, answer: &str, outcome: &str, model: Option<&str>, notes: &[String], method: &str) -> String {
+        let id = id.to_string();
         let v = json!({
             "id": id, "ts": at.to_rfc3339(), "kind": "turn", "outcome": outcome,
             "q": redact(question, &self.secrets), "a": redact(answer, &self.secrets),
@@ -69,6 +80,11 @@ impl CallLog {
     /// The owner says the last answer was wrong. Err when there is nothing to correct yet.
     pub fn wrong(&self, correction: &str) -> Result<String> {
         self.wrong_at(Utc::now(), correction)
+    }
+
+    /// The turn `/wrong`, `/good` or `/bad` would refer to now.
+    pub fn last_turn(&self) -> Option<String> {
+        self.last.lock().unwrap().clone()
     }
 
     pub fn wrong_at(&self, at: DateTime<Utc>, correction: &str) -> Result<String> {

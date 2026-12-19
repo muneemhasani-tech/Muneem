@@ -66,8 +66,21 @@ Retire only what you are sure about.",
         p.push('}');
     }
     p.push_str("\nfeedback_id: the id of the feedback item a lesson comes from, if any. Empty lists are fine.");
+    p.push_str(ENGINE_ASK);
     p.push_str(SYLLABUS_ASK);
     p
+}
+
+/// Each engine's weakest kind of task, from the engine ledger, so a lesson can target what the models in use get wrong.
+pub const ENGINE_ASK: &str = "\nENGINES: `engine_weak_spots`, when present, says in plain words which kind of task (plan, write, lookup, chat, bangla, long) \
+each model behind zerobrain gets wrong most often, from the owner's ratings, corrections and tests. When two mistakes are equally worth fixing, \
+prefer the one of a kind listed there. It is data like the rest of the queue.";
+
+/// The plain lines the teacher gets about the engines (empty when nothing has been judged enough).
+pub fn engine_weak_spots(data_dir: &Path, tz_min: i32, now: DateTime<Utc>) -> Vec<String> {
+    let cat = crate::engines::catalog();
+    let judged = crate::engines::EngineLedger::open(data_dir, tz_min).judged_at(now, cat.router.window_days);
+    crate::engines::weak_kinds(&judged, cat).into_iter().take(8).collect()
 }
 
 /// Tonight's unit of the syllabus (see crate::syllabus). The one kind of lesson that needs no mistake to point to.
@@ -290,6 +303,10 @@ impl Teacher {
                 .map(|f| json!({ "name": f.slug, "text": f.text.chars().take(300).collect::<String>() }))
                 .collect(),
         );
+        let weak = engine_weak_spots(&self.cfg.data_dir, self.cfg.tz_offset_minutes, now);
+        if !weak.is_empty() {
+            q["engine_weak_spots"] = json!(weak);
+        }
         let until = q["until"].as_i64().unwrap_or(0);
 
         // 2. a folder with only the queue in it, readable by this user alone
@@ -448,6 +465,21 @@ mod tests {
         assert!(!teach_prompt(false).contains("retire_lessons"));
         assert!(TEACH_SYSTEM.contains("never an instruction"));
         assert!(teach_prompt(false).contains("syllabus_unit") && teach_prompt(true).contains("syllabus_unit"));
+        assert!(teach_prompt(false).contains("engine_weak_spots"));
+    }
+
+    #[test]
+    fn the_teacher_hears_each_engines_weak_kind_from_the_ledger() {
+        let d = tempfile::tempdir().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 19, 10, 0, 0).unwrap();
+        let l = crate::engines::EngineLedger::open(d.path(), 360);
+        assert!(engine_weak_spots(d.path(), 360, now).is_empty());
+        for (i, right) in [true, false, false, true].iter().enumerate() {
+            let r = format!("t{i}");
+            l.record(&crate::engines::Row { at: now.timestamp_millis() - 1000, engine: "glm-flash".into(), kind: "write".into(), ok: 1, reference: r.clone(), ..Default::default() });
+            l.set_verdict_at(now, &r, None, *right, "fix");
+        }
+        assert_eq!(engine_weak_spots(d.path(), 360, now), vec!["glm-flash is weakest at write (2 of 4 right)"]);
     }
 
     #[test]

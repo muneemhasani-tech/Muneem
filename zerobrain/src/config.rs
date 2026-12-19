@@ -66,6 +66,9 @@ pub struct Config {
     /// A second free provider tried after every LLM_MODEL / LLM_MODEL_LIGHT model fails or runs out of quota
     /// (BACKUP_LLM_BASE_URL + BACKUP_LLM_API_KEY + BACKUP_LLM_MODEL, e.g. Z.ai's free glm-4.7-flash). `None` = no backup.
     pub backup_llm: Option<BackupLlm>,
+    /// The other settings engines.json names: each engine's key (GROQ_API_KEY, OPENROUTER_API_KEY, ...) and
+    /// each `<ID>_MODEL` rename. Only non-empty values. See src/engines.rs and docs/ENGINES.md.
+    pub engine_env: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -220,6 +223,10 @@ impl Config {
             }
         };
         let shared_memory = edge.is_some() && !matches!(opt("SHARED_MEMORY", "true").to_lowercase().as_str(), "false" | "0" | "off" | "no");
+        let engine_env: HashMap<String, String> = crate::engines::env_names()
+            .into_iter()
+            .filter_map(|k| v.get(&k).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).map(|x| (k, x)))
+            .collect();
         let skills_dir = v.get("SKILLS_DIR").filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.join("skills"));
         Ok(Config {
             bot_token: req("TELEGRAM_BOT_TOKEN")?,
@@ -270,6 +277,17 @@ impl Config {
             swarm_max_agents: num("SWARM_MAX_AGENTS", "5")?.clamp(1, 8) as usize,
             recall_on_demand: !matches!(opt("RECALL_ON_DEMAND", "true").trim().to_lowercase().as_str(), "false" | "0" | "no" | "off"),
             backup_llm,
+            engine_env,
+        })
+    }
+
+    /// Names of the settings that hold engine keys (kept out of child processes; see main.rs).
+    pub fn engine_key_names() -> Vec<String> {
+        crate::engines::catalog().engines.iter().map(|e| e.key.clone()).filter(|k| !k.is_empty()).fold(Vec::new(), |mut v, k| {
+            if !v.contains(&k) {
+                v.push(k);
+            }
+            v
         })
     }
 
@@ -281,6 +299,11 @@ impl Config {
         }
         if let Some(b) = &self.backup_llm {
             v.push(&b.api_key);
+        }
+        for k in Config::engine_key_names() {
+            if let Some(x) = self.engine_env.get(&k) {
+                v.push(x);
+            }
         }
         if let Some(e) = &self.email {
             v.push(&e.password);
@@ -448,6 +471,21 @@ mod tests {
         let c = with(&[("BACKUP_LLM_API_KEY", "k-0123456789"), ("BACKUP_LLM_BASE_URL", "https://other.example/v1/"), ("BACKUP_LLM_MODEL", "a, b")]).unwrap();
         assert_eq!(c.backup_llm.unwrap().base_url, "https://other.example/v1");
         assert!(with(&[("BACKUP_LLM_API_KEY", "k-0123456789"), ("BACKUP_LLM_BASE_URL", "http://plain.example")]).is_err());
+    }
+
+    #[test]
+    fn engine_keys_and_model_renames_are_read_and_keys_are_secret() {
+        let mut m = base();
+        m.insert("GROQ_API_KEY".into(), " gsk-0123456789abcdef ".into());
+        m.insert("GEMMA_MODEL".into(), "gemma-5".into());
+        m.insert("OPENROUTER_API_KEY".into(), "".into());
+        m.insert("UNRELATED".into(), "x".into());
+        let c = Config::from_map(&m).unwrap();
+        assert_eq!(c.engine_env.get("GROQ_API_KEY").map(String::as_str), Some("gsk-0123456789abcdef"));
+        assert_eq!(c.engine_env.get("GEMMA_MODEL").map(String::as_str), Some("gemma-5"));
+        assert!(!c.engine_env.contains_key("OPENROUTER_API_KEY") && !c.engine_env.contains_key("UNRELATED"));
+        assert!(c.secrets().contains(&"gsk-0123456789abcdef".to_string()));
+        assert!(!c.secrets().contains(&"gemma-5".to_string()), "a model name is not a secret");
     }
 
     #[test]

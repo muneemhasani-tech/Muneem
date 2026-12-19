@@ -22,3 +22,7 @@ SWEEP_AFTER_S = "60"
 
 # Secrets (never in this file): TELEGRAM_BOT_TOKEN, TELEGRAM_USER_ID, WEBHOOK_SECRET, EDGE_KEY, LLM_API_KEY
 # Optional secret BACKUP_LLM_API_KEY: free GLM-4.7-Flash on Z.ai, tried after LLM_MODEL fails (vars BACKUP_LLM_BASE_URL, BACKUP_LLM_MODEL optional)
+# Optional free secrets GROQ_API_KEY (groq-gpt-oss, groq-qwen) and OPENROUTER_API_KEY (openrouter-free): each engine in
+# ../engines.json joins the router once its key is set (docs/AUTONOMY.md). <ENGINE_ID>_MODEL vars (e.g. GEMINI_FLASH_MODEL)
+# rename a model without a code change; LLM_MODEL and WORKERS_AI_MODEL above still name gemini-flash-lite's and
+# workers-ai-llama's models.
