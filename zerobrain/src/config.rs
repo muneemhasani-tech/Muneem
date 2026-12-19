@@ -69,6 +69,8 @@ pub struct Config {
     /// The other settings engines.json names: each engine's key (GROQ_API_KEY, OPENROUTER_API_KEY, ...) and
     /// each `<ID>_MODEL` rename. Only non-empty values. See src/engines.rs and docs/ENGINES.md.
     pub engine_env: HashMap<String, String>,
+    /// Meeting notes: recordings folder, transcriber and summary settings (src/meetings.rs).
+    pub meetings: crate::meetings::MeetingsConfig,
 }
 
 #[derive(Clone)]
@@ -227,6 +229,7 @@ impl Config {
             .into_iter()
             .filter_map(|k| v.get(&k).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).map(|x| (k, x)))
             .collect();
+        let meetings = crate::meetings::MeetingsConfig::from_map(v, &data_dir, &engine_env);
         let skills_dir = v.get("SKILLS_DIR").filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.join("skills"));
         Ok(Config {
             bot_token: req("TELEGRAM_BOT_TOKEN")?,
@@ -278,6 +281,7 @@ impl Config {
             recall_on_demand: !matches!(opt("RECALL_ON_DEMAND", "true").trim().to_lowercase().as_str(), "false" | "0" | "no" | "off"),
             backup_llm,
             engine_env,
+            meetings,
         })
     }
 

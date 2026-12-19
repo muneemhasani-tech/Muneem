@@ -167,6 +167,13 @@ export type CloudCmd =
   | { op: "work"; arg: string }
   /** today's engine table */
   | { op: "engines" }
+  /** the hiring engine (hiring.ts): roles, the digest and his decisions */
+  | { op: "hire"; arg: string }
+  /** Instagram comment and DM replies (instagram.ts) */
+  | { op: "ig"; arg: string }
+  /** the post queue (scheduler.ts): schedule a post, list and change the queue */
+  | { op: "schedule"; arg: string }
+  | { op: "queue"; arg: string }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
@@ -211,6 +218,15 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "work", arg };
     case "engines":
       return { op: "engines" };
+    case "hire":
+      return { op: "hire", arg };
+    case "ig":
+    case "instagram":
+      return { op: "ig", arg };
+    case "schedule":
+      return { op: "schedule", arg };
+    case "queue":
+      return { op: "queue", arg };
     case "snooze": {
       const [n, ...rest] = arg.split(/\s+/);
       const id = Number((n ?? "").replace(/^#/, ""));
@@ -249,6 +265,8 @@ export function cloudRoute(inc: Incoming): CloudRoute | null {
     if (/^\/status\b/i.test(tap.command)) return { kind: "cloud", cmd: { op: "status" } };
     return cloudCommandOf(tap.command) ?? { kind: "cloud", cmd: { op: "menu" } };
   }
+  // a photo or video sent with /schedule as its caption is a post for the queue, not a question about the picture
+  if ((inc.media === "photo" || inc.media === "video" || inc.media === "document") && /^\/schedule(?:@\S+)?(?:\s|$)/i.test(inc.text)) return cloudCommandOf(inc.text);
   if (inc.media === "photo") return { kind: "photo" };
   if (inc.media === "document") return { kind: "doc" };
   if (inc.media) return null;

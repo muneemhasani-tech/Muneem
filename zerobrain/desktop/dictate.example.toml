@@ -1,0 +1,18 @@
+# Copy this file to dictate.toml and change what you need. Every line is optional.
+# Put GROQ_API_KEY in a .env file next to dictate.py, never in this file.
+
+hotkey = "right ctrl"        # hold to talk; also "right alt", "caps lock", "f9" ...
+language = "en"              # en or bn
+backend = "auto"             # auto, faster-whisper, moonshine or groq
+fallback = true              # if the chosen transcriber fails, try the others that are ready
+model = ""                   # faster-whisper size; empty = base.en for English, small for Bangla
+moonshine_model = "moonshine/base"   # or moonshine/tiny (faster, a bit less accurate)
+cpu_threads = 0              # 0 = automatic
+groq_model = ""              # empty = whisper-large-v3-turbo (en) or whisper-large-v3 (bn)
+output = "paste"             # paste (clipboard + Ctrl+V) or type (key by key, for apps that block paste)
+restore_clipboard = true     # put your old clipboard text back after pasting
+restore_delay_ms = 300       # wait this long before restoring; raise it if old text gets pasted
+trailing_space = true
+cancel_on_other_key = true   # Right Ctrl + C is a shortcut, not dictation
+silence_threshold_db = -40.0 # lower (e.g. -50) if quiet speech gets cut
+max_seconds = 120

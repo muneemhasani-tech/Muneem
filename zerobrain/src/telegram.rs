@@ -29,6 +29,39 @@ pub struct Incoming {
     pub media: Option<String>,
     /// callback_query id when the owner pressed an inline button.
     pub callback: Option<String>,
+    /// A sound file that came with the message (voice, audio, or a document that is audio), or with the message
+    /// it replies to, so "/notes" sent as a reply to a recording works too. Used only by meeting notes.
+    pub file: Option<FileRef>,
+}
+
+/// A file the owner sent, as Telegram describes it (the bytes are fetched only when needed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileRef {
+    pub id: String,
+    /// "voice", "audio" or "document"
+    pub kind: String,
+    pub name: Option<String>,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+}
+
+/// The sound file in one message, if any. A document counts only when its type or name says it is audio.
+pub fn audio_file(m: &Value) -> Option<FileRef> {
+    for kind in ["voice", "audio", "document"] {
+        let Some(f) = m.get(kind) else { continue };
+        let id = f.get("file_id").and_then(Value::as_str).unwrap_or("").to_string();
+        let name = f.get("file_name").and_then(Value::as_str).map(String::from);
+        let mime = f.get("mime_type").and_then(Value::as_str).map(String::from);
+        let audio_name = name.as_deref().is_some_and(|n| {
+            let l = n.to_lowercase();
+            [".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac", ".webm", ".amr", ".3gp"].iter().any(|x| l.ends_with(x))
+        });
+        if id.is_empty() || kind == "document" && !mime.as_deref().is_some_and(|t| t.starts_with("audio/")) && !audio_name {
+            continue;
+        }
+        return Some(FileRef { id, kind: kind.into(), name, mime, size: f.get("file_size").and_then(Value::as_u64) });
+    }
+    None
 }
 
 pub const MEDIA_KEYS: &[&str] = &["voice", "audio", "photo", "document", "video", "video_note", "animation", "sticker", "location", "venue", "contact", "poll"];
@@ -55,7 +88,7 @@ pub fn extract(update: &Value, user_id: i64) -> Option<Incoming> {
         }
         let text = cq.get("data").and_then(Value::as_str).unwrap_or("").to_string();
         let id = cq.get("id").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-        return Some(Incoming { text, forwarded: false, edited: false, media: None, callback: Some(id) });
+        return Some(Incoming { text, forwarded: false, edited: false, media: None, callback: Some(id), file: None });
     }
     let (m, edited) = match update.get("message") {
         Some(m) => (m, false),
@@ -72,7 +105,8 @@ pub fn extract(update: &Value, user_id: i64) -> Option<Incoming> {
     let forwarded = ["forward_origin", "forward_from", "forward_date", "forward_from_chat", "forward_sender_name", "is_automatic_forward"]
         .iter()
         .any(|k| m.get(*k).is_some());
-    Some(Incoming { text, forwarded, edited, media, callback: None })
+    let file = audio_file(m).or_else(|| m.get("reply_to_message").and_then(audio_file));
+    Some(Incoming { text, forwarded, edited, media, callback: None, file })
 }
 
 /// How an attachment kind reads in a sentence ("voice" -> "voice note").
@@ -271,17 +305,15 @@ pub fn approval_keyboard(text: &str) -> Option<Value> {
     Some(json!({ "inline_keyboard": rows }))
 }
 
-#[async_trait]
-impl Notifier for Telegram {
-    async fn send(&self, text: &str) -> Result<()> {
-        let keyboard = approval_keyboard(text);
+impl Telegram {
+    /// Sends `text` in parts; `keyboard` goes under the last part, after the whole message was read.
+    async fn send_parts(&self, text: &str, keyboard: Option<Value>) -> Result<()> {
         // 3500 leaves room for the tags the formatting adds (Telegram's limit is 4096)
         let parts = split_message(text, 3500);
         let last = parts.len().saturating_sub(1);
         for (i, part) in parts.into_iter().enumerate() {
             let html = crate::tgformat::to_html(&part);
             let mut body = json!({"chat_id": self.chat_id, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true});
-            // the buttons sit under the last part, after the whole prompt was read
             if let (true, Some(k)) = (i == last, &keyboard) {
                 body["reply_markup"] = k.clone();
             }
@@ -304,6 +336,79 @@ impl Notifier for Telegram {
             return Err(anyhow!("telegram send HTTP {}", r.0));
         }
         Ok(())
+    }
+}
+
+/// Telegram lets a bot download files of at most 20 MB.
+pub const MAX_DOWNLOAD_BYTES: u64 = 20 * 1024 * 1024;
+
+#[async_trait]
+impl Notifier for Telegram {
+    async fn send(&self, text: &str) -> Result<()> {
+        self.send_parts(text, approval_keyboard(text)).await
+    }
+
+    async fn send_with_buttons(&self, text: &str, keyboard: &Value) -> Result<()> {
+        self.send_parts(text, Some(keyboard.clone())).await
+    }
+
+    async fn send_file(&self, path: &std::path::Path, caption: &str) -> Result<()> {
+        let bytes = tokio::fs::read(path).await.map_err(|e| anyhow!("could not read {}: {e}", path.display()))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("notes.md").to_string();
+        let boundary = crate::meetings::boundary();
+        let chat = self.chat_id.to_string();
+        let cap: String = caption.chars().take(1000).collect();
+        let body = crate::meetings::multipart(&boundary, &[("chat_id", &chat), ("caption", &cap)], ("document", &name, "text/markdown", &bytes));
+        let r = self
+            .http
+            .post(format!("{}/sendDocument", self.base))
+            .timeout(Duration::from_secs(60))
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram file send failed: {}", e.without_url()))?;
+        if !r.status().is_success() {
+            return Err(anyhow!("telegram file send HTTP {}", r.status()));
+        }
+        Ok(())
+    }
+
+    async fn download(&self, file_id: &str, dest: &std::path::Path) -> Result<u64> {
+        let v: Value = self
+            .http
+            .post(format!("{}/getFile", self.base))
+            .timeout(Duration::from_secs(30))
+            .json(&json!({ "file_id": file_id }))
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram getFile failed: {}", e.without_url()))?
+            .json()
+            .await
+            .map_err(|e| anyhow!("telegram getFile bad body: {}", e.without_url()))?;
+        if v["ok"] != true {
+            // the usual reason: over the 20 MB a bot may download
+            return Err(anyhow!("Telegram would not hand over the file ({})", v["description"].as_str().unwrap_or("no reason given")));
+        }
+        let path = v.pointer("/result/file_path").and_then(Value::as_str).ok_or_else(|| anyhow!("Telegram gave no file path"))?;
+        let file_base = self.base.replacen("/bot", "/file/bot", 1);
+        let bytes = self
+            .http
+            .get(format!("{file_base}/{path}"))
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram file download failed: {}", e.without_url()))?
+            .error_for_status()
+            .map_err(|e| anyhow!("telegram file download failed: {}", e.without_url()))?
+            .bytes()
+            .await
+            .map_err(|e| anyhow!("telegram file download cut off: {}", e.without_url()))?;
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(dest, &bytes)?;
+        Ok(bytes.len() as u64)
     }
 }
 
@@ -409,6 +514,24 @@ mod tests {
         let mut s = upd(7, 7, "private", None);
         s["message"]["voice"] = json!({});
         assert!(extract(&s, 42).is_none(), "stranger's voice note");
+    }
+
+    #[test]
+    fn audio_files_and_replies_to_them_are_picked_up() {
+        let mut v = upd(42, 42, "private", None);
+        v["message"]["voice"] = json!({"file_id": "V1", "file_size": 1200, "mime_type": "audio/ogg"});
+        v["message"]["caption"] = json!("notes");
+        let f = extract(&v, 42).unwrap().file.unwrap();
+        assert_eq!((f.id.as_str(), f.kind.as_str(), f.size), ("V1", "voice", Some(1200)));
+        let mut d = upd(42, 42, "private", None);
+        d["message"]["document"] = json!({"file_id": "D1", "file_name": "call.m4a"});
+        assert_eq!(extract(&d, 42).unwrap().file.unwrap().id, "D1");
+        let mut pdf = upd(42, 42, "private", None);
+        pdf["message"]["document"] = json!({"file_id": "P1", "file_name": "deck.pdf", "mime_type": "application/pdf"});
+        assert!(extract(&pdf, 42).unwrap().file.is_none(), "a PDF is not a recording");
+        let mut r = upd(42, 42, "private", Some("/notes"));
+        r["message"]["reply_to_message"] = json!({"audio": {"file_id": "A1", "file_name": "x.mp3"}});
+        assert_eq!(extract(&r, 42).unwrap().file.unwrap().id, "A1", "/notes as a reply to a recording");
     }
 
     #[test]

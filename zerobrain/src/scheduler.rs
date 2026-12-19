@@ -151,6 +151,13 @@ pub fn describe_change(old: &str, new: &str) -> String {
 pub enum Sched {
     Cron(Box<Schedule>),
     Every(Duration),
+    /// `once <RFC 3339 time>`: a one-shot reminder (a meeting's action item). Removed after it fires.
+    Once(DateTime<Utc>),
+}
+
+/// The schedule text of a one-shot reminder at `at`.
+pub fn once_spec(at: DateTime<Utc>) -> String {
+    format!("once {}", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// Standard cron day-of-week (0/7=Sun, 1=Mon..6=Sat) -> `cron` crate (1=Sun..7=Sat).
@@ -178,6 +185,10 @@ fn translate_dow(field: &str) -> String {
 
 pub fn parse_schedule(spec: &str) -> Result<Sched> {
     let spec = spec.trim();
+    if let Some(rest) = spec.strip_prefix("once ") {
+        let at = DateTime::parse_from_rfc3339(rest.trim()).map_err(|_| anyhow!("bad one-shot time '{spec}' (want 'once 2026-12-20T09:00:00Z')"))?;
+        return Ok(Sched::Once(at.with_timezone(&Utc)));
+    }
     if let Some(rest) = spec.strip_prefix("every ") {
         let rest = rest.trim();
         let (num, unit) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len()));
@@ -209,6 +220,7 @@ impl Sched {
     pub fn next_after(&self, after: DateTime<Utc>, tz: FixedOffset) -> Option<DateTime<Utc>> {
         match self {
             Sched::Every(d) => after.checked_add_signed(*d),
+            Sched::Once(at) => (*at > after).then_some(*at),
             Sched::Cron(s) => s.after(&after.with_timezone(&tz)).next().map(|t| t.with_timezone(&Utc)),
         }
     }
@@ -217,8 +229,11 @@ impl Sched {
 /// Smallest gap between consecutive runs (used to refuse machine-gun schedules).
 pub fn min_gap(spec: &str, tz_offset_minutes: i32, now: DateTime<Utc>) -> Result<Duration> {
     let s = parse_schedule(spec)?;
-    if let Sched::Every(d) = &s {
-        return Ok(*d);
+    match &s {
+        Sched::Every(d) => return Ok(*d),
+        // fires once: no gap to machine-gun anyone with
+        Sched::Once(_) => return Ok(Duration::days(366)),
+        Sched::Cron(_) => {}
     }
     let tz = FixedOffset::east_opt(tz_offset_minutes * 60).ok_or_else(|| anyhow!("bad tz"))?;
     let mut cur = now;
@@ -434,6 +449,15 @@ impl Scheduler {
             match j.kind {
                 JobKind::Reminder => {
                     let Some(s) = j.schedule.as_deref().and_then(|s| parse_schedule(s).ok()) else { continue };
+                    if let Sched::Once(at) = s {
+                        // a one-shot fires even when late (the laptop was off at the time): the item is still owed
+                        if at <= now {
+                            let late = if now - at > self.catchup { " (late: I was off at the time)" } else { "" };
+                            fired.push((j.id.clone(), format!("⏰ {}{late}", j.message)));
+                            finished.push(j.id.clone());
+                        }
+                        continue;
+                    }
                     let Some(first) = s.next_after(j.last_checked, self.tz) else { continue };
                     if first > now {
                         continue;
@@ -488,6 +512,24 @@ mod tests {
 
     fn utc(y: i32, m: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(y, m, d, h, mi, 0).unwrap()
+    }
+
+    #[test]
+    fn a_one_shot_reminder_fires_once_even_late_and_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Scheduler::load(dir.path(), 360, 10).unwrap();
+        let t0 = utc(2026, 12, 19, 10, 0);
+        let at = utc(2026, 12, 20, 3, 0);
+        let id = s.add(JobKind::Reminder, Some(&once_spec(at)), "send the REHAB checklist", None, t0).unwrap();
+        assert!(s.tick(at - Duration::minutes(1)).unwrap().is_empty());
+        // the laptop was off for two hours past the time: it still fires, once, and says it is late
+        let fired = s.tick(at + Duration::hours(2)).unwrap();
+        assert_eq!(fired.len(), 1);
+        assert!(fired[0].1.starts_with("⏰ send the REHAB checklist") && fired[0].1.contains("late"), "{fired:?}");
+        assert!(s.list().iter().all(|j| j.id != id), "removed after firing");
+        assert!(s.tick(at + Duration::hours(3)).unwrap().is_empty());
+        assert!(parse_schedule("once tomorrow").is_err());
+        assert_eq!(min_gap(&once_spec(at), 0, t0).unwrap(), Duration::days(366));
     }
 
     #[test]

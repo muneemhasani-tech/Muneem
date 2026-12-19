@@ -11,6 +11,7 @@ pub mod executor;
 pub mod hashmem;
 pub mod router;
 pub mod llm;
+pub mod meetings;
 pub mod memory;
 pub mod notify;
 pub mod scheduler;

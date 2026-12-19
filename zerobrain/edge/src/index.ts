@@ -129,6 +129,9 @@ import {
 } from "./buttons";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
+import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
+import { IgDeps, igCommand, igTick, rewriteIgEdit } from "./instagram";
+import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
 
 export interface Env {
   DB: D1Database;
@@ -148,6 +151,25 @@ export interface Env {
   /** Optional free engines (engines.json): set the key and the engine joins the router. */
   GROQ_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
+  /** Instagram replies and the post queue (instagram.ts, scheduler.ts): each part stays off until its secrets are set. */
+  IG_ACCESS_TOKEN?: string;
+  IG_USER_ID?: string;
+  FB_PAGE_ID?: string;
+  FB_PAGE_TOKEN?: string;
+  THREADS_USER_ID?: string;
+  THREADS_TOKEN?: string;
+  LINKEDIN_TOKEN?: string;
+  LINKEDIN_PERSON_URN?: string;
+  LINKEDIN_VERSION?: string;
+  /** Optional secret that encrypts refreshed tokens in D1 (WEBHOOK_SECRET is used without it). */
+  SOCIAL_KEY?: string;
+  META_GRAPH_VERSION?: string;
+  IG_DIGEST_HOUR?: string;
+  IG_DISCLOSURE?: string;
+  /** This Worker's public address, for media links (learned from Telegram's calls when unset). */
+  PUBLIC_URL?: string;
+  /** R2 bucket for photos and videos he schedules from Telegram. */
+  MEDIA?: R2Bucket;
   TELEGRAM_API_BASE?: string; // tests point this at a mock
   LAPTOP_TIMEOUT_S?: string;
   SWEEP_AFTER_S?: string;
@@ -178,7 +200,7 @@ const ANSWER_BUDGET_MS = 25_000;
 const FALLBACK_RESERVE_MS = 8_000;
 
 // Secrets set from Windows PowerShell arrive with a trailing CR/LF; none of them may contain whitespace.
-const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY"] as const;
+const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "IG_ACCESS_TOKEN", "IG_USER_ID", "FB_PAGE_ID", "FB_PAGE_TOKEN", "THREADS_USER_ID", "THREADS_TOKEN", "LINKEDIN_TOKEN", "LINKEDIN_PERSON_URN", "SOCIAL_KEY"] as const;
 export function cleanEnv(env: Env): Env {
   const out: Env = { ...env };
   for (const k of SECRET_KEYS) {
@@ -285,7 +307,7 @@ async function ensureSchema(env: Env) {
   schemaReady = true;
 }
 
-const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? "", env.GROQ_API_KEY ?? "", env.OPENROUTER_API_KEY ?? ""];
+const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? "", env.GROQ_API_KEY ?? "", env.OPENROUTER_API_KEY ?? "", env.IG_ACCESS_TOKEN ?? "", env.FB_PAGE_TOKEN ?? "", env.THREADS_TOKEN ?? "", env.LINKEDIN_TOKEN ?? ""];
 
 async function nextRev(env: Env): Promise<number> {
   const r = await env.DB.prepare("INSERT INTO kv (k, v) VALUES ('mem_rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1 RETURNING v").first<{ v: string }>();
@@ -472,12 +494,21 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
     const okm = async (question: string, out: Out) => {
       if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
       const sent = await tgSend(env, out.text, out.markup);
-      if (sent) await logCloudReply(env, updateId, question, out.text.slice(0, 1500));
+      // applicants' details stay out of the log the laptop's memory reads
+      if (sent) await logCloudReply(env, updateId, question, out.private ? "(hiring details, kept out of memory)" : out.text.slice(0, 1500));
       return sent;
     };
+    // /schedule may carry the photo or video itself, so it gets the whole update
+    if (cr.kind === "cloud" && cr.cmd.op === "schedule") return okm(inc.text, await scheduleCommand(schedDeps(env), cr.cmd.arg, body, inc.edited));
     if (cr.kind === "cloud") return okm(inc.text, await cloudCommand(env, cr.cmd, inc, updateId));
     if (cr.kind === "learn") return okm(inc.text, await learnCommand(env, cr.cmd, inc));
     if (cr.kind === "feedback") return onFeedbackTap(env, cr.up, cr.id, inc, body);
+    if (cr.kind === "photo") {
+      // the other photos of an album he is scheduling join that post ("wait": its first photo is not in yet)
+      const part = await albumPart(schedDeps(env), body);
+      if (part === "wait") return false;
+      if (part) return okm("(sent a photo for a scheduled post)", part);
+    }
     const f = fileOf(body);
     const what = cr.kind === "photo" ? "a photo" : `a file (${f?.name ?? "document"})`;
     const text = await fileAnswer(env, cr.kind, f, inc.text, start);
@@ -505,7 +536,7 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       return reply(inc.text, statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)));
     case "help": {
       // /start and /help also switch the tap menu on
-      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}`;
+      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}`;
       const ok = await tgSend(env, text, MENU_KEYBOARD);
       if (ok) await logCloudReply(env, updateId, inc.text, text);
       return ok;
@@ -791,7 +822,7 @@ async function cloudCommandText(env: Env, cmd: CloudCmd, inc: Incoming): Promise
 }
 
 /** A reply and the buttons under it. */
-type Out = { text: string; markup?: Markup };
+type Out = { text: string; markup?: Markup; private?: boolean };
 
 async function pendingReminderIds(env: Env): Promise<number[]> {
   const rows = await env.DB.prepare("SELECT id FROM reminders WHERE done = 0 ORDER BY due LIMIT 12").all<{ id: number }>();
@@ -806,6 +837,14 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return workCommand(env, cmd.arg, inc, updateId);
     case "engines":
       return { text: await enginesText(env, dayStart(env)), markup: kb([[cmdBtn("🔄 Refresh", "/engines"), cmdBtn("🛠 Jobs", "/work")]]) };
+    case "hire":
+      return hireCommand(hireDeps(env), cmd.arg, inc);
+    case "ig":
+      return igCommand(igDeps(env), cmd.arg, inc.edited);
+    case "queue":
+      return queueCommand(schedDeps(env), cmd.arg);
+    case "schedule":
+      return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":
       return { text: MENU_TEXT, markup: MENU_KEYBOARD };
     case "more":
@@ -1198,6 +1237,68 @@ async function laptopAlerts(env: Env) {
   if (step.send) await tgSend(env, step.send, ALERT_BUTTONS);
 }
 
+// ---------- hiring (hiring.ts) ----------
+
+function hireDeps(env: Env): HireDeps {
+  return { env, now, off: tzOff(env), dayStart: () => dayStart(env), send: (t, m) => tgSend(env, t, m), salt: env.EDGE_KEY, digestHour: Number(env.BRIEF_HOUR || BRIEF_HOUR_DEFAULT) };
+}
+
+/** Every minute: score a couple of new applications, delete what is past its date, and the morning digest. */
+async function hiringJob(env: Env) {
+  try {
+    await hireTick(hireDeps(env));
+    await morningDigest(hireDeps(env));
+  } catch (e) {
+    console.log("hiring failed", String(e).slice(0, 300));
+  }
+}
+
+// ---------- Instagram replies and the post queue (instagram.ts, scheduler.ts) ----------
+
+function igDeps(env: Env): IgDeps {
+  return {
+    DB: env.DB,
+    env,
+    now,
+    off: tzOff(env),
+    send: (t, m) => tgSend(env, t, m),
+    ask: (messages, o) => askEngines(env, messages, { ...o, start: now(), budgetMs: WORK_BUDGET_MS, perCallMs: WORK_CALL_MS, now, dayStart: dayStart(env) }),
+    // a draft may only use what he wrote down: his matching notes and his lessons
+    context: async (q) => {
+      const ctx = await memoryContext(env, q);
+      const facts = ctx.facts.map((f) => `- ${f.text}`).join("\n");
+      const lessons = lessonsBlock(await lessonsFor(env, q));
+      return [facts ? `The owner's notes:\n${facts}` : "The owner's notes: none match this message.", lessons].filter(Boolean).join("\n\n");
+    },
+  };
+}
+
+function schedDeps(env: Env): SchedDeps {
+  return {
+    DB: env.DB,
+    env,
+    now,
+    off: tzOff(env),
+    send: (t, m) => tgSend(env, t, m),
+    tgFile: (f, max) => tgFile(env, f, max),
+    origin: async () => env.PUBLIC_URL?.trim() || (await kvGet(env, "public_base")),
+  };
+}
+
+/** Every minute: answer Instagram comments and DMs, publish what is due. Each is off until its secrets are set. */
+async function socialJob(env: Env) {
+  for (const [name, job] of [
+    ["instagram", () => igTick(igDeps(env))],
+    ["post queue", () => schedTick(schedDeps(env))],
+  ] as const) {
+    try {
+      await job();
+    } catch (e) {
+      console.log(`${name} failed`, String(e).slice(0, 300));
+    }
+  }
+}
+
 async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!safeEqual(req.headers.get("x-telegram-bot-api-secret-token") || "", env.WEBHOOK_SECRET)) return new Response("forbidden", { status: 403 });
   let u: any;
@@ -1209,6 +1310,8 @@ async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise
   if (typeof u?.update_id !== "number") return new Response("ok");
   // a menu tap or a reply to one of the bot's one-line prompts becomes the command it stands for
   rewriteTaps(u);
+  // his reply to an Instagram draft's Edit prompt becomes /ig send <id> <his words>
+  rewriteIgEdit(u);
   const inc = extractOwner(u, Number(env.TELEGRAM_USER_ID));
   // voice notes are typed out first ('enriching' is invisible to the laptop); cloud-only commands, photos and
   // documents are answered here whether or not the laptop is on ('cloud' is invisible to the laptop too)
@@ -1371,6 +1474,8 @@ export default {
   async fetch(req: Request, rawEnv: Env, ctx: ExecutionContext): Promise<Response> {
     const env = cleanEnv(rawEnv);
     const url = new URL(req.url);
+    // the Worker learns its own address from Telegram's calls, so apply links can be shown in full
+    if (url.pathname === "/tg/webhook" && safeEqual(req.headers.get("x-telegram-bot-api-secret-token") || "", env.WEBHOOK_SECRET)) ctx.waitUntil(rememberBase(env.DB, url.origin).catch(() => {}));
     if (url.pathname === "/tg/webhook" && req.method === "POST") return onWebhook(req, env, ctx);
     if (url.pathname === "/edge/getUpdates") return keyOk(req, env) ? onGetUpdates(req, env, url) : unauthorized();
     if (url.pathname === "/edge/mem/sync" && req.method === "POST") return keyOk(req, env) ? onMemSync(req, env) : unauthorized();
@@ -1390,6 +1495,10 @@ export default {
         waiting: await heldCount(env),
       });
     }
+    // public apply pages for open roles: no key, but rate limited and size limited
+    if (url.pathname.startsWith("/apply/")) return onApply(req, hireDeps(env), url);
+    // media links for scheduled posts (Meta fetches them at publish time)
+    if (url.pathname.startsWith("/m/") && req.method === "GET") return serveMedia(env, url.pathname.slice(3));
     return new Response("not found", { status: 404 });
   },
   async scheduled(_e: ScheduledController, env: Env, ctx: ExecutionContext) {
@@ -1397,5 +1506,7 @@ export default {
     ctx.waitUntil(sweep(e));
     ctx.waitUntil(learnJob(e));
     ctx.waitUntil(workJob(e));
+    ctx.waitUntil(hiringJob(e));
+    ctx.waitUntil(socialJob(e));
   },
 } satisfies ExportedHandler<Env>;

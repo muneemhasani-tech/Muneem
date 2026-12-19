@@ -53,16 +53,23 @@ export const MORE_KEYBOARD = kb([
   [cmdBtn("🔔 Laptop alerts", "/alerts"), cmdBtn("☀️ Brief settings", "/brief")],
   [cmdBtn("📚 Lessons", "/learn lessons"), cmdBtn("❓ Learning help", "/learn help")],
   [promptBtn("🛠 Cloud job", "work"), cmdBtn("⚙️ Engines", "/engines")],
+  [cmdBtn("🧑‍💼 Hiring", "/hire")],
+  [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗓 Post queue", "/queue")],
 ]);
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "✍️ What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "🔎 What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
   remind: { text: "⏰ What, and when? Reply here, for example: tomorrow 9am call Rahim", command: "/remind", placeholder: "in 2h check the deposit" },
   work: { text: "🛠 What should I work on? Reply here. I'll plan it, do it step by step and check it, even with the laptop off.", command: "/work", placeholder: "plan next week's site visits" },
+  hirecard: {
+    text: "📝 Reply with the scorecard for the role you just started: must: ...; ... | nice: ... | questions: ...?; ...?",
+    command: "/hire card",
+    placeholder: "must: has sold property; visits sites | nice: drives",
+  },
   evaladd: { text: "➕ Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;

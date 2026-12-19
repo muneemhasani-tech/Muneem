@@ -150,7 +150,7 @@ async fn main() -> Result<()> {
             let mut day = tokio::time::interval(Duration::from_secs(24 * 3600));
             loop {
                 tokio::select! {
-                    _ = t.tick() => { d.tick_scheduler().await; d.tick_watches(); d.tick_skills().await; d.tick_teach() }
+                    _ = t.tick() => { d.tick_scheduler().await; d.tick_watches(); d.tick_skills().await; d.tick_teach(); d.tick_meetings() }
                     _ = day.tick() => { let _ = d.archive(); d.maintain(); d.nightly_tidy(); }
                 }
             }
@@ -230,7 +230,7 @@ async fn main() -> Result<()> {
             let mut later: std::collections::VecDeque<String> = std::collections::VecDeque::new();
             loop {
                 let m = match later.pop_front() {
-                    Some(t) => zerobrain::telegram::Incoming { text: t, forwarded: false, edited: false, media: None, callback: None },
+                    Some(t) => zerobrain::telegram::Incoming { text: t, forwarded: false, edited: false, media: None, callback: None, file: None },
                     None => match work_rx.recv().await {
                         Some(m) => m,
                         None => return,
@@ -240,6 +240,11 @@ async fn main() -> Result<()> {
                 if m.forwarded {
                     // someone else's words: refused, never acted on (the cloud Worker does the same)
                     daemon.handle_forwarded().await;
+                } else if let (Some(f), true) = (m.file.clone(), zerobrain::meetings::is_notes_request(&m.text)) {
+                    // a recording with the caption "notes" (or "/notes" in reply to one): meeting notes
+                    daemon.notes_from_telegram(f, zerobrain::meetings::notes_title(&m.text)).await;
+                } else if m.file.is_some() && m.text.trim().is_empty() {
+                    daemon.reply_pub(&format!("I can't open a {} yet. For meeting notes, send it again with the caption notes.", zerobrain::telegram::media_name(m.media.as_deref().unwrap_or("audio")))).await;
                 } else if let Some(kind) = m.media.as_deref().filter(|_| m.text.trim().is_empty()) {
                     daemon.reply_pub(&format!("I can't open a {} yet. Please type what you need.", zerobrain::telegram::media_name(kind))).await;
                 } else {
