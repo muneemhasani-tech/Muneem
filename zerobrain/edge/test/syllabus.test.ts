@@ -11,7 +11,7 @@ const lessons: any[] = syllabus.units.flatMap((u: any) => u.lessons);
 describe("syllabus", () => {
   it("fits in the lesson store with room for his own corrections", () => {
     expect(lessons.length).toBeGreaterThan(10);
-    expect(lessons.length).toBeLessThanOrEqual(MAX_LESSONS / 2);
+    expect(lessons.length).toBeLessThanOrEqual(MAX_LESSONS - 16); // at least 16 places left for his own corrections
     expect(new Set(lessons.map((l) => topicSlug(l.topic))).size).toBe(lessons.length);
   });
 

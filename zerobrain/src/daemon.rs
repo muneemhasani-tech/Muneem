@@ -189,6 +189,12 @@ impl Daemon {
             text.push_str("\n\n");
             text.push_str(&lessons);
         }
+        // background on fast-moving AI fields, only when the message is about one (knowledge.json)
+        let known = crate::knowledge::block(query);
+        if !known.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&known);
+        }
         if !grounding.is_empty() {
             text.push_str("
 

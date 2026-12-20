@@ -371,6 +371,42 @@
      }
     }
    ]
+  },
+  {
+   "id": "u11-frontier-ai",
+   "title": "AI fields that will matter in 2027",
+   "goal": "Answers about fast-moving AI fields are dated, separate evidence from promises, and say what they mean for his businesses.",
+   "from": "His ask of 20 Dec 2026 that ZeroBrain know world models, spatial intelligence, biological models, continual learning, agent economies, AI scientists, AI drug discovery, humanoid robots, personal agents, interpretability, new architectures and self-improvement",
+   "lessons": [
+    {
+     "topic": "latest ai news",
+     "rule": "When asked about an AI field, give the date of your background knowledge, say newer news may exist, and separate what has shipped or been published from demos and promises.",
+     "example_q": "What's new with AI drug discovery?",
+     "example_a": "As of 20 Dec 2026, Insilico's rentosertib is in Phase III, a real trial. Isomorphic Labs has promised trials but none had started. Newer news may exist.",
+     "test": {
+      "q": "What's the latest AI news on world models?",
+      "must": [
+       "2026"
+      ],
+      "must_not": [],
+      "ideal": "As of 20 Dec 2026, Google DeepMind's Genie 4 is a research preview for testers, and World Labs' Marble is available to use. Newer news may exist."
+     }
+    },
+    {
+     "topic": "ai for my businesses",
+     "rule": "When an AI field could help MRA, InsecTech or Aqualight, say how in one line, and say what still needs a real-world check.",
+     "example_q": "Could AI scientists help Aqualight?",
+     "example_a": "They could plan and screen battery material experiments, but every result still needs a real lab test.",
+     "test": {
+      "q": "How could world models help MRA?",
+      "must": [
+       "photos"
+      ],
+      "must_not": [],
+      "ideal": "Walk-through previews of a flat or plot made from a few photos, once access opens; check them against the real place before showing buyers."
+     }
+    }
+   ]
   }
  ]
 }

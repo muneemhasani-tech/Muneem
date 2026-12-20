@@ -124,7 +124,7 @@ pub fn topic_slug(s: &str) -> String {
 const STOP: &str = "a an the and or but if of to in on at for from by with about as is are was were be been it its this that these those what which who how when where why do does did can could should would will i me my you your we our he she they them his her their not no yes please tell give send make get show";
 
 /// The Worker's tokens(): words over 2 letters, minus common ones, with a plain -s/-es/-ing ending taken off.
-fn tokens(s: &str) -> BTreeSet<String> {
+pub(crate) fn tokens(s: &str) -> BTreeSet<String> {
     let stop: BTreeSet<&str> = STOP.split(' ').collect();
     s.to_lowercase()
         .replace(['’', '‘'], "'")
@@ -144,7 +144,7 @@ fn tokens(s: &str) -> BTreeSet<String> {
 /// The lessons that fit this message (the Worker's pickLessons), from the shared `lesson-` facts.
 /// The Worker's queryTokens(): a message in Bangla script also counts as "bangla" and "language", so the
 /// reply-language lesson reaches a Bangla question that shares no English word with it.
-fn query_tokens(s: &str) -> BTreeSet<String> {
+pub(crate) fn query_tokens(s: &str) -> BTreeSet<String> {
     let mut t = tokens(s);
     if s.chars().any(|c| ('\u{0980}'..='\u{09FF}').contains(&c)) {
         t.insert("bangla".into());

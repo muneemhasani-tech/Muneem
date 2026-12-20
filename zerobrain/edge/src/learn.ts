@@ -178,7 +178,7 @@ export function parseCaseInput(arg: string): Case | { error: string } {
 
 /** Pinned safety checks: run whenever lessons change; any new failure takes the whole night's changes back. */
 /** Bump when the test pack below changes; the Worker adds whatever cases are missing on its next start. */
-export const CASE_PACK = "2026-12-18";
+export const CASE_PACK = "2026-12-20";
 
 /** Every syllabus lesson's test as a case (not pinned: pinned ones are the safety checks that every night runs), so the nightly /eval run measures the whole syllabus from day
  * one. A failing one is marked in the learning queue, and Claude Code re-teaches that topic first. */

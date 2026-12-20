@@ -133,6 +133,11 @@ async fn main() -> Result<()> {
             let mut by_kind: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
             for c in &cases {
                 let mut ctx = base_ctx.clone();
+                let known = zerobrain::knowledge::block(&c.q);
+                if !known.is_empty() {
+                    ctx.push_str("\n\n");
+                    ctx.push_str(&known);
+                }
                 if let Some(st) = &lesson_store {
                     let block = zerobrain::syllabus::lessons_block(st, &c.q);
                     if !block.is_empty() {
