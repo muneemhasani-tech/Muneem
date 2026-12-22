@@ -48,6 +48,9 @@ pub struct Rules {
     pub cta_required: Vec<String>,
     /// Extra hard rules shown to the model in every prompt.
     pub extra_rules: Vec<String>,
+    /// The brand's trusted notes (MRA's Data Center), set by the runner: every figure in a post must be in them or in
+    /// the skill's own text.
+    pub facts: String,
     pub repeat_threshold: f64,
     pub repeat_days: i64,
     pub repair_rounds: usize,
@@ -100,6 +103,7 @@ impl Rules {
             disclaimer: p["disclaimer"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
             cta_required: raw("cta_required"),
             extra_rules: raw("extra_rules"),
+            facts: String::new(),
             repeat_threshold: p["repeat_threshold"].as_f64().unwrap_or(0.6).clamp(0.2, 1.0),
             repeat_days: p["repeat_days"].as_i64().unwrap_or(21).clamp(1, 120),
             repair_rounds: p["repair_rounds"].as_u64().unwrap_or(2).min(4) as usize,
@@ -417,6 +421,7 @@ fn rules_text(rules: &Rules) -> String {
     }
     s.push_str(&format!("- Open every post differently: no two posts may start with the same sentence, even on different platforms. At most {MONEY_OPENINGS} posts per platform may open with a price; open the others with a question, a mistake buyers make, a short scene or a document tip.\n"));
     s.push_str("- Write the currency as BDT (capitals).\n");
+    s.push_str("- Use only the prices, rents and rates in the brand notes. Never state a tax rate, fee or price that is not there: leave the number out instead.\n");
     for r in &rules.extra_rules {
         s.push_str(&format!("- {r}\n"));
     }
@@ -560,6 +565,7 @@ fn advice(code: &str) -> &'static str {
         "hashtags" => "Hashtags drifted: LinkedIn 3-5 alone on the last line, none in the body; none where a platform bans them.",
         "no_cta" => "Calls to action went missing: end every post with the link.",
         "repeat" => "Angles repeated recent posts: pick fresher topics.",
+        "unbacked_figure" => "Figures not in the brand notes crept in (a tax rate, a rent): use only the notes' numbers, or none.",
         "same_opening" | "price_opening" => "Posts opened alike (often the same price benchmark): open each one differently, at most two with a price per platform.",
         _ => "A rule slipped: re-read the rules before writing.",
     }
@@ -621,6 +627,10 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
                 }
                 // the opening rules are for variety, not worth a missing post: on the last round they give way
                 // (live, two runs came up 2-3 short on them)
+                let unbacked = crate::brain::figures::unbacked_figures(&post.text, &format!("{}\n{}", skill.body, rules.facts));
+                if !unbacked.is_empty() {
+                    issues.push(issue("unbacked_figure", format!("states {} which is not in the brand notes: use only the notes' figures, or none", unbacked.join(", "))));
+                }
                 if issues.is_empty() && round < rules.repair_rounds {
                     issues.extend(opening_issue(&post, &have));
                 }

@@ -157,6 +157,10 @@ impl Daemon {
             "native:posts" => {
                 let mut rules = Rules::from_params(&skill.meta.params)?;
                 rules.skill = name.to_string();
+                // the Data Center backs every figure a post may state (skill folder: <data>/skills/<name>)
+                if let Some(data) = skill.dir.parent().and_then(|p| p.parent()) {
+                    rules.facts = std::fs::read_to_string(data.join("reference").join(crate::brain::reference::FILE_NAME)).unwrap_or_default();
+                }
                 let log = PostLog::new(&skill.dir);
                 let a = if from_phrase { "" } else { args };
                 let (sub, rest) = a.split_once(char::is_whitespace).map(|(x, y)| (x, y.trim())).unwrap_or((a, ""));

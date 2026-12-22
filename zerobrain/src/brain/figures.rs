@@ -100,6 +100,49 @@ pub fn has_money(text: &str) -> bool {
     numbers(text).iter().any(|n| n.money)
 }
 
+/// Words that say nothing about what a rate is for ("stamp duty IS 2 percent").
+const STOP: &[&str] = &["is", "are", "was", "of", "on", "at", "the", "a", "an", "about", "around", "only", "just", "now", "be", "for", "to", "in", "by", "and", "your", "you", "pay", "charges", "costs", "takes"];
+
+/// Every percentage in the text with up to two content words just before it (what the rate is for).
+fn percents(text: &str) -> Vec<(f64, Vec<String>)> {
+    let w = words(text);
+    let mut out = Vec::new();
+    for i in 0..w.len() {
+        let tok = w[i].as_str();
+        let split = tok.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(tok.len());
+        let (num, suffix) = tok.split_at(split);
+        let Ok(value) = num.trim_end_matches('.').parse::<f64>() else { continue };
+        let next = w.get(i + 1).map(|s| clean(s)).unwrap_or("");
+        let pct = clean(suffix) == "%" || matches!(next, "percent" | "শতাংশ") || (next == "per" && w.get(i + 2).map(|s| clean(s)) == Some("cent"));
+        if !pct {
+            continue;
+        }
+        let label: Vec<String> = w[..i].iter().rev().map(|s| clean(s).to_string()).filter(|s| s.chars().all(char::is_alphabetic) && !STOP.contains(&s.as_str())).take(2).collect();
+        out.push((value, label));
+    }
+    out
+}
+
+/// Figures in a post that its sources (the brand notes) do not back: a money figure not found in them, or a rate whose
+/// value is not on a notes line about the same thing (live: "Stamp duty is 2 percent" when the notes say 1%).
+pub fn unbacked_figures(text: &str, sources: &str) -> Vec<String> {
+    let src: Vec<f64> = numbers(sources).into_iter().map(|n| n.value).collect();
+    let mut out: Vec<String> = numbers(text)
+        .into_iter()
+        .filter(|n| n.money && !src.iter().any(|&a| close(n.value, a)))
+        .map(|n| format!("BDT {}", n.value))
+        .collect();
+    let lines: Vec<String> = sources.lines().map(str::to_lowercase).collect();
+    for (value, label) in percents(text) {
+        let backed = !label.is_empty()
+            && lines.iter().any(|l| label.iter().any(|w| l.contains(w.as_str())) && percents(l).iter().any(|(v, _)| close(*v, value)));
+        if !backed {
+            out.push(format!("{} {value}%", label.iter().rev().cloned().collect::<Vec<_>>().join(" ")).trim().to_string());
+        }
+    }
+    out
+}
+
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= f64::max(1.0, b.abs() * 0.005)
 }
@@ -397,6 +440,19 @@ mod tests {
         let q = "Write a short listing for a 2-bed flat in Uttara Sector 7, 1,100 sqft, asking 95 lakh.";
         let a = "2-Bed Flat, Uttara Sector 7\nSize: 1,100 sqft\nAsking: 95 lakh\nAdd: bathrooms, parking, lift";
         assert_eq!(check_answer(a, q, &[], ""), a);
+    }
+
+    #[test]
+    fn post_figures_must_be_in_the_notes() {
+        let notes = "| Stamp duty | 1% (old 1.5% must not be used) | Verified |\n| Registration fee | 1% | Verified |\n| Local government tax | 2% (DCC) | Verified |\n| Source tax, Section 125 | 6% / 4% / 3% / 2% by area | Unverified |\n- Gulshan and Banani luxury rent: BDT 40,000 to 2.5 lakh a month.";
+        // the live run's three made-up figures
+        assert_eq!(unbacked_figures("Stamp duty is 2 percent. Rates can change. Verify before you pay.", notes), vec!["stamp duty 2%"]);
+        assert_eq!(unbacked_figures("Source tax on rent is 5 percent.", notes).len(), 1);
+        assert_eq!(unbacked_figures("Read the exit clause before signing the lease for BDT 1.5 lakh a month.", notes), vec!["BDT 150000"]);
+        // what the notes say passes
+        assert!(unbacked_figures("Stamp duty is 1%. The registration fee is 1 percent. Source tax runs 6% to 2% by area.", notes).is_empty());
+        assert!(unbacked_figures("Gulshan and Banani luxury rent: BDT 40,000 to 2.5 lakh a month.", notes).is_empty());
+        assert!(unbacked_figures("Check the survey map before you build. 3 documents, 2 visits.", notes).is_empty());
     }
 
     #[test]
