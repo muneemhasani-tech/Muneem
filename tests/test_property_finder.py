@@ -933,3 +933,12 @@ def test_owner_note_7_dec_rajuk_areas_need_road_block_or_plot():
     assert not scout.location_missing(row("bashundhara", "5 katha plot"))  # Bashundhara is private, not RAJUK
     assert not scout.location_missing({**row("banani", "3000 sqft flat in Banani"), "type": "apartment"})  # flats: no warning
     assert scout.location_missing({**row("uttara", "1500 sqft flat in Uttara"), "type": "apartment"})  # Uttara: sector for all
+
+
+def test_leads_csv_link_never_a_google_goto():
+    from property_finder import mailer, scout
+    assert scout.COLS[-1] == "link"
+    r = {"url": "https://www.google.com/goto?url=CAES_x", "site": "Bikroy", "via": "bikroy.com", "via_url": "",
+         "title": "South-East Corner 10 Katha Land Sale at Gulshan"}
+    link = mailer.post_link(r)[0]
+    assert "goto" not in link and link.startswith("https://www.google.com/search?q=") and "bikroy.com" in link
