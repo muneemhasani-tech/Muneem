@@ -31,6 +31,7 @@ import {
 } from "../src/engines";
 import { loadWork, parseCheck, parsePlan, startWork, stopWork, workListText, workTick, type WorkDeps } from "../src/work";
 import { parseCloudCommand } from "../src/extras";
+import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS } from "../src/spatial";
 
 const T0 = Date.UTC(2026, 11, 19, 6, 0);
 const st = (o: Partial<EngStat> = {}): EngStat => ({ pass: 0, fail: 0, callsToday: 0, medianMs: null, quotaErrLastHour: false, ...o });
@@ -250,6 +251,33 @@ describe("asking the engines in router order", () => {
     ]);
     // the engine that hit its quota is left out for the next hour
     expect(ids(await orderFor(env, { kind: "chat" }))).toEqual(["gemini-flash-lite", "glm-flash", "workers-ai-llama", "gemma"]);
+  });
+  it("a floor plan gives the first picture engine well over the 9.6 s a real read took", async () => {
+    // Live on 2026-12-22: gemini-flash-lite needed 9.6 s to read a floor plan; the old settings allowed about 10 s
+    // minus overhead, and it was cut off. The new settings allow 15 s.
+    const limits: number[] = [];
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      limits.push(ms);
+      return real(60_000);
+    });
+    let t = T0;
+    stubFetch({
+      "gemini-3.5-flash-lite": () => {
+        t += 9_600;
+        return okJson("Living/Dining 20 ft x 15 ft");
+      },
+    });
+    const a = await askEngines({ DB, LLM_API_KEY: "k" }, [{ role: "user", content: [{ type: "text", text: "Read this floor plan." }] as any }], {
+      kind: "vision",
+      budgetMs: FLOORPLAN_BUDGET_MS,
+      perCallMs: FLOORPLAN_CALL_MS,
+      now: () => t,
+      start: T0,
+    });
+    vi.restoreAllMocks();
+    expect(a.engine.id).toBe("gemini-flash-lite");
+    expect(limits[0]).toBeGreaterThanOrEqual(14_000); // the old ANSWER_BUDGET - FALLBACK_RESERVE gave 10 000
   });
   it("uses the provider's usage when given, else chars/4 marked as estimated", async () => {
     stubFetch({ "gemini-3.5-flash-lite": () => okJson("12345678", { prompt_tokens: 40, completion_tokens: 2 }) });

@@ -130,7 +130,7 @@ import {
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
 import { VIDEO_HELP, editCommand, onVideoDone, onVideoNext, videoKeyOk } from "./video";
-import { SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
+import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS, SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
 import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
 import { IgDeps, igCommand, igTick, rewriteIgEdit } from "./instagram";
 import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
@@ -1273,7 +1273,7 @@ function spatialDeps(env: Env): SpatialDeps {
             { role: "user", content: [{ type: "text", text: question }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } }] },
           ],
           now(),
-          { kind: "vision", budgetMs: ANSWER_BUDGET_MS - FALLBACK_RESERVE_MS },
+          { kind: "vision", budgetMs: FLOORPLAN_BUDGET_MS, perCallMs: FLOORPLAN_CALL_MS },
         )
       ).text,
   };

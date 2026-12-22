@@ -467,6 +467,10 @@ export function floorPlanText(p: FloorPlan, c: PlanCheck): string {
   return lines.join("\n");
 }
 
+/** Floor plans have no fallback, so they get nearly the whole answer time (download time kept back) and a longer
+ *  limit per picture call: on 2026-12-22 gemini-flash-lite took 9.6 s to read a plan and the old ~9 s limit cut it off. */
+export const FLOORPLAN_BUDGET_MS = 22_000;
+export const FLOORPLAN_CALL_MS = 16_000;
 export const isFloorPlanCaption = (caption: string) => /^\/?(floor\s*plan|floorplan|layout)\b/i.test(caption.trim());
 
 export async function floorPlanAnswer(d: SpatialDeps, imageBase64: string): Promise<string> {
