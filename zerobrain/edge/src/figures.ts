@@ -66,15 +66,18 @@ export const hasMoney = (text: string) => numbers(text).some((n) => n.money);
 const close = (a: number, b: number) => Math.abs(a - b) <= Math.max(1, Math.abs(b) * 0.005);
 
 function allowed(sources: string[], owner: string[]): number[] {
-  const ok = sources.flatMap((s) => numbers(s).map((n) => n.value));
+  const all = sources.flatMap((s) => numbers(s));
+  const ok = all.map((n) => n.value);
   const own = owner.flatMap((s) => numbers(s));
-  const money = own.filter((n) => n.money).map((n) => n.value);
-  // his money figures with plain numbers from anywhere he or the notes gave (his 1 crore at the notes' 1.5%)
-  const plain = sources.flatMap((s) => numbers(s)).filter((n) => !n.money && n.value > 0);
-  for (const m of money) {
-    for (const n of plain) ok.push(m / n.value, m * n.value, (m * n.value) / 100);
-    for (const o of money) ok.push(m + o, Math.abs(m - o));
-  }
+  const ownMoney = own.filter((n) => n.money).map((n) => n.value);
+  const ownPlain = own.filter((n) => !n.money && n.value > 0).map((n) => n.value);
+  const anyMoney = all.filter((n) => n.money).map((n) => n.value);
+  const anyPlain = all.filter((n) => !n.money && n.value > 0).map((n) => n.value);
+  const pair = (m: number, n: number) => ok.push(m / n, m * n, (m * n) / 100);
+  // at least one side of every product is his, so the notes alone do not license new figures
+  for (const m of ownMoney) for (const n of anyPlain) pair(m, n); // his 1 crore at the notes' 1.5%
+  for (const m of anyMoney) for (const n of ownPlain) pair(m, n); // the notes' 9,000 a sqft x his 1,450 sqft
+  for (const m of ownMoney) for (const o of ownMoney) ok.push(m + o, Math.abs(m - o));
   return ok;
 }
 

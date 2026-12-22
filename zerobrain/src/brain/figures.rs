@@ -109,17 +109,29 @@ fn close(a: f64, b: f64) -> bool {
 fn allowed(sources: &[&str], owner: &[&str]) -> Vec<f64> {
     let mut ok: Vec<f64> = sources.iter().flat_map(|s| numbers(s)).map(|n| n.value).collect();
     let own: Vec<Num> = owner.iter().flat_map(|s| numbers(s)).collect();
-    let money: Vec<f64> = own.iter().filter(|n| n.money).map(|n| n.value).collect();
-    // his money figures with plain numbers from anywhere he or the notes gave (registration on his 1 crore at the
-    // notes' 1.5% is 1.5 lakh)
-    let plain: Vec<Num> = sources.iter().flat_map(|s| numbers(s)).filter(|n| !n.money && n.value > 0.0).collect();
-    for &m in &money {
-        for n in plain.iter().chain(own.iter().filter(|n| !n.money && n.value > 0.0)) {
-            ok.push(m / n.value); // 1.45 crore / 1,450 sqft
-            ok.push(m * n.value); // ৳9,000 a sqft x 1,450 sqft
-            ok.push(m * n.value / 100.0); // 15% of 2,000 taka
+    let own_money: Vec<f64> = own.iter().filter(|n| n.money).map(|n| n.value).collect();
+    let own_plain: Vec<f64> = own.iter().filter(|n| !n.money && n.value > 0.0).map(|n| n.value).collect();
+    let all: Vec<Num> = sources.iter().flat_map(|s| numbers(s)).collect();
+    let any_money: Vec<f64> = all.iter().filter(|n| n.money).map(|n| n.value).collect();
+    let any_plain: Vec<f64> = all.iter().filter(|n| !n.money && n.value > 0.0).map(|n| n.value).collect();
+    let mut pair = |m: f64, n: f64| {
+        ok.push(m / n); // 1.45 crore / 1,450 sqft
+        ok.push(m * n); // the notes' 9,000 a sqft x his 1,450 sqft
+        ok.push(m * n / 100.0); // his 1 crore at the notes' 1.5%
+    };
+    // at least one side of every product is his, so the notes alone do not license new figures
+    for &m in &own_money {
+        for &n in &any_plain {
+            pair(m, n);
         }
-        for &o in &money {
+    }
+    for &m in &any_money {
+        for &n in &own_plain {
+            pair(m, n);
+        }
+    }
+    for &m in &own_money {
+        for &o in &own_money {
             ok.push(m + o); // 2 crore plus 50 lakh
             ok.push((m - o).abs());
         }
@@ -237,7 +249,8 @@ pub fn guard_listing(answer: &str, owner_now: &str, owner: &[&str]) -> (String, 
             } else if kept.iter().any(|p| p.chars().any(char::is_alphanumeric)) {
                 lines.push(kept.join(" | "));
             }
-        } else if !hit(line) {
+        } else if line.trim_start().trim_start_matches(['*', '•', '-', ' ']).to_lowercase().starts_with("add:") || !hit(line) {
+            // "Add: bathrooms, parking" is the model asking him for what is missing, as the rule says: it stays
             lines.push(line.to_string());
         }
     }
@@ -359,6 +372,30 @@ mod tests {
         // features he did give stay
         let q = "Write a listing: 3-bed, 3 baths, 2 balconies, car parking, Bashundhara Block D.";
         let a = "3 Bedrooms | 3 Baths | 2 Balconies\nCar parking included.";
+        assert_eq!(check_answer(a, q, &[], ""), a);
+    }
+
+    #[test]
+    fn the_notes_rate_times_his_area_is_arithmetic() {
+        let notes = "- Bashundhara flats: BDT 9,000–11,000/sqft";
+        let a = "At BDT 9,000 to 11,000 per sqft, a 1,450 sqft flat is about BDT 1.31 crore to 1.6 crore.";
+        // 9,000 x 1,450 = 1.305 crore (rounded to 1.31 by the model: inside half a percent), 11,000 x 1,450 = 1.595 crore
+        assert_eq!(check_answer(a, "What would a 1,450 sqft flat in Bashundhara cost?", &[], notes), a);
+        // the notes alone do not license products of their own numbers
+        assert!(check_answer("A flat is about BDT 9.9 crore.", "Bashundhara flat prices?", &[], notes).contains(PRICE_NOTE));
+    }
+
+    #[test]
+    fn a_price_a_tool_returned_is_not_invented() {
+        // the daemon passes the tools' output with the notes
+        let ctx = "notes...\nread_file: Flat 4B, Gulshan 2, asking BDT 3.25 crore";
+        assert_eq!(check_answer("The file says Flat 4B is asking BDT 3.25 crore.", "What is flat 4B asking?", &[], ctx), "The file says Flat 4B is asking BDT 3.25 crore.");
+    }
+
+    #[test]
+    fn the_add_line_the_rule_asks_for_stays_in_a_listing() {
+        let q = "Write a short listing for a 2-bed flat in Uttara Sector 7, 1,100 sqft, asking 95 lakh.";
+        let a = "2-Bed Flat, Uttara Sector 7\nSize: 1,100 sqft\nAsking: 95 lakh\nAdd: bathrooms, parking, lift";
         assert_eq!(check_answer(a, q, &[], ""), a);
     }
 

@@ -44,6 +44,13 @@ describe("cloud price check", () => {
     expect(checkAnswer("Stamp duty 1.5% is BDT 1.5 lakh. In all about BDT 9 lakh.", q, [], notes)).toContain(PRICE_NOTE);
   });
 
+  it("the notes' rate times his area is arithmetic; the notes alone license nothing new", () => {
+    const notes = "- Bashundhara flats: BDT 9,000–11,000/sqft";
+    const a = "At BDT 9,000 to 11,000 per sqft, a 1,450 sqft flat is about BDT 1.31 crore to 1.6 crore.";
+    expect(checkAnswer(a, "What would a 1,450 sqft flat in Bashundhara cost?", [], notes)).toBe(a);
+    expect(checkAnswer("A flat is about BDT 9.9 crore.", "Bashundhara flat prices?", [], notes)).toContain(PRICE_NOTE);
+  });
+
   it("an answer that was only a made-up price becomes the note; plain answers stay exactly", () => {
     expect(checkAnswer("Around ৳3 crore.", "price of a Gulshan plot?", [], "")).toBe(PRICE_NOTE);
     const t = "10:00 UTC is 16:00 (4:00 PM) in Dhaka (UTC+6).";

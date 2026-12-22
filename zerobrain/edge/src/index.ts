@@ -9,7 +9,7 @@
 //   questions itself (the free engines in engines.json, in the router's order) and holds commands, media and
 //   buttons for the laptop. Bigger asks become cloud jobs, done step by step by the cron (work.ts).
 
-import { checkAnswer } from "./figures";
+import { checkAnswer, stripThought } from "./figures";
 import { look, lookMarkup, plainLook } from "./style";
 import {
   ALLOWED_UPDATES,
@@ -23,6 +23,7 @@ import {
   VENTURES,
   buildMessages,
   cleanText,
+  detectVentures,
   edgeSystem,
   fullProfile,
   pickFacts,
@@ -289,6 +290,14 @@ async function tgAnswerCallback(env: Env, id: string, text: string) {
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   return Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms} ms`)), ms))]);
+}
+
+/** The code checks on a cloud chat answer. The price check is MRA's (its notes, its associates): a message that names
+ *  only other ventures gets the hidden-plan strip alone, as on the laptop. */
+function cloudChecked(answer: string, q: string, turns: Turn[], system: string): string {
+  const v = detectVentures(q);
+  if (v.length && v.every((x) => x.key !== "mra")) return stripThought(answer);
+  return checkAnswer(answer, q, turns.filter((t) => t.role !== "assistant").map((t) => t.text), system);
 }
 
 /** His local midnight: engine quotas count his day. */
@@ -576,7 +585,8 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
         const system = withLessons(edgeSystem(inc.text, ctx.facts), used);
         const a = await ask(env, buildMessages(system, ctx.turns, inc.text), start, { kind });
         // a held reply is passed on as it is; any other answer gets the code checks (no unchecked prices, no hidden plan)
-        const out = isHoldReply(a.text) ? a.text : checkAnswer(a.text, inc.text, ctx.turns.filter((t) => t.role !== "assistant").map((t) => t.text), system);
+        const out = isHoldReply(a.text) ? a.text : cloudChecked(a.text, inc.text, ctx.turns, system);
+        if (!out.trim()) return hold(); // nothing left once the hidden plan is out: the laptop gets it
         if (isHoldReply(out)) {
           console.log("model chose HOLD");
           return hold();
@@ -954,7 +964,7 @@ function learnDeps(env: Env): LearnDeps {
       const a = await ask(env, buildMessages(system, [], q), now(), { kind: kindOf(q, false), first: engine ?? null });
       const held = isHoldReply(a.text);
       // tested the way he is answered: with the same code checks
-      return { text: held ? a.text : checkAnswer(a.text, q, [], system), held, row: a.row };
+      return { text: held ? a.text : cloudChecked(a.text, q, [], system), held, row: a.row };
     },
     testEngine: (q) => leastJudged(env, env.DB, kindOf(q, false), now(), dayStart(env)),
     markTest: async (row, pass) => {

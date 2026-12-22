@@ -528,7 +528,10 @@ impl Daemon {
         if earlier.last().is_some_and(|m| m.starts_with(text)) {
             earlier.pop();
         }
-        crate::brain::figures::check_answer(a, text, &earlier, ctx)
+        // what the tools returned this turn counts too: a price read from a file or a page is not invented
+        let tools = self.agent.turn_tool_text();
+        let ctx = if tools.is_empty() { ctx.to_string() } else { format!("{ctx}\n{tools}") };
+        crate::brain::figures::check_answer(a, text, &earlier, &ctx)
     }
 
     /// One model call: the agent answers, or replies with the hand-over marker and the owner's verbatim text

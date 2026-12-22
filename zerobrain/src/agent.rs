@@ -22,6 +22,8 @@ pub struct Agent {
     steer: Mutex<Steer>,
     /// Set by /stop: every run ends at its next step until /resume.
     stopped: AtomicBool,
+    /// What the tools returned in the latest turn (a price a tool looked up is not invented: see brain::figures).
+    tool_text: Mutex<String>,
 }
 
 /// Steering: while an owner chat turn runs, new plain messages join it at the next step instead of waiting.
@@ -89,7 +91,7 @@ impl Agent {
     }
 
     pub fn with_broker(llm: Arc<dyn LlmProvider>, tools: Vec<Arc<dyn Tool>>, secrets: Vec<String>, broker: Arc<Broker>) -> Agent {
-        Agent { llm, tools, secrets, broker, history: Mutex::new(Vec::new()), steer: Mutex::new(Steer::default()), stopped: AtomicBool::new(false) }
+        Agent { llm, tools, secrets, broker, history: Mutex::new(Vec::new()), steer: Mutex::new(Steer::default()), stopped: AtomicBool::new(false), tool_text: Mutex::new(String::new()) }
     }
 
     pub fn broker(&self) -> &Arc<Broker> {
@@ -161,6 +163,10 @@ impl Agent {
 
     /// The owner's earlier messages in the short history (for the code checks on an answer: a price he gave two
     /// turns ago is his, not invented).
+    pub fn turn_tool_text(&self) -> String {
+        self.tool_text.lock().unwrap().clone()
+    }
+
     pub fn owner_turns(&self) -> Vec<String> {
         self.history.lock().unwrap().iter().filter(|m| m.role == "user").map(|m| m.content.clone()).collect()
     }
@@ -250,6 +256,7 @@ impl Agent {
         let mut repeats: HashMap<(String, String), (String, usize)> = HashMap::new();
         let mut made: HashSet<(String, String)> = HashSet::new();
         let mut findings: Vec<(String, String)> = Vec::new();
+        self.tool_text.lock().unwrap().clear();
         let mut memory_saved = false;
         let mut rounds = 0usize; // tool rounds
         let mut model_calls = 0usize;
@@ -438,6 +445,11 @@ impl Agent {
                 }
                 if ok {
                     findings.push((call.name.clone(), out.clone()));
+                    let mut t = self.tool_text.lock().unwrap();
+                    if t.len() < 20_000 {
+                        t.push_str(&out);
+                        t.push('\n');
+                    }
                 }
                 msgs.push(Message {
                     role: "tool".into(),
