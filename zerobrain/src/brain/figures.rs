@@ -95,6 +95,11 @@ fn numbers(text: &str) -> Vec<Num> {
     out
 }
 
+/// Whether the text carries a money figure (BDT/৳/Tk, lakh/crore, per sqft/katha/month).
+pub fn has_money(text: &str) -> bool {
+    numbers(text).iter().any(|n| n.money)
+}
+
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= f64::max(1.0, b.abs() * 0.005)
 }

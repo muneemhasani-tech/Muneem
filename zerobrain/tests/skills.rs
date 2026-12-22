@@ -628,3 +628,44 @@ async fn skill_index_reaches_the_fast_brain_context() {
     let ctx = e.daemon.context_for("anything");
     assert!(ctx.contains("mra-written-posts"));
 }
+
+// Live on 2026-12-23: 10 of 13 drafts opened with the same benchmark sentence, often the same one on X, Threads and
+// LinkedIn, and Threads wrote "Bdt".
+mod openings {
+    use std::collections::BTreeMap;
+    use zerobrain::skills::posts::{fix_currency, opening, opening_issue, Post};
+
+    fn post(platform: &str, text: &str) -> Post {
+        Post { platform: platform.into(), topic: "t".into(), text: text.into() }
+    }
+
+    #[test]
+    fn the_same_opening_on_another_platform_is_refused() {
+        let mut have = BTreeMap::new();
+        have.insert("x".to_string(), vec![post("x", "Bashundhara land is BDT 60 lakh to 1.1 crore per katha. Check the mutation.\nmrarealestatebd.com")]);
+        let i = opening_issue(&post("linkedin", "Bashundhara land is BDT 60 lakh to 1.1 crore per katha.\n\nMore text."), &have).unwrap();
+        assert_eq!(i.code, "same_opening");
+        assert!(opening_issue(&post("linkedin", "Two years pass. Nothing moves on the plot.\n\nMore."), &have).is_none());
+    }
+
+    #[test]
+    fn a_third_price_opening_on_one_platform_is_refused() {
+        let mut have = BTreeMap::new();
+        have.insert("x".to_string(), vec![
+            post("x", "Purbachal land is about BDT 76 lakh per katha. Check the baia deed."),
+            post("x", "Gulshan luxury rent is BDT 40,000 to 2.5 lakh a month. Read the lease."),
+        ]);
+        assert_eq!(opening_issue(&post("x", "Bashundhara flats cost BDT 9,000 to 11,000 per sqft. Check the plan."), &have).unwrap().code, "price_opening");
+        assert!(opening_issue(&post("x", "Did you check the mutation before paying? Most buyers skip it."), &have).is_none());
+        // another platform has its own two
+        assert!(opening_issue(&post("threads", "Bashundhara flats cost BDT 9,000 to 11,000 per sqft.\n\na\n\nb"), &have).is_none());
+    }
+
+    #[test]
+    fn openings_and_currency_casing() {
+        assert_eq!(opening("Purbachal land is about Bdt 76 lakh per katha. Check it.\nmore"), "Purbachal land is about Bdt 76 lakh per katha.");
+        assert_eq!(opening("Did you check? Most skip it."), "Did you check?");
+        assert_eq!(opening("BDT 1.45 crore flat"), "BDT 1.45 crore flat");
+        assert_eq!(fix_currency("Bashundhara land is Bdt 60 lakh. bdt 9,000/sqft. Bdtx stays."), "Bashundhara land is BDT 60 lakh. BDT 9,000/sqft. Bdtx stays.");
+    }
+}

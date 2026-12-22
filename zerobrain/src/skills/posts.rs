@@ -415,10 +415,54 @@ fn rules_text(rules: &Rules) -> String {
         Some(d) => s.push_str(&format!("- No made-up statistics, dollar figures or client results. A percentage (tax rate, fee) is allowed only with the exact sentence \"{d}\" in the same post.\n")),
         None => s.push_str("- No made-up statistics, percentages, dollar figures or client results. Concrete examples without invented numbers.\n"),
     }
+    s.push_str(&format!("- Open every post differently: no two posts may start with the same sentence, even on different platforms. At most {MONEY_OPENINGS} posts per platform may open with a price; open the others with a question, a mistake buyers make, a short scene or a document tip.\n"));
+    s.push_str("- Write the currency as BDT (capitals).\n");
     for r in &rules.extra_rules {
         s.push_str(&format!("- {r}\n"));
     }
     s
+}
+
+/// Posts per platform that may open with a price (live on 2026-12-23, 10 of 13 drafts opened with a benchmark).
+pub const MONEY_OPENINGS: usize = 2;
+
+/// The first sentence of a post (its first line, up to the first full stop, question or exclamation mark).
+pub fn opening(text: &str) -> String {
+    let first = text.trim().lines().next().unwrap_or("");
+    let end = first.char_indices().find(|&(i, c)| matches!(c, '.' | '?' | '!') && first[i + 1..].starts_with(' ')).map_or(first.len(), |(i, c)| i + c.len_utf8());
+    first[..end].trim().to_string()
+}
+
+/// Why a post may not join the accepted ones because of how it opens: the same opening as another post of this run
+/// (any platform), or one price opening too many on its platform.
+pub fn opening_issue(post: &Post, accepted: &BTreeMap<String, Vec<Post>>) -> Option<Issue> {
+    let o = opening(&post.text);
+    if accepted.values().flatten().any(|p| similarity(&opening(&p.text), &o) >= 0.6) {
+        return Some(issue("same_opening", "opens with the same sentence as another post today: start differently"));
+    }
+    let priced = accepted.get(&post.platform).map_or(0, |v| v.iter().filter(|p| crate::brain::figures::has_money(&opening(&p.text))).count());
+    if priced >= MONEY_OPENINGS && crate::brain::figures::has_money(&o) {
+        return Some(issue("price_opening", format!("already {MONEY_OPENINGS} posts open with a price on this platform: open with a question, a buyer mistake, a scene or a document tip")));
+    }
+    None
+}
+
+/// "Bdt" and "bdt" as a word become "BDT" (the model's casing drifts on Threads).
+pub fn fix_currency(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let cs: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        let word = |k: usize| cs.get(k).is_some_and(|c| c.is_alphanumeric());
+        if i + 3 <= cs.len() && cs[i..i + 3].iter().collect::<String>().eq_ignore_ascii_case("bdt") && !(i > 0 && word(i - 1)) && !word(i + 3) {
+            out.push_str("BDT");
+            i += 3;
+        } else {
+            out.push(cs[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 pub fn build_daily_prompt(skill: &Skill, rules: &Rules, avoid: &[String], winners: &[String], lessons: &[String]) -> Vec<Message> {
@@ -498,6 +542,7 @@ fn advice(code: &str) -> &'static str {
         "hashtags" => "Hashtags drifted: LinkedIn 3-5 alone on the last line, none in the body; none where a platform bans them.",
         "no_cta" => "Calls to action went missing: end every post with the link.",
         "repeat" => "Angles repeated recent posts: pick fresher topics.",
+        "same_opening" | "price_opening" => "Posts opened alike (often the same price benchmark): open each one differently, at most two with a price per platform.",
         _ => "A rule slipped: re-read the rules before writing.",
     }
 }
@@ -548,13 +593,16 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
             Err(_) => continue,
         };
         for (plat, _) in need {
-            let have_now = have.entry(plat.key.clone()).or_default();
             for (topic, text) in parsed.get(&plat.key).cloned().unwrap_or_default() {
-                let post = Post { platform: plat.key.clone(), topic: clean(&topic, 80), text: text.trim().to_string() };
+                let have_now: Vec<Post> = have.get(&plat.key).cloned().unwrap_or_default();
+                let post = Post { platform: plat.key.clone(), topic: clean(&topic, 80), text: fix_currency(text.trim()) };
                 let mut issues = validate(&post, plat, rules);
                 let dup = have_now.iter().map(|p| p.text.as_str()).chain(recent.iter().filter(|r| r.platform == plat.key).map(|r| r.text.as_str())).any(|t| similarity(t, &post.text) >= rules.repeat_threshold);
                 if dup {
                     issues.push(issue("repeat", "too similar to a recent or already accepted post"));
+                }
+                if issues.is_empty() {
+                    issues.extend(opening_issue(&post, &have));
                 }
                 if round == 0 {
                     first_total += 1;
@@ -565,7 +613,7 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
                 }
                 if issues.is_empty() {
                     if have_now.len() < plat.count {
-                        have_now.push(post);
+                        have.entry(plat.key.clone()).or_default().push(post);
                     }
                 } else {
                     let f = failures.entry(plat.key.clone()).or_default();
