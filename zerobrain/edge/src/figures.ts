@@ -16,7 +16,9 @@ const CURRENCY = ["bdt", "tk", "taka", "টাকা", "৳"];
 const RATE_UNITS = ["sqft", "sft", "sq.ft", "katha", "কাঠা", "decimal", "month", "mo", "মাস"];
 const mult = (u: string) => MULT.find(([w]) => w === u)?.[1];
 
-interface Num { value: number; money: boolean }
+type Measure = "none" | "area" | "percent";
+interface Num { value: number; money: boolean; measure: Measure }
+const AREA_UNITS = ["sqft", "sft", "sq.ft", "sq", "katha", "kathas", "কাঠা", "decimal", "decimals", "bigha", "শতক"];
 
 function asciiDigits(s: string): string {
   return s.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6));
@@ -56,7 +58,8 @@ function numbers(text: string): Num[] {
     const link = clean(w[j] ?? "");
     const rate = clean(w[j + 1] ?? "");
     if (RATE_UNITS.includes(rate) && (link === "/" || link === "per" || (money && (link === "a" || link === "an")))) money = true;
-    out.push({ value, money });
+    const measure: Measure = money ? "none" : unit === "%" || next === "percent" || next === "শতাংশ" ? "percent" : AREA_UNITS.includes(unit) ? "area" : "none";
+    out.push({ value, money, measure });
   }
   return out;
 }
@@ -70,14 +73,19 @@ function allowed(sources: string[], owner: string[]): number[] {
   const ok = all.map((n) => n.value);
   const own = owner.flatMap((s) => numbers(s));
   const ownMoney = own.filter((n) => n.money).map((n) => n.value);
-  const ownPlain = own.filter((n) => !n.money && n.value > 0).map((n) => n.value);
+  const ownMeasured = own.filter((n) => n.measure !== "none" && n.value > 0);
   const anyMoney = all.filter((n) => n.money).map((n) => n.value);
-  const anyPlain = all.filter((n) => !n.money && n.value > 0).map((n) => n.value);
-  const pair = (m: number, n: number) => ok.push(m / n, m * n, (m * n) / 100);
-  // at least one side of every product is his, so the notes alone do not license new figures
-  for (const m of ownMoney) for (const n of anyPlain) pair(m, n); // his 1 crore at the notes' 1.5%
-  for (const m of anyMoney) for (const n of ownPlain) pair(m, n); // the notes' 9,000 a sqft x his 1,450 sqft
-  for (const m of ownMoney) for (const o of ownMoney) ok.push(m + o, Math.abs(m - o));
+  const anyMeasured = all.filter((n) => n.measure !== "none" && n.value > 0);
+  const pair = (m: number, n: Num) => {
+    if (n.measure === "area") ok.push(m / n.value, m * n.value); // 1.45 crore / 1,450 sqft; 9,000 a sqft x 1,450 sqft
+    else if (n.measure === "percent") ok.push((m * n.value) / 100); // his 1 crore at the notes' 1.5%
+  };
+  // only numbers that measure something (an area, a rate) take part, and one side of every product is his:
+  // "Sector 15" or "4th floor" licenses nothing, and the notes alone license no new figure
+  for (const m of ownMoney) for (const n of anyMeasured) pair(m, n);
+  for (const m of anyMoney) for (const n of ownMeasured) pair(m, n);
+  // sums and differences of two different figures of his (not a figure with itself)
+  ownMoney.forEach((m, i) => ownMoney.slice(i + 1).forEach((o) => ok.push(m + o, Math.abs(m - o))));
   return ok;
 }
 

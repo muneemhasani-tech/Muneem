@@ -51,6 +51,13 @@ describe("cloud price check", () => {
     expect(checkAnswer("A flat is about BDT 9.9 crore.", "Bashundhara flat prices?", [], notes)).toContain(PRICE_NOTE);
   });
 
+  it("bare numbers (sector, floor, a rate read as a count) license no arithmetic", () => {
+    const notes = "- Uttara land: about BDT 76 lakh per katha\n| Local government tax | 2% (DCC) | Verified |";
+    expect(checkAnswer("Expect about BDT 11.4 crore.", "Land price in Uttara Sector 15?", [], notes)).toContain(PRICE_NOTE);
+    expect(checkAnswer("That comes to BDT 2.4 crore.", "Local tax on a 1.2 crore flat?", [], notes)).toContain(PRICE_NOTE);
+    expect(checkAnswer("Local government tax at 2% is BDT 2.4 lakh.", "Local tax on a 1.2 crore flat?", [], notes)).not.toContain(PRICE_NOTE);
+  });
+
   it("an answer that was only a made-up price becomes the note; plain answers stay exactly", () => {
     expect(checkAnswer("Around ৳3 crore.", "price of a Gulshan plot?", [], "")).toBe(PRICE_NOTE);
     const t = "10:00 UTC is 16:00 (4:00 PM) in Dhaka (UTC+6).";

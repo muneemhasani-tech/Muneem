@@ -30,7 +30,19 @@ const RATE_UNITS: &[&str] = &["sqft", "sft", "sq.ft", "katha", "কাঠা", "
 struct Num {
     value: f64,
     money: bool,
+    /// What a plain number measures: an area ("1,450 sqft") or a rate ("1.5%"). Bare numbers (sector 15, 4th floor,
+    /// 3 flats) are neither and license no arithmetic.
+    measure: Measure,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Measure {
+    None,
+    Area,
+    Percent,
+}
+
+const AREA_UNITS: &[&str] = &["sqft", "sft", "sq.ft", "sq", "katha", "kathas", "কাঠা", "decimal", "decimals", "bigha", "শতক"];
 
 fn ascii_digits(s: &str) -> String {
     s.chars()
@@ -90,7 +102,16 @@ fn numbers(text: &str) -> Vec<Num> {
         if RATE_UNITS.contains(&rate) && (matches!(link, "/" | "per") || money && matches!(link, "a" | "an")) {
             money = true;
         }
-        out.push(Num { value, money });
+        let measure = if money {
+            Measure::None
+        } else if unit == "%" || matches!(next, "percent" | "শতাংশ") {
+            Measure::Percent
+        } else if AREA_UNITS.contains(&unit) {
+            Measure::Area
+        } else {
+            Measure::None
+        };
+        out.push(Num { value, money, measure });
     }
     out
 }
@@ -154,28 +175,33 @@ fn allowed(sources: &[&str], owner: &[&str]) -> Vec<f64> {
     let mut ok: Vec<f64> = sources.iter().flat_map(|s| numbers(s)).map(|n| n.value).collect();
     let own: Vec<Num> = owner.iter().flat_map(|s| numbers(s)).collect();
     let own_money: Vec<f64> = own.iter().filter(|n| n.money).map(|n| n.value).collect();
-    let own_plain: Vec<f64> = own.iter().filter(|n| !n.money && n.value > 0.0).map(|n| n.value).collect();
+    let own_measured: Vec<Num> = own.iter().filter(|n| n.measure != Measure::None && n.value > 0.0).copied().collect();
     let all: Vec<Num> = sources.iter().flat_map(|s| numbers(s)).collect();
     let any_money: Vec<f64> = all.iter().filter(|n| n.money).map(|n| n.value).collect();
-    let any_plain: Vec<f64> = all.iter().filter(|n| !n.money && n.value > 0.0).map(|n| n.value).collect();
-    let mut pair = |m: f64, n: f64| {
-        ok.push(m / n); // 1.45 crore / 1,450 sqft
-        ok.push(m * n); // the notes' 9,000 a sqft x his 1,450 sqft
-        ok.push(m * n / 100.0); // his 1 crore at the notes' 1.5%
+    let any_measured: Vec<Num> = all.iter().filter(|n| n.measure != Measure::None && n.value > 0.0).copied().collect();
+    let mut pair = |m: f64, n: &Num| match n.measure {
+        Measure::Area => {
+            ok.push(m / n.value); // 1.45 crore / 1,450 sqft
+            ok.push(m * n.value); // the notes' 9,000 a sqft x his 1,450 sqft
+        }
+        Measure::Percent => ok.push(m * n.value / 100.0), // his 1 crore at the notes' 1.5%
+        Measure::None => {}
     };
-    // at least one side of every product is his, so the notes alone do not license new figures
+    // only numbers that measure something (an area, a rate) take part, and one side of every product is his: "Sector
+    // 15" or "4th floor" licenses nothing, and the notes alone license no new figure
     for &m in &own_money {
-        for &n in &any_plain {
+        for n in &any_measured {
             pair(m, n);
         }
     }
     for &m in &any_money {
-        for &n in &own_plain {
+        for n in &own_measured {
             pair(m, n);
         }
     }
-    for &m in &own_money {
-        for &o in &own_money {
+    // sums and differences of two different figures of his (not a figure with itself: 1.2 crore twice is no answer)
+    for (i, &m) in own_money.iter().enumerate() {
+        for &o in &own_money[i + 1..] {
             ok.push(m + o); // 2 crore plus 50 lakh
             ok.push((m - o).abs());
         }
@@ -454,6 +480,16 @@ mod tests {
         assert!(unbacked_figures("Stamp duty is 1%. The registration fee is 1 percent. Source tax runs 6% to 2% by area.", notes).is_empty());
         assert!(unbacked_figures("Gulshan and Banani luxury rent: BDT 40,000 to 2.5 lakh a month.", notes).is_empty());
         assert!(unbacked_figures("Check the survey map before you build. 3 documents, 2 visits.", notes).is_empty());
+    }
+
+    #[test]
+    fn bare_numbers_license_no_arithmetic() {
+        let notes = "- Uttara land: about BDT 76 lakh per katha\n| Local government tax | 2% (DCC) | Verified |";
+        // 76 lakh x 15 (Sector 15) = 11.4 crore: not a figure anyone gave
+        assert!(check_answer("Expect about BDT 11.4 crore.", "Land price in Uttara Sector 15?", &[], notes).contains(PRICE_NOTE));
+        // 1.2 crore x 2 (the 2% read as a count) = 2.4 crore: only 2% OF 1.2 crore (2.4 lakh) is arithmetic
+        assert!(check_answer("That comes to BDT 2.4 crore.", "Local tax on a 1.2 crore flat?", &[], notes).contains(PRICE_NOTE));
+        assert!(!check_answer("Local government tax at 2% is BDT 2.4 lakh.", "Local tax on a 1.2 crore flat?", &[], notes).contains(PRICE_NOTE));
     }
 
     #[test]
