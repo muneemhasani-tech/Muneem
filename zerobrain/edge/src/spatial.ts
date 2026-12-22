@@ -89,8 +89,7 @@ async function cachePut(DB: D1Database, k: string, v: unknown, now: number) {
   await DB.prepare("INSERT INTO geo_cache (k, v, at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, at = excluded.at").bind(k, JSON.stringify(v), now).run();
 }
 // A hung map service once left /place with no reply at all: every lookup must finish inside the Worker's time
-// limit. Worst case is two geocodes plus two Overpass servers: 5 + 5 + 9 + 9 s (or 17 s for the mirror alone) plus
-// the one-a-second waits.
+// limit. Worst case is two geocodes (5 + 5 s) plus 17 s for Overpass, main server and mirror together.
 export const NOMINATIM_TIMEOUT_MS = 5_000;
 export const OVERPASS_TIMEOUT_MS = 9_000;
 const SLOW = "the map service is slow right now; try again in a minute";
@@ -243,10 +242,13 @@ async function askOverpass(d: SpatialDeps, url: string, query: string, ms: numbe
   }
 }
 
-/** The main server first, then the mirror. A main server that failed in the last 10 minutes is skipped, and the
- *  mirror then gets the longer limit. */
+/** The main server first, then the mirror. A main server that failed in the last 10 minutes is skipped, so the
+ *  mirror gets the whole 17 s. */
 async function overpassElements(d: SpatialDeps, query: string): Promise<any[]> {
   const [main, ...mirrors] = OVERPASS_SERVERS;
+  // one time budget for the whole lookup: the main server gets up to 9 s, the mirror whatever is left (the main
+  // server usually fails in under a second when it is "at capacity")
+  const end = d.now() + OVERPASS_SOLO_MS;
   const skipMain = d.now() < (await mainDownUntil(d));
   let last: Error = new Error(BUSY);
   if (!skipMain) {
@@ -256,11 +258,31 @@ async function overpassElements(d: SpatialDeps, query: string): Promise<any[]> {
     await markMainDown(d);
   }
   for (const url of mirrors) {
-    const got = await askOverpass(d, url, query, skipMain ? OVERPASS_SOLO_MS : OVERPASS_TIMEOUT_MS);
+    const got = await askMirror(d, url, query, end - d.now());
     if (Array.isArray(got)) return got;
     last = got;
   }
   throw last;
+}
+
+/** The mirror often answers 502/504 within a second or two and then works on the next try (seen from both the
+ *  laptop and the Worker on 2026-12-22): quick "busy" answers are retried while its time allows. */
+export const MIRROR_RETRY_WAIT_MS = 1_500;
+const MIN_TRY_MS = 4_000;
+async function askMirror(d: SpatialDeps, url: string, query: string, limitMs: number): Promise<any[] | Error> {
+  const end = d.now() + limitMs;
+  let last: Error = new Error(BUSY);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const left = end - d.now();
+    if (left < MIN_TRY_MS) break;
+    const got = await askOverpass(d, url, query, left);
+    if (Array.isArray(got)) return got;
+    last = got;
+    if (got.message !== BUSY) break; // slow (it used its time) or a real error: no point asking again
+    if (end - d.now() - MIRROR_RETRY_WAIT_MS < MIN_TRY_MS) break;
+    await (d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms))))(MIRROR_RETRY_WAIT_MS);
+  }
+  return last;
 }
 
 export async function nearby(d: SpatialDeps, p: LatLon, radiusM = NEAR_RADIUS_M): Promise<Nearest[]> {

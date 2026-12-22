@@ -220,11 +220,12 @@ describe("OpenStreetMap lookups", () => {
     ];
     const hosts = (calls: Array<{ url: string }>) => calls.map((c) => new URL(c.url).host).filter((h) => h !== "nominatim.openstreetmap.org");
 
-    // 1) both tried, 9 s each; the main server is marked down
+    // 1) both tried; the main server is marked down
     let calls = mockFetch(routes);
     expect((await placeCommand(deps, "23.8193, 90.4315")).text).toContain("Lakeside School");
     expect(hosts(calls)).toEqual(["overpass-api.de", "maps.mail.ru"]);
-    expect(limits).toEqual([OVERPASS_TIMEOUT_MS, OVERPASS_TIMEOUT_MS]);
+    // the main server answered at once, so the mirror gets the rest of the 17 s
+    expect(limits).toEqual([OVERPASS_TIMEOUT_MS, OVERPASS_SOLO_MS]);
 
     // 2) five minutes later, another place: straight to the mirror with the longer limit
     now += 5 * 60_000;
@@ -242,6 +243,45 @@ describe("OpenStreetMap lookups", () => {
     expect((await placeCommand(deps, "23.7000, 90.3500")).text).toContain("Lakeside School");
     expect(hosts(calls)).toEqual(["overpass-api.de"]);
     vi.restoreAllMocks();
+  });
+
+  it("retries the mirror after a quick 504, the way it behaved live, and stops when its time is used", async () => {
+    // Seen from WSL on 2026-12-23: the mirror answered 504 in 1-2 s twice, then the full answer on the third try.
+    let mirrorTries = 0;
+    mockFetch([
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8193", lon: "90.4315", display_name: "Block D" }])],
+      ["POST https://overpass-api.de/api/interpreter", () => res("at capacity", 502)],
+      [
+        "POST https://maps.mail.ru/",
+        () => {
+          mirrorTries++;
+          now += 1_500; // a quick answer
+          return mirrorTries < 3 ? res("<html>504 Gateway Time-out</html>", 504) : res({ elements: ELEMENTS });
+        },
+      ],
+    ]);
+    expect((await placeCommand(deps, "Bashundhara Block D")).text).toContain("Lakeside School");
+    expect(mirrorTries).toBe(3);
+
+    // a mirror that keeps saying 504 is given up on inside its time, and the answer still comes back
+    resetSpatialSchema();
+    deps.DB = d1();
+    mirrorTries = 0;
+    mockFetch([
+      ["POST https://overpass-api.de/api/interpreter", () => res("at capacity", 502)],
+      [
+        "POST https://maps.mail.ru/",
+        () => {
+          mirrorTries++;
+          now += 1_500;
+          return res("<html>504</html>", 504);
+        },
+      ],
+    ]);
+    const start = now;
+    expect((await placeCommand(deps, "23.8193, 90.4315")).text).toContain("busy");
+    expect(mirrorTries).toBeGreaterThan(1);
+    expect(now - start).toBeLessThanOrEqual(OVERPASS_SOLO_MS);
   });
 
   it("/distance gives the straight line and the usual road range", async () => {
