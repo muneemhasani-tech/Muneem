@@ -224,6 +224,18 @@ async fn opening_rules_give_way_on_the_last_round_rather_than_lose_a_post() {
     assert!(out.issue_counts.get("same_opening").copied().unwrap_or(0) >= 1, "the slip is still counted for the lesson");
 }
 
+#[test]
+fn the_repair_prompt_spells_out_the_json_shape_and_a_bare_object_is_read() {
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
+    let r = rules();
+    let need = vec![(&r.platforms[0], 2usize)];
+    let msgs = posts::build_repair_prompt(&skill, &r, &need, &std::collections::BTreeMap::new(), &[], &std::collections::BTreeMap::new());
+    assert!(msgs[1].content.contains(r#"{"x":[{"topic":"3-6 word angle","text":"the post"}]}"#), "{}", msgs[1].content);
+    let p = posts::parse_output(r#"{"x": {"topic": "t", "text": "one post"}}"#).unwrap();
+    assert_eq!(p["x"], vec![("t".to_string(), "one post".to_string())]);
+}
+
 #[tokio::test]
 async fn run_daily_reports_shortfall_instead_of_hiding_it() {
     let (_d, reg) = installed();
