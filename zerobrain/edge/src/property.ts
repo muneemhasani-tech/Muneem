@@ -153,8 +153,9 @@ export async function costCommand(d: PropDeps, arg: string): Promise<Reply> {
   const lines = c.lines.map((l) => `• ${l.name}: ${taka(l.amount)}${l.note ? ` (${l.note})` : ""}`);
   const head = `🏠 Registering a ${p.developer ? "developer " : ""}${p.kind}${p.sqft ? ` of ${p.sqft.toLocaleString("en-IN")} sqft` : ""} at ${taka(p.price)}: about ${taka(c.total)} (${pct(c.share)}) for the buyer.`;
   const tail = [
-    "The seller usually pays the source (gain) tax, which depends on the area.",
-    changed ? `Rates as you set them on ${changed.slice(0, 10)}.` : "Rates are the 2026 defaults; your deed writer confirms them. /cost rates shows them.",
+    changed
+      ? `_The seller usually pays the source (gain) tax. Rates as you set them on ${changed.slice(0, 10)}._`
+      : "_The seller usually pays the source (gain) tax. Rates are the 2026 defaults; your deed writer confirms them. /cost rates shows them._",
   ];
   return { text: [head, "", ...lines, "", ...tail].join("\n") };
 }
@@ -222,7 +223,7 @@ export function emiCommand(arg: string): Reply {
       `• Total paid: ${taka(e.total)}`,
       `• Of that, interest: ${taka(e.interest)}`,
       "",
-      "Banks cap home loans at a share of the price and add fees; Islamic home finance uses rent instead of interest, with a similar monthly figure.",
+      "_Banks lend a share of the price and add fees. Islamic home finance uses rent instead of interest, with a similar monthly figure._",
     ].filter((x) => x !== null).join("\n"),
   };
 }
@@ -331,7 +332,7 @@ export function feeCommand(arg: string): Reply {
         `• Brokerage, 2%: ${taka(amount * 0.02)}`,
         `• Due diligence, 0.75%: ${taka(amount * 0.0075)}`,
       ];
-  lines.push("", "From your fee stack. VAT on the service is not included.");
+  lines.push("", "_From your fee stack. VAT on the service is not included._");
   return { text: lines.join("\n") };
 }
 
@@ -386,7 +387,7 @@ export function docsCommand(arg: string): Reply {
   const k = (words(arg.toLowerCase())[0] ?? "").replace(/^plot$/, "land").replace(/^(apartment|ready)$/, "flat").replace(/^(construction|under|new)$/, "building");
   const d = DOCS[k];
   if (!d) return { text: "Which kind? /docs land, /docs flat or /docs building (under construction)" };
-  return { text: [`📑 Papers to check: ${d.title}`, ...d.items.map((x, i) => `${i + 1}. ${x}`), "", "A general list: a property lawyer confirms each paper and its originals."].join("\n") };
+  return { text: [`📑 Papers to check: ${d.title}`, ...d.items.map((x, i) => `${i + 1}. ${x}`), "", "_A general list. A property lawyer confirms each paper and its originals._"].join("\n") };
 }
 
 // ---------- a listing post ----------
@@ -403,5 +404,5 @@ export async function listingCommand(d: PropDeps, arg: string): Promise<Reply> {
   if (facts.length > 800) return { text: "That's long for one listing: give the main facts in under 800 characters." };
   if (!d.write) return { text: "Writing listings isn't set up here." };
   const out = (await d.write(LISTING_SYSTEM, `Facts: ${facts}`)).trim();
-  return { text: out ? `${out}\n\n(Written from your facts only. Check each line before you post.)` : "No engine answered just now. Try again in a minute." };
+  return { text: out ? `${out}\n\n_Written from your facts only. Check each line before you post._` : "No engine answered just now. Try again in a minute." };
 }

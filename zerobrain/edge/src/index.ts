@@ -9,6 +9,7 @@
 //   questions itself (the free engines in engines.json, in the router's order) and holds commands, media and
 //   buttons for the laptop. Bigger asks become cloud jobs, done step by step by the cron (work.ts).
 
+import { look, lookMarkup, plainLook } from "./style";
 import {
   ALLOWED_UPDATES,
   FORWARD_REFUSAL,
@@ -259,11 +260,14 @@ async function tgCall(env: Env, method: string, body: unknown): Promise<Response
 
 /** Long replies go out as several messages (Telegram's limit is 4096 characters); nothing is cut off. */
 async function tgSend(env: Env, text: string, markup?: Markup): Promise<boolean> {
-  const parts = splitMessage(text, 4000);
+  const parts = splitMessage(text, 3600);
   for (const [i, part] of parts.entries()) {
     // buttons go under the last part
-    const extra = markup && i === parts.length - 1 ? { reply_markup: markup } : {};
-    const r = await tgCall(env, "sendMessage", { chat_id: Number(env.TELEGRAM_USER_ID), text: part, disable_web_page_preview: true, ...extra });
+    const extra = markup && i === parts.length - 1 ? { reply_markup: lookMarkup(markup) } : {};
+    const chat_id = Number(env.TELEGRAM_USER_ID);
+    // ZeroBrain's look (style.ts); if Telegram refuses the HTML, the same words go out without marks
+    let r = await tgCall(env, "sendMessage", { chat_id, text: look(part), parse_mode: "HTML", disable_web_page_preview: true, ...extra });
+    if (r.status === 400) r = await tgCall(env, "sendMessage", { chat_id, text: plainLook(part), disable_web_page_preview: true, ...extra });
     if (!r.ok) {
       console.log("telegram send failed", r.status);
       return false;
@@ -1135,7 +1139,7 @@ async function onFeedbackTap(env: Env, up: boolean, id: number, inc: Incoming, b
       await tgCall(env, "editMessageReplyMarkup", {
         chat_id: msg.chat?.id,
         message_id: msg.message_id,
-        reply_markup: { inline_keyboard: [[{ text: up ? "✅ 👍" : "👍", callback_data: `fb:+:${id}` }, { text: up ? "👎" : "✅ 👎", callback_data: `fb:-:${id}` }]] },
+        reply_markup: { inline_keyboard: [[{ text: up ? "✓ 👍" : "👍", callback_data: `fb:+:${id}` }, { text: up ? "👎" : "✓ 👎", callback_data: `fb:-:${id}` }]] },
       });
     } catch {
       /* the tick is cosmetic */

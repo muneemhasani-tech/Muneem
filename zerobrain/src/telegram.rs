@@ -298,7 +298,7 @@ pub fn approval_keyboard(text: &str) -> Option<Value> {
     let rows: Vec<Value> = ids
         .iter()
         .map(|id| {
-            let (a, d) = if one { ("✅ Approve".to_string(), "❌ Deny".to_string()) } else { (format!("✅ {id}"), format!("❌ {id}")) };
+            let (a, d) = if one { ("Approve".to_string(), "Deny".to_string()) } else { (format!("Approve {id}"), format!("Deny {id}")) };
             json!([{"text": a, "callback_data": format!("/approve {id}")}, {"text": d, "callback_data": format!("/deny {id}")}])
         })
         .collect();
@@ -315,7 +315,7 @@ impl Telegram {
             let html = crate::tgformat::to_html(&part);
             let mut body = json!({"chat_id": self.chat_id, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true});
             if let (true, Some(k)) = (i == last, &keyboard) {
-                body["reply_markup"] = k.clone();
+                body["reply_markup"] = crate::tgformat::look_markup(k);
             }
             let r = self.post_message(body.clone()).await?;
             if r.0.is_success() {
@@ -431,13 +431,13 @@ mod tests {
         let k = approval_keyboard(agent).unwrap();
         assert_eq!(k["inline_keyboard"][0][0]["callback_data"], "/approve CAP-4");
         assert_eq!(k["inline_keyboard"][0][1]["callback_data"], "/deny CAP-4");
-        assert_eq!(k["inline_keyboard"][0][0]["text"], "✅ Approve");
+        assert_eq!(k["inline_keyboard"][0][0]["text"], "Approve");
         let task = "🔐 why (T-12):\nWorkspace: x\n\n/approve T-12 to run exactly this, or /deny T-12.";
         assert_eq!(approval_ids(task), vec!["T-12"]);
         let two = format!("{agent}\n⏳ needs your approval: computer_run {{}}\n/approve CAP-5 | /deny CAP-5");
         let k = approval_keyboard(&two).unwrap();
         assert_eq!(k["inline_keyboard"].as_array().unwrap().len(), 2);
-        assert_eq!(k["inline_keyboard"][1][0]["text"], "✅ CAP-5");
+        assert_eq!(k["inline_keyboard"][1][0]["text"], "Approve CAP-5");
     }
 
     #[test]
