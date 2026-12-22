@@ -10,3 +10,11 @@ AGENT_MEMORY.archive.md
 docs/brain-sim/brain/
 docs/brain-sim/__pycache__/
 target-next/
+
+# video lessons: Claude's traces, finished sequences and recipes hold his file paths and project names
+desktop/premiere/traces/*
+desktop/premiere/refs/*
+desktop/premiere/recipes/*
+!desktop/premiere/*/README.md
+desktop/premiere/progress.json
+desktop/premiere/needs_claude.json

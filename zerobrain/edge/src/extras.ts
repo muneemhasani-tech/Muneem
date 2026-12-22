@@ -181,6 +181,8 @@ export type CloudCmd =
   | { op: "pins" }
   | { op: "map" }
   | { op: "tour"; arg: string }
+  /** video editing jobs for the Mac (video.ts) */
+  | { op: "edit"; arg: string }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
@@ -248,6 +250,9 @@ export function parseCloudCommand(text: string): CloudCmd | null {
     case "tour":
     case "tours":
       return { op: "tour", arg };
+    case "edit":
+    case "video":
+      return { op: "edit", arg };
     case "snooze": {
       const [n, ...rest] = arg.split(/\s+/);
       const id = Number((n ?? "").replace(/^#/, ""));

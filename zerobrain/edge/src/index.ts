@@ -129,6 +129,7 @@ import {
 } from "./buttons";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
+import { VIDEO_HELP, editCommand, onVideoDone, onVideoNext, videoKeyOk } from "./video";
 import { SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
 import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
 import { IgDeps, igCommand, igTick, rewriteIgEdit } from "./instagram";
@@ -173,6 +174,8 @@ export interface Env {
   MEDIA?: R2Bucket;
   TELEGRAM_API_BASE?: string; // tests point this at a mock
   LAPTOP_TIMEOUT_S?: string;
+  /** the Mac video worker's own key (desktop/premiere/worker.py); unset = /video/* is off */
+  VIDEO_KEY?: string;
   SWEEP_AFTER_S?: string;
   HANDED_GRACE_S?: string;
   MEM_TURN_DAYS?: string;
@@ -537,7 +540,7 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       return reply(inc.text, statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)));
     case "help": {
       // /start and /help also switch the tap menu on
-      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}\n\n${SPATIAL_HELP}`;
+      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}\n\n${SPATIAL_HELP}\n\n${VIDEO_HELP}`;
       const ok = await tgSend(env, text, MENU_KEYBOARD);
       if (ok) await logCloudReply(env, updateId, inc.text, text);
       return ok;
@@ -857,6 +860,8 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return mapExport(spatialDeps(env));
     case "tour":
       return tourCommand(spatialDeps(env), cmd.arg);
+    case "edit":
+      return editCommand({ DB: env.DB, now }, cmd.arg);
     case "schedule":
       return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":
@@ -1533,6 +1538,9 @@ export default {
     // public apply pages for open roles: no key, but rate limited and size limited
     if (url.pathname.startsWith("/apply/")) return onApply(req, hireDeps(env), url);
     if (url.pathname.startsWith("/tour/") && req.method === "GET") return onTour(env.DB, url);
+    if (url.pathname === "/video/next" && req.method === "POST") return videoKeyOk(req, env.VIDEO_KEY) ? onVideoNext({ DB: env.DB, now }) : unauthorized();
+    if (url.pathname === "/video/done" && req.method === "POST")
+      return videoKeyOk(req, env.VIDEO_KEY) ? onVideoDone(req, { DB: env.DB, now }, (t) => tgSend(env, t)) : unauthorized();
     // media links for scheduled posts (Meta fetches them at publish time)
     if (url.pathname.startsWith("/m/") && req.method === "GET") return serveMedia(env, url.pathname.slice(3));
     return new Response("not found", { status: 404 });

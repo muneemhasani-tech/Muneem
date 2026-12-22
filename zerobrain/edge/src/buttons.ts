@@ -56,6 +56,7 @@ export const MORE_KEYBOARD = kb([
   [cmdBtn("🧑‍💼 Hiring", "/hire")],
   [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗓 Post queue", "/queue")],
   [cmdBtn("📍 Pins and map", "/pins"), cmdBtn("🧊 3D tours", "/tour")],
+  [cmdBtn("🎬 Video edits", "/edit"), cmdBtn("🎬 Lesson scores", "/edit status")],
 ]);
 
 // ---------- one-line prompts ----------
