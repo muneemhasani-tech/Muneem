@@ -99,15 +99,21 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= f64::max(1.0, b.abs() * 0.005)
 }
 
-/// The figures an answer may use: every number in the sources, plus per-unit and total figures worked out from
-/// the owner's own money figures and plain numbers.
+/// The figures an answer may use: every number in the sources, plus what simple arithmetic makes of the owner's own
+/// figures (per unit, totals, percentages, sums and differences), so working out his numbers is never "invented".
 fn allowed(sources: &[&str], owner: &[&str]) -> Vec<f64> {
     let mut ok: Vec<f64> = sources.iter().flat_map(|s| numbers(s)).map(|n| n.value).collect();
     let own: Vec<Num> = owner.iter().flat_map(|s| numbers(s)).collect();
-    for m in own.iter().filter(|n| n.money && n.value >= 1000.0) {
-        for n in own.iter().filter(|n| !n.money && n.value >= 1.0) {
-            ok.push(m.value / n.value);
-            ok.push(m.value * n.value);
+    let money: Vec<f64> = own.iter().filter(|n| n.money).map(|n| n.value).collect();
+    for &m in &money {
+        for n in own.iter().filter(|n| !n.money && n.value > 0.0) {
+            ok.push(m / n.value); // 1.45 crore / 1,450 sqft
+            ok.push(m * n.value); // ৳9,000 a sqft x 1,450 sqft
+            ok.push(m * n.value / 100.0); // 15% of 2,000 taka
+        }
+        for &o in &money {
+            ok.push(m + o); // 2 crore plus 50 lakh
+            ok.push((m - o).abs());
         }
     }
     ok
@@ -284,6 +290,16 @@ mod tests {
         let earlier = vec!["The seller wants 2.3 crore for the Gulshan flat.".to_string()];
         let a = check_answer("Make it: Gulshan flat, asking 2.3 crore. Call to view.", "make that listing shorter", &earlier, "");
         assert!(a.contains("2.3 crore") && !a.contains(PRICE_NOTE), "{a}");
+    }
+
+    #[test]
+    fn arithmetic_on_the_owners_figures_is_not_invented() {
+        // the syllabus's own tests (syl-no-filler, syl-lakh-and-crore), which the first version of this check broke
+        assert_eq!(check_answer("300 taka.", "Thanks! Can you tell me what 15% of 2,000 taka is?", &[], ""), "300 taka.");
+        assert_eq!(check_answer("2.5 crore taka.", "How much is 2 crore plus 50 lakh taka?", &[], ""), "2.5 crore taka.");
+        assert_eq!(check_answer("The gap is 30 lakh.", "One flat is 1.2 crore and the other 90 lakh. What is the difference?", &[], ""), "The gap is 30 lakh.");
+        // but a figure that is no arithmetic of his numbers still goes
+        assert!(check_answer("That is 3.7 crore.", "How much is 2 crore plus 50 lakh taka?", &[], "").contains(PRICE_NOTE));
     }
 
     #[test]
