@@ -19,6 +19,8 @@ export interface LatLon {
 }
 export interface Place extends LatLon {
   name: string;
+  /** said under the name when the match is not quite what was asked (e.g. no result in the block typed) */
+  note?: string;
 }
 export interface SpatialDeps {
   DB: D1Database;
@@ -114,19 +116,51 @@ async function osmTurn(d: SpatialDeps) {
   await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('osm_last', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(String(d.now())).run();
 }
 
+// ---------- blocks ("Bashundhara Block D") ----------
+
+/** OpenStreetMap writes Dhaka's block names in Bangla too: "ব্লক ডি" is Block D. */
+const BANGLA_LETTER: Record<string, string> = {
+  A: "এ", B: "বি", C: "সি", D: "ডি", E: "ই", F: "এফ", G: "জি", H: "এইচ", I: "আই", J: "জে", K: "কে", L: "এল", M: "এম", N: "এন",
+};
+/** The block letter or number typed in a place name ("Block D", "block-c", "Blk 2"), or null. */
+export function blockOf(q: string): string | null {
+  const m = q.match(/\b(?:block|blk)[\s.-]*([a-z]|\d{1,2})\b/i);
+  return m ? m[1].toUpperCase() : null;
+}
+/** True when an address names that block, in English or in Bangla. */
+export function namesBlock(address: string, block: string): boolean {
+  if (new RegExp(`\\b(?:block|blk)[\\s.-]*${block}\\b`, "i").test(address)) return true;
+  const bn = BANGLA_LETTER[block];
+  // not followed by another Bangla letter, so "ব্লক এ" (A) does not match "ব্লক এফ" (F)
+  return !!bn && new RegExp(`ব্লক[\\s-]*${bn}(?![\\u0980-\\u09FF])`).test(address);
+}
+const AREA_TYPES = new Set(["quarter", "city_block", "neighbourhood", "suburb", "residential"]);
+/** From the search results, the one that is in the block typed, an area before a single building. */
+export function pickResult(results: any[], q: string): { hit: any; note?: string } {
+  const block = blockOf(q);
+  if (!block) return { hit: results[0] };
+  const inBlock = results.filter((r) => namesBlock(String(r?.display_name ?? ""), block));
+  const hit = inBlock.find((r) => AREA_TYPES.has(String(r?.addresstype ?? r?.type ?? ""))) ?? inBlock[0];
+  if (hit) return { hit };
+  return { hit: results[0], note: `I couldn't find Block ${block} itself on OpenStreetMap, so this is the closest match. Send latitude, longitude for an exact spot.` };
+}
+
 /** A place name to a point: Bangladesh first, then anywhere (he also works in London, Sydney and other cities). */
 export async function geocode(d: SpatialDeps, q: string): Promise<Place | null> {
   const point = parseLatLon(q);
   if (point) return { ...point, name: `${point.lat.toFixed(5)}, ${point.lon.toFixed(5)}` };
   await spatialSchema(d.DB);
-  const key = `geo:${q.trim().toLowerCase()}`;
+  // geo2: answers cached before block matching may be in the wrong block
+  const key = `geo2:${q.trim().toLowerCase()}`;
   const hit = await cacheGet(d.DB, key, d.now());
   if (hit) return hit;
+  const block = blockOf(q);
   for (const cc of ["bd", ""]) {
     await osmTurn(d);
     const u = new URL(NOMINATIM);
     u.searchParams.set("format", "jsonv2");
-    u.searchParams.set("limit", "1");
+    // a block name needs a few candidates: the block itself is often not the first result
+    u.searchParams.set("limit", block ? "10" : "1");
     u.searchParams.set("q", q.trim());
     if (cc) u.searchParams.set("countrycodes", cc);
     const r = await osmFetch(d, u.toString(), { headers: { "user-agent": USER_AGENT, accept: "application/json" } }, NOMINATIM_TIMEOUT_MS);
@@ -136,7 +170,9 @@ export async function geocode(d: SpatialDeps, q: string): Promise<Place | null> 
     }
     const j: any = await r.json();
     if (Array.isArray(j) && j.length) {
-      const p: Place = { lat: Number(j[0].lat), lon: Number(j[0].lon), name: shortName(String(j[0].display_name ?? q)) };
+      const pick = pickResult(j, q);
+      const p: Place = { lat: Number(pick.hit.lat), lon: Number(pick.hit.lon), name: shortName(String(pick.hit.display_name ?? q)) };
+      if (pick.note) p.note = pick.note;
       await cachePut(d.DB, key, p, d.now());
       return p;
     }
@@ -311,7 +347,9 @@ const singular = (label: string) =>
   ({ "Schools and colleges": "a school", "Hospitals and clinics": "a hospital or clinic", Mosques: "a mosque", "Markets and shops": "a market or shop", "Bus stops and stations": "a bus stop", Parks: "a park", "Banks and ATMs": "a bank or ATM" })[label] ?? label;
 
 export function placeText(place: Place, rows: Nearest[]): string {
-  const lines = [`📍 ${place.name} (${place.lat.toFixed(5)}, ${place.lon.toFixed(5)})`, `Within ${NEAR_RADIUS_M / 1000} km, straight-line distances:`];
+  const lines = [`📍 ${place.name} (${place.lat.toFixed(5)}, ${place.lon.toFixed(5)})`];
+  if (place.note) lines.push(`⚠️ ${place.note}`);
+  lines.push(`Within ${NEAR_RADIUS_M / 1000} km, straight-line distances:`);
   const missing: string[] = [];
   for (const r of rows) {
     if (!r.count || !r.nearest) {

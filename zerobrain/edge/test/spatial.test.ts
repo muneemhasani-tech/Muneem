@@ -3,6 +3,8 @@ import { d1 } from "./d1";
 import { bodyOf, mockFetch, res } from "./fetchmock";
 import {
   OSM_CREDIT,
+  blockOf,
+  namesBlock,
   OVERPASS_SKIP_MS,
   OVERPASS_SOLO_MS,
   OVERPASS_TIMEOUT_MS,
@@ -282,6 +284,48 @@ describe("OpenStreetMap lookups", () => {
     expect((await placeCommand(deps, "23.8193, 90.4315")).text).toContain("busy");
     expect(mirrorTries).toBeGreaterThan(1);
     expect(now - start).toBeLessThanOrEqual(OVERPASS_SOLO_MS);
+  });
+
+  it("prefers a result in the block typed (seen live: Block D matched a bank in Block B)", async () => {
+    // The real top results for "Bashundhara Block D" on 2026-12-23, shortened: two in Block B, then Block D ones.
+    const RESULTS = [
+      { lat: "23.81667", lon: "90.42942", addresstype: "building", display_name: "Korean school, Bashundhara R/A, Aftab Uddin Ahmed Road, ব্লক বি, কুড়িল, ঢাকা" },
+      { lat: "23.81292", lon: "90.42696", addresstype: "building", display_name: "Prime Bank Bashundhara Branch, Al Haj Abdus Sobhan Road, ব্লক বি, কুড়িল, ঢাকা" },
+      { lat: "23.81658", lon: "90.43606", addresstype: "building", display_name: "Bashundhara Eye Hospital, সড়ক নং ৫, ব্লক ডি, বসুন্ধরা" },
+      { lat: "23.81598", lon: "90.43326", addresstype: "quarter", display_name: "ব্লক ডি, বসুন্ধরা আবাসিক এলাকা, ঢাকা, ঢাকা বিভাগ" },
+    ];
+    const calls = mockFetch([["GET https://nominatim.openstreetmap.org/search", () => res(RESULTS)]]);
+    const p = await geocode(deps, "Bashundhara Block D");
+    expect(p).toEqual({ lat: 23.81598, lon: 90.43326, name: "ব্লক ডি, বসুন্ধরা আবাসিক এলাকা, ঢাকা" }); // the area, not the hospital
+    expect(calls[0].url).toContain("limit=10");
+    // without a block, one result is enough, as before
+    await geocode(deps, "Gulshan 2 circle");
+    expect(calls[1].url).toContain("limit=1&");
+  });
+
+  it("reads blocks in English and Bangla without mixing up similar letters", () => {
+    expect(blockOf("Bashundhara Block D")).toBe("D");
+    expect(blockOf("bashundhara block-c road 5")).toBe("C");
+    expect(blockOf("Mirpur blk 2")).toBe("2");
+    expect(blockOf("Gulshan 2 circle")).toBeNull();
+    expect(blockOf("Blockchain house")).toBeNull();
+    expect(namesBlock("Road 11, Block F, Banani", "F")).toBe(true);
+    expect(namesBlock("Road 11, Block F, Banani", "E")).toBe(false);
+    expect(namesBlock("ব্লক ডি, বসুন্ধরা", "D")).toBe(true);
+    expect(namesBlock("ব্লক বি, কুড়িল", "D")).toBe(false);
+    expect(namesBlock("ব্লক এফ, বসুন্ধরা", "A")).toBe(false); // এ (A) is the start of এফ (F)
+    expect(namesBlock("ব্লক এ, বসুন্ধরা", "A")).toBe(true);
+  });
+
+  it("says so when nothing is in the block typed, and still answers with the closest match", async () => {
+    mockFetch([
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.81292", lon: "90.42696", addresstype: "building", display_name: "Prime Bank, Abdus Sobhan Road, ব্লক বি, কুড়িল" }])],
+      ["POST https://overpass-api.de/api/interpreter", () => res({ elements: ELEMENTS })],
+    ]);
+    const out = await placeCommand(deps, "Bashundhara Block K");
+    expect(out.text).toContain("Prime Bank");
+    expect(out.text).toContain("couldn't find Block K itself");
+    expect(out.text).toContain("Lakeside School");
   });
 
   it("/distance gives the straight line and the usual road range", async () => {
