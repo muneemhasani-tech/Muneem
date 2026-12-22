@@ -328,8 +328,8 @@ mod tests {
         let q = "What would registration cost on a 1 crore flat?";
         let a = "Stamp duty 1.5% is BDT 1.5 lakh, the registration fee 1% is BDT 1 lakh, local tax 3% is BDT 3 lakh: about BDT 5.5 lakh in all.";
         let out = check_answer(a, q, &[], notes);
-        assert!(out.contains("BDT 1.5 lakh") && out.contains("BDT 3 lakh"), "{out}");
-        assert_eq!(out, a, "the 5.5 lakh total is the sum of the three supported figures");
+        // kept whole (the 5.5 lakh total is the sum of the three supported figures), plus the rate disclaimer
+        assert_eq!(out, format!("{a}\n\nRates can change. Verify before you pay."));
         // a total that is no sum of them still goes
         assert!(check_answer("Stamp duty 1.5% is BDT 1.5 lakh. In all about BDT 9 lakh.", q, &[], notes).contains(PRICE_NOTE));
     }
