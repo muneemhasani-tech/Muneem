@@ -206,6 +206,25 @@ async fn run_daily_repairs_failures_and_reports() {
 }
 
 #[tokio::test]
+async fn opening_rules_give_way_on_the_last_round_rather_than_lose_a_post() {
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
+    let mut first: serde_json::Value = serde_json::from_str(&good_json()).unwrap();
+    let opening = first["x"][0]["text"].as_str().unwrap().lines().next().unwrap().to_string();
+    // X post 1 copies post 0's opening; every repair round the model sends the same copy again
+    let copy = format!("{opening}\nSomething else entirely about kappa7 deeds.");
+    first["x"][1]["text"] = copy.clone().into();
+    let again = serde_json::json!({"x": [{"topic": "r", "text": copy}]}).to_string();
+    let llm = Scripted::new(vec![first.to_string(), again.clone(), again], "{}");
+    let out = posts::run_daily(&*llm, &skill, &rules(), &lessons, &log, day("2026-10-09")).await.unwrap();
+    assert!(out.shortfall.is_empty(), "{:?}", out.shortfall);
+    assert_eq!(out.accepted.len(), 13);
+    assert!(out.issue_counts.get("same_opening").copied().unwrap_or(0) >= 1, "the slip is still counted for the lesson");
+}
+
+#[tokio::test]
 async fn run_daily_reports_shortfall_instead_of_hiding_it() {
     let (_d, reg) = installed();
     let skill = reg.get("mra-written-posts").unwrap().clone();

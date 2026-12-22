@@ -619,7 +619,9 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
                 if dup {
                     issues.push(issue("repeat", "too similar to a recent or already accepted post"));
                 }
-                if issues.is_empty() {
+                // the opening rules are for variety, not worth a missing post: on the last round they give way
+                // (live, two runs came up 2-3 short on them)
+                if issues.is_empty() && round < rules.repair_rounds {
                     issues.extend(opening_issue(&post, &have));
                 }
                 if round == 0 {
