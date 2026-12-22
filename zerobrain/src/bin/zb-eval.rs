@@ -165,9 +165,9 @@ async fn main() -> Result<()> {
                 let tag = zerobrain::engines::TurnTag::new(zerobrain::engines::kind_of(&c.q, false), &reference);
                 let r = zerobrain::engines::with_turn(tag, agent.respond_or_delegate(&c.q, &ctx)).await;
                 let (verdict, answer) = match &r {
-                    // the same code-enforced wording rule the bot applies before replying
+                    // the same code-enforced rules the bot applies before replying (rate disclaimer, unchecked prices, listings)
                     Ok(Turn::Answer(s)) => {
-                        let s = zerobrain::brain::reference::with_rate_disclaimer(s);
+                        let s = zerobrain::brain::figures::check_answer(s, &c.q, &[], &ctx);
                         (score(c, &Turn::Answer(s.clone())), s)
                     }
                     Ok(t) => (score(c, t), "DELEGATE_TO_CLAUDE".to_string()),

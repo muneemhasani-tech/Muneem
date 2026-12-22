@@ -158,6 +158,12 @@ impl Agent {
         }
     }
 
+    /// The owner's earlier messages in the short history (for the code checks on an answer: a price he gave two
+    /// turns ago is his, not invented).
+    pub fn owner_turns(&self) -> Vec<String> {
+        self.history.lock().unwrap().iter().filter(|m| m.role == "user").map(|m| m.content.clone()).collect()
+    }
+
     /// Chat turn that may hand the request to Claude Code instead of answering (one model call, no triage).
     pub async fn respond_or_delegate(&self, user_text: &str, context: &str) -> Result<Turn> {
         self.turn(user_text, context, true).await

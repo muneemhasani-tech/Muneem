@@ -517,6 +517,20 @@ impl Daemon {
         }
     }
 
+    /// The code-enforced rules on a chat answer before the owner sees it: the rate disclaimer always; unchecked
+    /// prices and made-up listing details on anything that is not clearly about another venture.
+    fn checked_answer(&self, text: &str, ctx: &str, a: &str) -> String {
+        if crate::brain::ventures::get().is_other_than_mra(text) {
+            return crate::brain::reference::with_rate_disclaimer(a);
+        }
+        // the turn just answered is already in the history: its own message is passed separately
+        let mut earlier = self.agent.owner_turns();
+        if earlier.last().is_some_and(|m| m.starts_with(text)) {
+            earlier.pop();
+        }
+        crate::brain::figures::check_answer(a, text, &earlier, ctx)
+    }
+
     /// One model call: the agent answers, or replies with the hand-over marker and the owner's verbatim text
     /// becomes a Claude Code task (never an LLM rewrite).
     async fn do_self_or_delegate(&self, text: &str) {
@@ -526,7 +540,7 @@ impl Daemon {
         match r {
             Ok(crate::agent::Turn::Delegate) => match self.engine_work(text, &ctx, &tid).await {
                 Offload::Answered(a) => {
-                    let a = crate::brain::reference::with_rate_disclaimer(&a);
+                    let a = self.checked_answer(text, &ctx, &a);
                     self.agent.settle_handover(&a);
                     self.log_turn(&tid, text, &a, "answered by the engines", notes.as_ref());
                     self.share_turn(text, &a);
@@ -543,7 +557,7 @@ impl Daemon {
                 }
             },
             Ok(crate::agent::Turn::Answer(a)) if !a.is_empty() => {
-                let a = crate::brain::reference::with_rate_disclaimer(&a);
+                let a = self.checked_answer(text, &ctx, &a);
                 self.log_turn(&tid, text, &a, "answered", notes.as_ref());
                 self.share_turn(text, &a);
                 self.reply(&a).await
@@ -619,7 +633,7 @@ impl Daemon {
         let r = self.with_warmup(|| crate::engines::with_turn(tag.clone(), self.agent.respond(text, &ctx))).await;
         match r {
             Ok(a) if !a.is_empty() => {
-                let a = crate::brain::reference::with_rate_disclaimer(&a);
+                let a = self.checked_answer(text, &ctx, &a);
                 self.log_turn(&tid, text, &a, "answered", notes.as_ref());
                 self.share_turn(text, &a);
                 self.reply(&a).await
