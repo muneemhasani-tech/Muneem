@@ -141,8 +141,64 @@ describe("OpenStreetMap lookups", () => {
     mockFetch([
       ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8", lon: "90.4", display_name: "X" }])],
       ["POST https://overpass-api.de/api/interpreter", () => res("busy", 429)],
+      ["POST https://maps.mail.ru/", () => res("busy", 504)],
     ]);
     expect((await placeCommand(deps, "X")).text).toContain("busy");
+  });
+
+  it("/place falls back to the Overpass mirror when the main server is down or garbled", async () => {
+    // Seen live on 2026-12-22: overpass-api.de answered 521/522 while the mail.ru mirror worked.
+    const calls = mockFetch([
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8193", lon: "90.4315", display_name: "Block D, Bashundhara, Dhaka, Bangladesh" }])],
+      ["POST https://overpass-api.de/api/interpreter", () => res("<html>origin down</html>", 521)],
+      ["POST https://maps.mail.ru/osm/tools/overpass/api/interpreter", () => res({ elements: ELEMENTS })],
+    ]);
+    const out = await placeCommand(deps, "Bashundhara Block D");
+    expect(out.text).toContain("Schools and colleges: 2; nearest Lakeside School");
+    expect(calls.map((c) => c.url)).toEqual([
+      expect.stringContaining("nominatim"),
+      "https://overpass-api.de/api/interpreter",
+      "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    ]);
+    expect(calls[2].headers["user-agent"]).toBe(USER_AGENT);
+
+    // a 200 with an HTML error page is not an answer either
+    resetSpatialSchema();
+    deps.DB = d1();
+    mockFetch([
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8193", lon: "90.4315", display_name: "Block D" }])],
+      ["POST https://overpass-api.de/api/interpreter", () => res("<html>runtime error</html>", 200, { "content-type": "text/html" })],
+      ["POST https://maps.mail.ru/", () => res({ elements: ELEMENTS })],
+    ]);
+    expect((await placeCommand(deps, "Bashundhara Block D")).text).toContain("Lakeside School");
+  });
+
+  it("/place answers within the time limit when the map service never replies", async () => {
+    // Seen live: the map lookup hung and Telegram got no answer at all. A fetch that only ends when aborted.
+    let aborted = 0;
+    vi.stubGlobal("fetch", (_url: string, init: any = {}) =>
+      new Promise((_resolve, reject) => {
+        const signal: AbortSignal | undefined = init.signal;
+        if (!signal) return; // without a time limit this would hang forever and the test times out
+        signal.addEventListener("abort", () => {
+          aborted++;
+          reject(signal.reason ?? new DOMException("timed out", "TimeoutError"));
+        });
+      }),
+    );
+    deps.timeoutMs = 50;
+    const out = await placeCommand(deps, "Somewhere slow");
+    expect(out.text).toContain("slow right now");
+    expect(aborted).toBe(1);
+    const far = await distanceCommand(deps, "Somewhere slow | Elsewhere");
+    expect(far.text).toContain("slow right now");
+  });
+
+  it("/place calls a 5xx from the map service busy, not a bare number", async () => {
+    mockFetch([["GET https://nominatim.openstreetmap.org/search", () => res("origin down", 521)]]);
+    const out = await placeCommand(deps, "Bashundhara Block D");
+    expect(out.text).toContain("busy");
+    expect(out.text).not.toContain("521");
   });
 
   it("/distance gives the straight line and the usual road range", async () => {

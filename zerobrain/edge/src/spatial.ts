@@ -28,12 +28,16 @@ export interface SpatialDeps {
   /** where /tour pages are served (the Worker's own https address), or null when not known yet */
   base(): Promise<string | null>;
   sleep?(ms: number): Promise<void>;
+  /** overrides both map-service time limits (tests shorten them) */
+  timeoutMs?: number;
 }
 
 export const OSM_CREDIT = "Map data © OpenStreetMap contributors.";
 export const USER_AGENT = "ZeroBrain/1.0 (personal assistant bot; low volume)";
 const NOMINATIM = "https://nominatim.openstreetmap.org/search";
 const OVERPASS = "https://overpass-api.de/api/interpreter";
+/** Tried in order. The main server was down on 2026-12-22 while this mirror answered. */
+export const OVERPASS_SERVERS = [OVERPASS, "https://maps.mail.ru/osm/tools/overpass/api/interpreter"];
 const CACHE_MS = 30 * 86_400_000;
 export const NEAR_RADIUS_M = 1500;
 /** Walking: 5 km an hour, and streets run about 1.3 times the straight line. */
@@ -84,6 +88,24 @@ async function cacheGet(DB: D1Database, k: string, now: number): Promise<any | n
 async function cachePut(DB: D1Database, k: string, v: unknown, now: number) {
   await DB.prepare("INSERT INTO geo_cache (k, v, at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, at = excluded.at").bind(k, JSON.stringify(v), now).run();
 }
+// A hung map service once left /place with no reply at all: every lookup must finish inside the Worker's time
+// limit. Worst case is two geocodes plus two Overpass servers: 5 + 5 + 9 + 9 s plus the one-a-second waits.
+export const NOMINATIM_TIMEOUT_MS = 5_000;
+export const OVERPASS_TIMEOUT_MS = 9_000;
+const SLOW = "the map service is slow right now; try again in a minute";
+const BUSY = "the map service is busy; try again in a minute";
+const unavailable = (status: number) => status === 429 || status >= 500;
+
+async function osmFetch(d: SpatialDeps, url: string, init: RequestInit, ms: number): Promise<Response> {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(d.timeoutMs ?? ms) });
+  } catch (e) {
+    const name = (e as Error)?.name;
+    if (name === "TimeoutError" || name === "AbortError") throw new Error(SLOW);
+    throw e;
+  }
+}
+
 /** OSM asks for at most one request a second across all our lookups. */
 async function osmTurn(d: SpatialDeps) {
   const last = Number((await d.DB.prepare("SELECT v FROM kv WHERE k = 'osm_last'").first<{ v: string }>())?.v ?? 0);
@@ -107,8 +129,11 @@ export async function geocode(d: SpatialDeps, q: string): Promise<Place | null> 
     u.searchParams.set("limit", "1");
     u.searchParams.set("q", q.trim());
     if (cc) u.searchParams.set("countrycodes", cc);
-    const r = await fetch(u.toString(), { headers: { "user-agent": USER_AGENT, accept: "application/json" } });
-    if (!r.ok) throw new Error(`the map lookup answered ${r.status}`);
+    const r = await osmFetch(d, u.toString(), { headers: { "user-agent": USER_AGENT, accept: "application/json" } }, NOMINATIM_TIMEOUT_MS);
+    if (!r.ok) {
+      console.warn(`spatial: nominatim answered ${r.status}`);
+      throw new Error(unavailable(r.status) ? BUSY : `the map lookup answered ${r.status}`);
+    }
     const j: any = await r.json();
     if (Array.isArray(j) && j.length) {
       const p: Place = { lat: Number(j[0].lat), lon: Number(j[0].lon), name: shortName(String(j[0].display_name ?? q)) };
@@ -140,7 +165,7 @@ export const CATEGORIES: Category[] = [
 export function overpassQuery(p: LatLon, radiusM = NEAR_RADIUS_M): string {
   const a = `(around:${radiusM},${p.lat.toFixed(6)},${p.lon.toFixed(6)})`;
   return [
-    "[out:json][timeout:25];",
+    "[out:json][timeout:12];",
     "(",
     `nwr${a}[amenity~"^(school|college|university|kindergarten|hospital|clinic|doctors|marketplace|bus_station|bank|atm)$"];`,
     `nwr${a}[amenity=place_of_worship][religion=muslim];`,
@@ -176,6 +201,38 @@ export function summarise(p: LatLon, elements: any[]): Nearest[] {
   });
 }
 
+/** Asks each Overpass server in turn; a down, slow or garbled server moves on to the next. */
+async function overpassElements(d: SpatialDeps, query: string): Promise<any[]> {
+  let last: Error = new Error(BUSY);
+  for (const url of OVERPASS_SERVERS) {
+    try {
+      const r = await osmFetch(
+        d,
+        url,
+        { method: "POST", headers: { "user-agent": USER_AGENT, "content-type": "application/x-www-form-urlencoded" }, body: `data=${encodeURIComponent(query)}` },
+        OVERPASS_TIMEOUT_MS,
+      );
+      if (!r.ok) {
+        console.warn(`spatial: ${new URL(url).host} answered ${r.status}`);
+        last = new Error(unavailable(r.status) ? BUSY : `the map service answered ${r.status}`);
+        continue;
+      }
+      // some mirrors answer 200 with an HTML error page
+      const j: any = await r.json().catch(() => null);
+      if (!j || !Array.isArray(j.elements)) {
+        console.warn(`spatial: ${new URL(url).host} answered without elements`);
+        last = new Error(BUSY);
+        continue;
+      }
+      return j.elements;
+    } catch (e) {
+      console.warn(`spatial: ${new URL(url).host} failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
+      last = e instanceof Error ? e : new Error(String(e));
+    }
+  }
+  throw last;
+}
+
 export async function nearby(d: SpatialDeps, p: LatLon, radiusM = NEAR_RADIUS_M): Promise<Nearest[]> {
   await spatialSchema(d.DB);
   const key = `near:${p.lat.toFixed(4)},${p.lon.toFixed(4)},${radiusM}`;
@@ -184,14 +241,7 @@ export async function nearby(d: SpatialDeps, p: LatLon, radiusM = NEAR_RADIUS_M)
     hit ??
     (await (async () => {
       await osmTurn(d);
-      const r = await fetch(OVERPASS, {
-        method: "POST",
-        headers: { "user-agent": USER_AGENT, "content-type": "application/x-www-form-urlencoded" },
-        body: `data=${encodeURIComponent(overpassQuery(p, radiusM))}`,
-      });
-      if (!r.ok) throw new Error(r.status === 429 || r.status === 504 ? "the map service is busy; try again in a minute" : `the map service answered ${r.status}`);
-      const j: any = await r.json();
-      const els = Array.isArray(j?.elements) ? j.elements : [];
+      const els = await overpassElements(d, overpassQuery(p, radiusM));
       await cachePut(d.DB, key, els, d.now());
       return els;
     })());
