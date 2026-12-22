@@ -669,3 +669,19 @@ mod openings {
         assert_eq!(fix_currency("Bashundhara land is Bdt 60 lakh. bdt 9,000/sqft. Bdtx stays."), "Bashundhara land is BDT 60 lakh. BDT 9,000/sqft. Bdtx stays.");
     }
 }
+
+#[test]
+fn the_repair_prompt_names_the_openings_already_taken() {
+    use std::collections::BTreeMap;
+    use zerobrain::skills::posts::{opening_notes, Post, Rules};
+    let rules = Rules::from_params(&serde_json::json!({"brand": "MRA", "platforms": [{"key": "x", "label": "X", "count": 3, "max_chars": 280}]})).unwrap();
+    let mut have = BTreeMap::new();
+    have.insert("x".to_string(), vec![
+        Post { platform: "x".into(), topic: "a".into(), text: "Purbachal land is about BDT 76 lakh per katha. Check it.".into() },
+        Post { platform: "x".into(), topic: "b".into(), text: "Gulshan rent is BDT 40,000 a month. Read the lease.".into() },
+    ]);
+    let notes = opening_notes(&[(&rules.platforms[0], 1usize)], &have);
+    assert!(notes.contains("Openings already used today") && notes.contains("Purbachal land is about BDT 76 lakh per katha."), "{notes}");
+    assert!(notes.contains("X already has 2 posts opening with a price"), "{notes}");
+    assert_eq!(opening_notes(&[(&rules.platforms[0], 1usize)], &BTreeMap::new()), "");
+}

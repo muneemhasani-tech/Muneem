@@ -485,7 +485,7 @@ pub fn build_daily_prompt(skill: &Skill, rules: &Rules, avoid: &[String], winner
     vec![Message::new("system", &system), Message::new("user", &user)]
 }
 
-pub fn build_repair_prompt(skill: &Skill, rules: &Rules, need: &[(&Platform, usize)], failures: &BTreeMap<String, Vec<String>>, avoid: &[String]) -> Vec<Message> {
+pub fn build_repair_prompt(skill: &Skill, rules: &Rules, need: &[(&Platform, usize)], failures: &BTreeMap<String, Vec<String>>, avoid: &[String], accepted: &BTreeMap<String, Vec<Post>>) -> Vec<Message> {
     let mut user = String::from("Some drafts failed the rules. Write replacement posts ONLY for the platforms below, same JSON shape.\n\nRules:\n");
     user.push_str(&rules_text(rules));
     user.push('\n');
@@ -496,7 +496,25 @@ pub fn build_repair_prompt(skill: &Skill, rules: &Rules, need: &[(&Platform, usi
     if !avoid.is_empty() {
         user.push_str(&format!("Do not repeat: {}\n", avoid.join("; ")));
     }
+    user.push_str(&opening_notes(need, accepted));
     vec![Message::new("system", &crate::brain::context::clip_tokens(&skill.body, 1500)), Message::new("user", &user)]
+}
+
+/// For the repair round: the openings already taken and which platforms are out of price openings (without these the
+/// model cannot know; live, a run came up 2 short on same_opening).
+pub fn opening_notes(need: &[(&Platform, usize)], accepted: &BTreeMap<String, Vec<Post>>) -> String {
+    let mut user = String::new();
+    let used: Vec<String> = accepted.values().flatten().map(|p| opening(&p.text)).filter(|o| !o.is_empty()).collect();
+    if !used.is_empty() {
+        user.push_str(&format!("Openings already used today, start differently from all of these: {}\n", used.join(" | ")));
+    }
+    for (p, _) in need {
+        let priced = accepted.get(&p.key).map_or(0, |v| v.iter().filter(|x| crate::brain::figures::has_money(&opening(&x.text))).count());
+        if priced >= MONEY_OPENINGS {
+            user.push_str(&format!("{} already has {MONEY_OPENINGS} posts opening with a price: open these without one.\n", p.label));
+        }
+    }
+    user
 }
 
 pub fn parse_output(raw: &str) -> Result<BTreeMap<String, Vec<(String, String)>>> {
@@ -581,7 +599,7 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
         if need.is_empty() {
             break;
         }
-        let messages = if round == 0 { build_daily_prompt(skill, rules, &avoid, &winners, &lesson_texts) } else { build_repair_prompt(skill, rules, &need, &failures, &avoid) };
+        let messages = if round == 0 { build_daily_prompt(skill, rules, &avoid, &winners, &lesson_texts) } else { build_repair_prompt(skill, rules, &need, &failures, &avoid, &have) };
         let reply = match llm.chat(ChatRequest { messages, tools: vec![], json_mode: true }).await {
             Ok(r) => r,
             Err(e) if round == 0 => return Err(anyhow!("Fast Brain unavailable: {}", crate::llm::plain_error(&e))),
