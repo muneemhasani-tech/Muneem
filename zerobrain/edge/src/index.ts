@@ -9,6 +9,7 @@
 //   questions itself (the free engines in engines.json, in the router's order) and holds commands, media and
 //   buttons for the laptop. Bigger asks become cloud jobs, done step by step by the cron (work.ts).
 
+import { checkAnswer } from "./figures";
 import {
   ALLOWED_UPDATES,
   FORWARD_REFUSAL,
@@ -566,8 +567,10 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
         }
         const ctx = await memoryContext(env, inc.text);
         const used = await lessonsFor(env, inc.text);
-        const a = await ask(env, buildMessages(withLessons(edgeSystem(inc.text, ctx.facts), used), ctx.turns, inc.text), start, { kind });
-        const out = a.text;
+        const system = withLessons(edgeSystem(inc.text, ctx.facts), used);
+        const a = await ask(env, buildMessages(system, ctx.turns, inc.text), start, { kind });
+        // a held reply is passed on as it is; any other answer gets the code checks (no unchecked prices, no hidden plan)
+        const out = isHoldReply(a.text) ? a.text : checkAnswer(a.text, inc.text, ctx.turns.filter((t) => t.role !== "assistant").map((t) => t.text), system);
         if (isHoldReply(out)) {
           console.log("model chose HOLD");
           return hold();
@@ -923,8 +926,11 @@ function learnDeps(env: Env): LearnDeps {
     teacher: (messages, temperature) => askTeacher(env, messages, temperature),
     student: async (q, lessons, engine) => {
       const ctx = await memoryContext(env, q);
-      const a = await ask(env, buildMessages(withLessons(edgeSystem(q, ctx.facts), lessons), [], q), now(), { kind: kindOf(q, false), first: engine ?? null });
-      return { text: a.text, held: isHoldReply(a.text), row: a.row };
+      const system = withLessons(edgeSystem(q, ctx.facts), lessons);
+      const a = await ask(env, buildMessages(system, [], q), now(), { kind: kindOf(q, false), first: engine ?? null });
+      const held = isHoldReply(a.text);
+      // tested the way he is answered: with the same code checks
+      return { text: held ? a.text : checkAnswer(a.text, q, [], system), held, row: a.row };
     },
     testEngine: (q) => leastJudged(env, env.DB, kindOf(q, false), now(), dayStart(env)),
     markTest: async (row, pass) => {
