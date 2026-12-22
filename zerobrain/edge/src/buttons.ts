@@ -57,11 +57,20 @@ export const MORE_KEYBOARD = kb([
   [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗓 Post queue", "/queue")],
   [cmdBtn("📍 Pins and map", "/pins"), cmdBtn("🧊 3D tours", "/tour")],
   [cmdBtn("🎬 Video edits", "/edit"), cmdBtn("🎬 Lesson scores", "/edit status")],
+  [cmdBtn("🏠 Property tools", "/property")],
+]);
+
+export const PROPERTY_KEYBOARD = kb([
+  [promptBtn("🧾 Registration cost", "cost"), promptBtn("🏦 Loan payment", "emi")],
+  [promptBtn("📈 Rental yield", "yield"), promptBtn("📏 Price per unit", "rate")],
+  [promptBtn("📐 Convert area", "units"), promptBtn("💼 MRA fee", "fee")],
+  [cmdBtn("📑 Land papers", "/docs land"), cmdBtn("📑 Flat papers", "/docs flat"), cmdBtn("📑 Building", "/docs building")],
+  [promptBtn("✍️ Write a listing", "listing"), cmdBtn("📍 Nearby places", "/place")],
 ]);
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "✍️ What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "🔎 What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -72,6 +81,13 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
     command: "/hire card",
     placeholder: "must: has sold property; visits sites | nice: drives",
   },
+  cost: { text: "🧾 Reply with the deed value and the kind, for example: 1.2cr flat 1450 sqft developer (or: 85 lakh land union)", command: "/cost", placeholder: "1.2cr flat 1450 sqft developer" },
+  emi: { text: "🏦 Reply with the price, the yearly rate and the years, for example: 80 lakh 11% 20y down 20%", command: "/emi", placeholder: "80 lakh 11% 20y down 20%" },
+  yield: { text: "📈 Reply with the price and the monthly rent, for example: 1.2cr 45k service 5k vacant 1", command: "/yield", placeholder: "1.2cr 45k service 5k" },
+  rate: { text: "📏 Reply with the price, the size and the area, for example: 1.2cr 1450 sqft bashundhara", command: "/rate", placeholder: "3.8cr 5 katha purbachal" },
+  units: { text: "📐 Reply with a number and a unit, for example: 5 katha", command: "/units", placeholder: "5 katha" },
+  fee: { text: "💼 Reply with the deal value, for example: 1.2cr (add nrb for the NRB bundle)", command: "/fee", placeholder: "1.2cr" },
+  listing: { text: "✍️ Reply with the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing", command: "/listing", placeholder: "3 bed, Block D, 1,650 sqft, 1.4cr" },
   evaladd: { text: "➕ Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;

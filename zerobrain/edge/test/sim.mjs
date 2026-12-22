@@ -342,6 +342,18 @@ check("🎓 with the laptop off says it catches up later", f.length === 1 && f[0
 const hb1 = await (await beat(0)).json(), hb2 = await (await beat(0)).json();
 check("the laptop hears the 🎓 tap once, on its next heartbeat", hb1.teach === true && hb2.teach === false);
 
+// property tools answer in the cloud, laptop on or off
+await tap("c:/property"); f = await settleFull();
+check("🏠 Property tools opens its buttons", f.length === 1 && btns(f[0]).includes("p:cost") && btns(f[0]).includes("c:/docs land"), JSON.stringify(f));
+await hook(msg("/cost 1cr flat 1500 sqft developer")); f = await settleFull();
+check("/cost adds up a flat's registration", f.length === 1 && f[0].text.includes("৳7.7 lakh (7.7%)"), JSON.stringify(f));
+await hook(msg("/units 5 katha")); f = await settleFull();
+check("/units converts katha", f.length === 1 && f[0].text.includes("3,600 sqft"), JSON.stringify(f));
+await tap("p:emi"); f = await settleFull();
+check("🏦 asks for the loan with a reply box", f.length === 1 && f[0].markup?.force_reply === true, JSON.stringify(f));
+await hook(msg("80 lakh 11% 20y down 20%", 42, 42, { reply_to_message: { message_id: 1, from: { id: 1, is_bot: true }, text: f[0]?.text ?? "" } })); f = await settleFull();
+check("a reply to the loan box works out the payment", f.length === 1 && f[0].text.startsWith("🏦 ৳66,"), JSON.stringify(f));
+
 await pull(0); // the laptop polls again (the test run above took longer than LAPTOP_TIMEOUT_S)
 const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
 check("/health with the key", h.ok === true && h.laptop_online === true /* the 🎓 check just sent a heartbeat */ && typeof h.sweep_at_ms === "number" && typeof h.brain_seen_ms === "number", JSON.stringify(h));

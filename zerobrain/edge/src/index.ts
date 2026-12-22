@@ -112,6 +112,7 @@ import {
   MENU_KEYBOARD,
   MENU_TEXT,
   MORE_KEYBOARD,
+  PROPERTY_KEYBOARD,
   Markup,
   PROMPTS,
   evalListButtons,
@@ -129,6 +130,7 @@ import {
 } from "./buttons";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
+import { PROPERTY_HELP, costCommand, docsCommand, emiCommand, feeCommand, listingCommand, rateCommand, unitsCommand, yieldCommand, type PropDeps } from "./property";
 import { VIDEO_HELP, editCommand, onVideoDone, onVideoNext, videoKeyOk } from "./video";
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS, SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
 import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
@@ -540,7 +542,7 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       return reply(inc.text, statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)));
     case "help": {
       // /start and /help also switch the tap menu on
-      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}\n\n${SPATIAL_HELP}\n\n${VIDEO_HELP}`;
+      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}\n\n${SPATIAL_HELP}\n\n${PROPERTY_HELP}\n\n${VIDEO_HELP}`;
       const ok = await tgSend(env, text, MENU_KEYBOARD);
       if (ok) await logCloudReply(env, updateId, inc.text, text);
       return ok;
@@ -862,6 +864,24 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return tourCommand(spatialDeps(env), cmd.arg);
     case "edit":
       return editCommand({ DB: env.DB, now }, cmd.arg);
+    case "property":
+      return { text: PROPERTY_HELP, markup: PROPERTY_KEYBOARD };
+    case "cost":
+      return costCommand(propDeps(env), cmd.arg);
+    case "emi":
+      return emiCommand(cmd.arg);
+    case "yield":
+      return yieldCommand(cmd.arg);
+    case "units":
+      return unitsCommand(cmd.arg);
+    case "rate":
+      return rateCommand(cmd.arg);
+    case "fee":
+      return feeCommand(cmd.arg);
+    case "docs":
+      return docsCommand(cmd.arg);
+    case "listing":
+      return listingCommand(propDeps(env), cmd.arg);
     case "schedule":
       return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":
@@ -1276,6 +1296,14 @@ function spatialDeps(env: Env): SpatialDeps {
           { kind: "vision", budgetMs: FLOORPLAN_BUDGET_MS, perCallMs: FLOORPLAN_CALL_MS },
         )
       ).text,
+  };
+}
+
+function propDeps(env: Env): PropDeps {
+  return {
+    DB: env.DB,
+    now,
+    write: async (system, prompt) => (await ask(env, [{ role: "system", content: system }, { role: "user", content: prompt }], now(), { kind: "write" })).text,
   };
 }
 

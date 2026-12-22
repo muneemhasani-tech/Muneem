@@ -183,6 +183,16 @@ export type CloudCmd =
   | { op: "tour"; arg: string }
   /** video editing jobs for the Mac (video.ts) */
   | { op: "edit"; arg: string }
+  /** property tools (property.ts) */
+  | { op: "property" }
+  | { op: "cost"; arg: string }
+  | { op: "emi"; arg: string }
+  | { op: "yield"; arg: string }
+  | { op: "units"; arg: string }
+  | { op: "rate"; arg: string }
+  | { op: "fee"; arg: string }
+  | { op: "docs"; arg: string }
+  | { op: "listing"; arg: string }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
@@ -253,6 +263,31 @@ export function parseCloudCommand(text: string): CloudCmd | null {
     case "edit":
     case "video":
       return { op: "edit", arg };
+    case "property":
+    case "realestate":
+      return { op: "property" };
+    case "cost":
+    case "regcost":
+      return { op: "cost", arg };
+    case "emi":
+    case "loan":
+      return { op: "emi", arg };
+    case "yield":
+      return { op: "yield", arg };
+    case "units":
+    case "convert":
+      return { op: "units", arg };
+    case "rate":
+    case "persqft":
+      return { op: "rate", arg };
+    case "fee":
+    case "fees":
+      return { op: "fee", arg };
+    case "docs":
+    case "papers":
+      return { op: "docs", arg };
+    case "listing":
+      return { op: "listing", arg };
     case "snooze": {
       const [n, ...rest] = arg.split(/\s+/);
       const id = Number((n ?? "").replace(/^#/, ""));
