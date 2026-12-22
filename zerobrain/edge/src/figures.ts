@@ -69,8 +69,10 @@ function allowed(sources: string[], owner: string[]): number[] {
   const ok = sources.flatMap((s) => numbers(s).map((n) => n.value));
   const own = owner.flatMap((s) => numbers(s));
   const money = own.filter((n) => n.money).map((n) => n.value);
+  // his money figures with plain numbers from anywhere he or the notes gave (his 1 crore at the notes' 1.5%)
+  const plain = sources.flatMap((s) => numbers(s)).filter((n) => !n.money && n.value > 0);
   for (const m of money) {
-    for (const n of own.filter((x) => !x.money && x.value > 0)) ok.push(m / n.value, m * n.value, (m * n.value) / 100);
+    for (const n of plain) ok.push(m / n.value, m * n.value, (m * n.value) / 100);
     for (const o of money) ok.push(m + o, Math.abs(m - o));
   }
   return ok;
@@ -84,6 +86,15 @@ function sentences(line: string): string[] {
 /** Drops each sentence carrying a money figure the sources do not support; adds the note when anything went. */
 export function guardPrices(answer: string, sources: string[], owner: string[]): { text: string; dropped: boolean } {
   const ok = allowed(sources, owner);
+  // a total of figures the answer itself supports is supported too ("about 5.5 lakh in all")
+  const backed: number[] = [];
+  for (const n of numbers(answer)) {
+    if (n.money && ok.some((a) => close(n.value, a)) && !backed.some((b) => close(b, n.value)) && backed.length < 10) backed.push(n.value);
+  }
+  for (let mask = 1; mask < 1 << backed.length; mask++) {
+    const picked = backed.filter((_, i) => mask & (1 << i));
+    if (picked.length >= 2) ok.push(picked.reduce((x, y) => x + y, 0));
+  }
   const bad = (s: string) => numbers(s).some((n) => n.money && !ok.some((a) => close(n.value, a)));
   let dropped = false;
   const lines: string[] = [];

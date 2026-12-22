@@ -36,6 +36,14 @@ describe("cloud price check", () => {
     expect(checkAnswer("Gulshan flat, asking 2.3 crore.", "make it shorter", ["The seller wants 2.3 crore for the Gulshan flat."], "")).toBe("Gulshan flat, asking 2.3 crore.");
   });
 
+  it("his figure at a rate from the notes, and totals of supported figures", () => {
+    const notes = "Registration costs: stamp duty 1.5%, registration fee 1%, local government tax 3%.";
+    const q = "What would registration cost on a 1 crore flat?";
+    const a = "Stamp duty 1.5% is BDT 1.5 lakh, the registration fee 1% is BDT 1 lakh, local tax 3% is BDT 3 lakh: about BDT 5.5 lakh in all.";
+    expect(checkAnswer(a, q, [], notes)).toBe(a);
+    expect(checkAnswer("Stamp duty 1.5% is BDT 1.5 lakh. In all about BDT 9 lakh.", q, [], notes)).toContain(PRICE_NOTE);
+  });
+
   it("an answer that was only a made-up price becomes the note; plain answers stay exactly", () => {
     expect(checkAnswer("Around ৳3 crore.", "price of a Gulshan plot?", [], "")).toBe(PRICE_NOTE);
     const t = "10:00 UTC is 16:00 (4:00 PM) in Dhaka (UTC+6).";

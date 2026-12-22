@@ -110,8 +110,11 @@ fn allowed(sources: &[&str], owner: &[&str]) -> Vec<f64> {
     let mut ok: Vec<f64> = sources.iter().flat_map(|s| numbers(s)).map(|n| n.value).collect();
     let own: Vec<Num> = owner.iter().flat_map(|s| numbers(s)).collect();
     let money: Vec<f64> = own.iter().filter(|n| n.money).map(|n| n.value).collect();
+    // his money figures with plain numbers from anywhere he or the notes gave (registration on his 1 crore at the
+    // notes' 1.5% is 1.5 lakh)
+    let plain: Vec<Num> = sources.iter().flat_map(|s| numbers(s)).filter(|n| !n.money && n.value > 0.0).collect();
     for &m in &money {
-        for n in own.iter().filter(|n| !n.money && n.value > 0.0) {
+        for n in plain.iter().chain(own.iter().filter(|n| !n.money && n.value > 0.0)) {
             ok.push(m / n.value); // 1.45 crore / 1,450 sqft
             ok.push(m * n.value); // ৳9,000 a sqft x 1,450 sqft
             ok.push(m * n.value / 100.0); // 15% of 2,000 taka
@@ -145,7 +148,19 @@ fn sentences(line: &str) -> Vec<&str> {
 /// Drops every sentence that carries a money figure the sources do not support. Returns the answer and whether
 /// anything was dropped (the price note is then added).
 pub fn guard_prices(answer: &str, sources: &[&str], owner: &[&str]) -> (String, bool) {
-    let ok = allowed(sources, owner);
+    let mut ok = allowed(sources, owner);
+    // a total of figures the answer itself supports is supported too ("about 5.5 lakh in all")
+    let mut backed: Vec<f64> = Vec::new();
+    for n in numbers(answer).into_iter().filter(|n| n.money && ok.iter().any(|&a| close(n.value, a))) {
+        if !backed.iter().any(|&b| close(b, n.value)) && backed.len() < 10 {
+            backed.push(n.value);
+        }
+    }
+    for mask in 1u32..(1 << backed.len()) {
+        if mask.count_ones() >= 2 {
+            ok.push((0..backed.len()).filter(|i| mask & (1 << i) != 0).map(|i| backed[i]).sum());
+        }
+    }
     let bad = |s: &str| numbers(s).iter().any(|n| n.money && !ok.iter().any(|&a| close(n.value, a)));
     let mut dropped = false;
     let mut lines = Vec::new();
@@ -305,6 +320,18 @@ mod tests {
         assert_eq!(check_answer("The gap is 30 lakh.", "One flat is 1.2 crore and the other 90 lakh. What is the difference?", &[], ""), "The gap is 30 lakh.");
         // but a figure that is no arithmetic of his numbers still goes
         assert!(check_answer("That is 3.7 crore.", "How much is 2 crore plus 50 lakh taka?", &[], "").contains(PRICE_NOTE));
+    }
+
+    #[test]
+    fn his_figure_at_a_rate_from_the_notes_is_arithmetic() {
+        let notes = "Registration costs: stamp duty 1.5%, registration fee 1%, local government tax 3%.";
+        let q = "What would registration cost on a 1 crore flat?";
+        let a = "Stamp duty 1.5% is BDT 1.5 lakh, the registration fee 1% is BDT 1 lakh, local tax 3% is BDT 3 lakh: about BDT 5.5 lakh in all.";
+        let out = check_answer(a, q, &[], notes);
+        assert!(out.contains("BDT 1.5 lakh") && out.contains("BDT 3 lakh"), "{out}");
+        assert_eq!(out, a, "the 5.5 lakh total is the sum of the three supported figures");
+        // a total that is no sum of them still goes
+        assert!(check_answer("Stamp duty 1.5% is BDT 1.5 lakh. In all about BDT 9 lakh.", q, &[], notes).contains(PRICE_NOTE));
     }
 
     #[test]
