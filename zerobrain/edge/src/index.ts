@@ -129,6 +129,7 @@ import {
 } from "./buttons";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
+import { SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
 import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
 import { IgDeps, igCommand, igTick, rewriteIgEdit } from "./instagram";
 import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
@@ -536,7 +537,7 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       return reply(inc.text, statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)));
     case "help": {
       // /start and /help also switch the tap menu on
-      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}`;
+      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}\n\n${SPATIAL_HELP}`;
       const ok = await tgSend(env, text, MENU_KEYBOARD);
       if (ok) await logCloudReply(env, updateId, inc.text, text);
       return ok;
@@ -675,6 +676,7 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
     if (!f) throw new Error("no file in the message");
     if (kind === "photo") {
       const bytes = await tgFile(env, f, MAX_PHOTO_BYTES);
+      if (isFloorPlanCaption(caption)) return await floorPlanAnswer(spatialDeps(env), toBase64(bytes));
       return `🖼 ${await askAboutPhoto(env, caption.trim() || PHOTO_DEFAULT_Q, bytes, start)}`;
     }
     const bytes = await tgFile(env, f, MAX_DOC_BYTES);
@@ -843,6 +845,18 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return igCommand(igDeps(env), cmd.arg, inc.edited);
     case "queue":
       return queueCommand(schedDeps(env), cmd.arg);
+    case "place":
+      return placeCommand(spatialDeps(env), cmd.arg);
+    case "distance":
+      return distanceCommand(spatialDeps(env), cmd.arg);
+    case "pin":
+      return pinCommand(spatialDeps(env), cmd.arg);
+    case "pins":
+      return pinsList(spatialDeps(env));
+    case "map":
+      return mapExport(spatialDeps(env));
+    case "tour":
+      return tourCommand(spatialDeps(env), cmd.arg);
     case "schedule":
       return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":
@@ -1239,6 +1253,27 @@ async function laptopAlerts(env: Env) {
 
 // ---------- hiring (hiring.ts) ----------
 
+/** Places, maps, floor plans and 3D tours (spatial.ts). */
+function spatialDeps(env: Env): SpatialDeps {
+  return {
+    DB: env.DB,
+    now,
+    base: async () => (await kvGet(env, "public_base")) ?? null,
+    vision: async (system, question, b64) =>
+      (
+        await ask(
+          env,
+          [
+            { role: "system", content: system },
+            { role: "user", content: [{ type: "text", text: question }, { type: "image_url", image_url: { url: `data:image/jpeg;base64,${b64}` } }] },
+          ],
+          now(),
+          { kind: "vision", budgetMs: ANSWER_BUDGET_MS - FALLBACK_RESERVE_MS },
+        )
+      ).text,
+  };
+}
+
 function hireDeps(env: Env): HireDeps {
   return { env, now, off: tzOff(env), dayStart: () => dayStart(env), send: (t, m) => tgSend(env, t, m), salt: env.EDGE_KEY, digestHour: Number(env.BRIEF_HOUR || BRIEF_HOUR_DEFAULT) };
 }
@@ -1497,6 +1532,7 @@ export default {
     }
     // public apply pages for open roles: no key, but rate limited and size limited
     if (url.pathname.startsWith("/apply/")) return onApply(req, hireDeps(env), url);
+    if (url.pathname.startsWith("/tour/") && req.method === "GET") return onTour(env.DB, url);
     // media links for scheduled posts (Meta fetches them at publish time)
     if (url.pathname.startsWith("/m/") && req.method === "GET") return serveMedia(env, url.pathname.slice(3));
     return new Response("not found", { status: 404 });

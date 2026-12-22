@@ -235,7 +235,7 @@ const rows = async () => (await DB.prepare("SELECT engine, kind, in_tok, out_tok
 
 describe("asking the engines in router order", () => {
   it("falls through on errors, writes a row per call, and the answering row carries the ref and real token counts", async () => {
-    stubFetch({ "gemini-3.5-flash-lite": () => new Response("busy", { status: 503 }), "gemini-3.8-flash": () => new Response("{}", { status: 429 }) });
+    stubFetch({ "gemini-3.5-flash-lite": () => new Response("busy", { status: 503 }), "gemini-3.8-flash": () => new Response(JSON.stringify({ error: { message: "Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel-FreeTier" } }), { status: 429 }) });
     const ai = { run: vi.fn(async () => ({ response: "hello from workers ai", usage: { prompt_tokens: 11, completion_tokens: 3 } })) };
     const env = { DB, LLM_API_KEY: "k", BACKUP_LLM_API_KEY: "z", AI: ai };
     const a = await askEngines(env, [{ role: "user", content: "hi there" }], { kind: "chat", ref: "9" });
@@ -521,3 +521,20 @@ describe("router vectors for the laptop", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(JSON.parse(JSON.stringify(v)));
   });
 });
+
+describe("429s: a day's quota and a per-minute limit are not the same", () => {
+  it("only a used-up daily quota drops an engine for an hour; a per-minute 429 pauses it for 2 minutes", async () => {
+    const { errOf, RATE_PAUSE_MS } = await import("../src/engines");
+    expect(errOf(429, '{"error":{"message":"Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel-FreeTier"}}')).toBe("quota");
+    expect(errOf(429, '{"error":{"message":"Resource has been exhausted (e.g. check quota). requests per minute"}}')).toBe("rate");
+    expect(errOf(429, "")).toBe("rate");
+    expect(errOf(503)).toBe("http5xx");
+    expect(RATE_PAUSE_MS).toBe(120_000);
+    const engines = [{ id: "a", daily_requests: 100, strengths: [], vision: false }, { id: "b", daily_requests: 100, strengths: [], vision: false }];
+    const base = { pass: 0, fail: 0, callsToday: 0, medianMs: null, quotaErrLastHour: false };
+    expect(routeOrder(engines, "chat", { a: { ...base, rateErrRecent: true } }, ROUTER)).toEqual(["b"]);
+    expect(routeOrder(engines, "chat", { a: { ...base, quotaErrLastHour: true } }, ROUTER)).toEqual(["b"]);
+    expect(routeOrder(engines, "chat", { a: base }, ROUTER)).toEqual(["a", "b"]);
+  });
+});
+

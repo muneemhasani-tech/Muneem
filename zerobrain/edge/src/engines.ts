@@ -9,7 +9,7 @@
 import enginesJson from "../../engines.json";
 
 export type Kind = "chat" | "lookup" | "plan" | "write" | "code" | "long" | "vision" | "bangla" | "verify";
-export type ErrClass = "" | "quota" | "timeout" | "http5xx" | "http4xx" | "empty" | "network";
+export type ErrClass = "" | "quota" | "rate" | "timeout" | "http5xx" | "http4xx" | "empty" | "network";
 export type Why = "thumb" | "fix" | "test" | "verify";
 export type Msg = { role: string; content: string | Array<Record<string, unknown>> };
 
@@ -48,6 +48,8 @@ export interface EngStat {
   callsToday: number; // every call today (ok or not), any kind
   medianMs: number | null; // median ms of its last 20 ok calls, any kind
   quotaErrLastHour: boolean;
+  /** a per-minute limit hit in the last 2 minutes: dropped briefly, not for an hour */
+  rateErrRecent?: boolean;
 }
 
 export const ENGINES: EngineSpec[] = (enginesJson as any).engines;
@@ -141,7 +143,7 @@ export function routeOrder(engines: Array<Pick<EngineSpec, "id" | "daily_request
   const S = (id: string) => stats[id] ?? NO_STAT;
   const fit = engines.filter((e) => kind !== "vision" || e.vision);
   const N = fit.reduce((a, e) => a + S(e.id).pass + S(e.id).fail, 0);
-  const left = fit.map((e, i) => ({ e, i, s: S(e.id) })).filter(({ e, s }) => s.callsToday / Math.max(1, e.daily_requests) < router.quota_stop && !s.quotaErrLastHour);
+  const left = fit.map((e, i) => ({ e, i, s: S(e.id) })).filter(({ e, s }) => s.callsToday / Math.max(1, e.daily_requests) < router.quota_stop && !s.quotaErrLastHour && !s.rateErrRecent);
   if (!router.learned_kinds.includes(kind)) return left.map((x) => x.e.id);
   return left
     .map((x) => ({ ...x, score: scoreEngine(x.e, kind, x.s, N, router) }))
@@ -235,6 +237,8 @@ export async function engineStats(DB: D1Database, kind: string, nowMs: number, w
   for (const r of today.results) get(r.engine).callsToday = Number(r.n) || 0;
   const quota = await DB.prepare("SELECT DISTINCT engine FROM eng_calls WHERE err = 'quota' AND at >= ?").bind(nowMs - 3_600_000).all<{ engine: string }>();
   for (const r of quota.results) get(r.engine).quotaErrLastHour = true;
+  const rate = await DB.prepare("SELECT DISTINCT engine FROM eng_calls WHERE err = 'rate' AND at >= ?").bind(nowMs - RATE_PAUSE_MS).all<{ engine: string }>();
+  for (const r of rate.results) get(r.engine).rateErrRecent = true;
   const fast = await DB.prepare("SELECT engine, ms FROM (SELECT engine, ms, ROW_NUMBER() OVER (PARTITION BY engine ORDER BY id DESC) AS rn FROM eng_calls WHERE ok = 1) WHERE rn <= 20")
     .all<{ engine: string; ms: number }>();
   const ms = new Map<string, number[]>();
@@ -301,8 +305,11 @@ const textOf = (messages: Msg[]) =>
   messages.map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => (typeof p.text === "string" ? p.text : "")).join(" "))).join("\n");
 const est = (s: string) => Math.ceil(s.length / 4);
 
-function errOf(status: number): ErrClass {
-  if (status === 429) return "quota"; // free tiers answer 429 when the day's or the minute's requests are used up
+/** A 429 is either the day's quota used up (drop the engine for an hour) or a per-minute limit (pause it for 2
+ *  minutes). Found by the stress test: one burst used to knock the main engine out for an hour. */
+export const RATE_PAUSE_MS = 120_000;
+export function errOf(status: number, body = ""): ErrClass {
+  if (status === 429) return /per\s*day|perday|daily|insufficient_quota|exceeded your current quota|quota.{0,40}(day|exhaust)/i.test(body) ? "quota" : "rate";
   return status >= 500 ? "http5xx" : "http4xx";
 }
 
@@ -328,7 +335,7 @@ export async function callEngine(env: object, e: Engine, messages: Msg[], timeou
     } catch (err) {
       const s = String(err);
       console.log(e.id, "workers AI error", s.slice(0, 200));
-      return done(null, /timeout/i.test(s) ? "timeout" : /429|capacity|limit/i.test(s) ? "quota" : "network", null);
+      return done(null, /timeout/i.test(s) ? "timeout" : /daily|neurons/i.test(s) ? "quota" : /429|capacity|limit/i.test(s) ? "rate" : "network", null);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -342,8 +349,9 @@ export async function callEngine(env: object, e: Engine, messages: Msg[], timeou
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!r.ok) {
-      console.log(e.id, "HTTP", r.status, (await r.text()).slice(0, 200));
-      return done(null, errOf(r.status), r.status);
+      const body = (await r.text()).slice(0, 1000);
+      console.log(e.id, "HTTP", r.status, body.slice(0, 200));
+      return done(null, errOf(r.status, body), r.status);
     }
     const j: any = await r.json();
     const c = j?.choices?.[0]?.message?.content;
@@ -390,6 +398,9 @@ export async function orderFor(env: object & { DB: D1Database }, o: AskOpts): Pr
     console.log("ledger unreadable, using engines.json order", String(err).slice(0, 200)); // an answer beats a perfect order
   }
   let ids = routeOrder(engines, o.kind, stats, ROUTER, t);
+  // every engine dropped for limits: try them anyway in engines.json order rather than fail without asking (a limit
+  // may have reset), as the laptop does
+  if (!ids.length) ids = routeOrder(engines, o.kind, {}, { ...ROUTER, learned_kinds: [] }, t);
   if (o.after && ids.includes(o.after)) {
     const i = ids.indexOf(o.after);
     ids = [...ids.slice(i + 1), ...ids.slice(0, i)];

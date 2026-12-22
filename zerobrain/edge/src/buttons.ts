@@ -55,6 +55,7 @@ export const MORE_KEYBOARD = kb([
   [promptBtn("🛠 Cloud job", "work"), cmdBtn("⚙️ Engines", "/engines")],
   [cmdBtn("🧑‍💼 Hiring", "/hire")],
   [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗓 Post queue", "/queue")],
+  [cmdBtn("📍 Pins and map", "/pins"), cmdBtn("🧊 3D tours", "/tour")],
 ]);
 
 // ---------- one-line prompts ----------

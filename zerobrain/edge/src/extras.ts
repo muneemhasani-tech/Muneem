@@ -174,6 +174,13 @@ export type CloudCmd =
   /** the post queue (scheduler.ts): schedule a post, list and change the queue */
   | { op: "schedule"; arg: string }
   | { op: "queue"; arg: string }
+  /** places, maps and 3D tours (spatial.ts) */
+  | { op: "place"; arg: string }
+  | { op: "distance"; arg: string }
+  | { op: "pin"; arg: string }
+  | { op: "pins" }
+  | { op: "map" }
+  | { op: "tour"; arg: string }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
@@ -227,6 +234,20 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "schedule", arg };
     case "queue":
       return { op: "queue", arg };
+    case "place":
+    case "area":
+      return { op: "place", arg };
+    case "distance":
+      return { op: "distance", arg };
+    case "pin":
+      return { op: "pin", arg };
+    case "pins":
+      return { op: "pins" };
+    case "map":
+      return { op: "map" };
+    case "tour":
+    case "tours":
+      return { op: "tour", arg };
     case "snooze": {
       const [n, ...rest] = arg.split(/\s+/);
       const id = Number((n ?? "").replace(/^#/, ""));

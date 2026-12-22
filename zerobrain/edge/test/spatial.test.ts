@@ -1,0 +1,291 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { d1 } from "./d1";
+import { bodyOf, mockFetch, res } from "./fetchmock";
+import {
+  OSM_CREDIT,
+  USER_AGENT,
+  checkFloorPlan,
+  csvCell,
+  distanceCommand,
+  floorPlanAnswer,
+  geocode,
+  haversineKm,
+  isFloorPlanCaption,
+  listingLine,
+  mapExport,
+  onTour,
+  overpassQuery,
+  parseFloorPlan,
+  parseLatLon,
+  pinCommand,
+  pinsList,
+  placeCommand,
+  resetSpatialSchema,
+  summarise,
+  toSqft,
+  tourCommand,
+  tourPage,
+  tourUrlOk,
+  walkMinutes,
+  type SpatialDeps,
+} from "../src/spatial";
+import { parseCloudCommand } from "../src/extras";
+import { MORE_KEYBOARD } from "../src/buttons";
+
+// A made-up point in Bashundhara and a few OpenStreetMap elements around it (no real listings or people).
+const HOME = { lat: 23.8193, lon: 90.4315 };
+const ELEMENTS = [
+  { type: "node", lat: 23.8213, lon: 90.4315, tags: { amenity: "school", name: "Lakeside School" } },
+  { type: "node", lat: 23.8173, lon: 90.4315, tags: { amenity: "school" } },
+  { type: "way", center: { lat: 23.8283, lon: 90.4315 }, tags: { amenity: "hospital", name: "Evercare Hospital" } },
+  { type: "node", lat: 23.8199, lon: 90.4321, tags: { amenity: "place_of_worship", religion: "muslim", name: "Block D Mosque" } },
+  { type: "node", lat: 23.8199, lon: 90.4321, tags: { amenity: "place_of_worship", religion: "hindu", name: "Temple" } },
+  { type: "node", lat: 23.8190, lon: 90.4330, tags: { highway: "bus_stop", name: "Jamuna gate" } },
+  { type: "node", lat: 23.8190, lon: 90.4330, tags: { shop: "bakery", name: "not counted" } },
+];
+
+let now = 1_766_400_000_000;
+let deps: SpatialDeps;
+const visionReplies: string[] = [];
+
+beforeEach(() => {
+  resetSpatialSchema();
+  now += 10_000_000;
+  deps = {
+    DB: d1(),
+    now: () => now,
+    base: async () => "https://zerobrain-edge.example.workers.dev",
+    sleep: async (ms) => {
+      now += ms;
+    },
+    vision: async () => visionReplies.shift() ?? "",
+  };
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("geometry", () => {
+  it("measures straight-line distance", () => {
+    // one degree of latitude is about 111.2 km
+    expect(haversineKm({ lat: 23, lon: 90 }, { lat: 24, lon: 90 })).toBeCloseTo(111.2, 0);
+    expect(haversineKm(HOME, HOME)).toBe(0);
+  });
+  it("reads latitude, longitude and refuses nonsense", () => {
+    expect(parseLatLon("23.8193, 90.4315")).toEqual(HOME);
+    expect(parseLatLon("23.8193 90.4315")).toEqual(HOME);
+    expect(parseLatLon("123.1, 90")).toBeNull();
+    expect(parseLatLon("Bashundhara")).toBeNull();
+  });
+  it("estimates walking minutes from the straight line", () => {
+    expect(walkMinutes(1)).toBe(16);
+    expect(walkMinutes(0.01)).toBe(1);
+  });
+});
+
+describe("OpenStreetMap lookups", () => {
+  it("geocodes in Bangladesh first, identifies itself, caches, and waits a second between calls", async () => {
+    const calls = mockFetch([["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8193", lon: "90.4315", display_name: "Block D, Bashundhara, Dhaka, Dhaka Division, Bangladesh" }])]]);
+    const p = await geocode(deps, "Bashundhara Block D");
+    expect(p).toEqual({ ...HOME, name: "Block D, Bashundhara, Dhaka" });
+    expect(calls[0].url).toContain("countrycodes=bd");
+    expect(calls[0].headers["user-agent"]).toBe(USER_AGENT);
+    await geocode(deps, "bashundhara block d ");
+    expect(calls.length).toBe(1); // cached
+  });
+
+  it("falls back to anywhere when Bangladesh has no match", async () => {
+    const calls = mockFetch([
+      [/countrycodes=bd/, () => res([])],
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "-33.86", lon: "151.21", display_name: "Sydney, New South Wales, Australia" }])],
+    ]);
+    const p = await geocode(deps, "Sydney Opera House");
+    expect(p?.name).toBe("Sydney, New South Wales, Australia");
+    expect(calls.length).toBe(2);
+    expect(calls[1].url).not.toContain("countrycodes");
+  });
+
+  it("asks Overpass for every category around the point", () => {
+    const q = overpassQuery(HOME, 1500);
+    expect(q).toContain("around:1500,23.819300,90.431500");
+    for (const k of ["school", "hospital", "religion=muslim", "supermarket", "bus_stop", "railway", "leisure=park", "bank"]) expect(q).toContain(k);
+  });
+
+  it("sorts what it finds into categories with the nearest named place", () => {
+    const rows = summarise(HOME, ELEMENTS);
+    const by = Object.fromEntries(rows.map((r) => [r.label, r]));
+    expect(by["Schools and colleges"].count).toBe(2);
+    expect(by["Schools and colleges"].nearest?.name).toBe("Lakeside School");
+    expect(by["Mosques"].count).toBe(1); // the temple is not counted as a mosque
+    expect(by["Markets and shops"].count).toBe(0); // a bakery is not on the list
+    expect(by["Hospitals and clinics"].nearest?.km).toBeCloseTo(1.0, 1);
+    expect(listingLine(rows)).toMatch(/^Within about a 16-minute walk: 2 schools and colleges, a mosque and a bus stop\.$/);
+  });
+
+  it("/place answers with distances, a listing line, the credit and a pin button", async () => {
+    const calls = mockFetch([
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8193", lon: "90.4315", display_name: "Block D, Bashundhara, Dhaka, Bangladesh" }])],
+      ["POST https://overpass-api.de/api/interpreter", () => res({ elements: ELEMENTS })],
+    ]);
+    const out = await placeCommand(deps, "Bashundhara Block D");
+    expect(out.text).toContain("Schools and colleges: 2; nearest Lakeside School, 220 m");
+    expect(out.text).toContain("straight-line");
+    expect(out.text).toContain("None found for markets and shops, parks, banks and atms");
+    expect(out.text).toContain(OSM_CREDIT);
+    expect(JSON.stringify(out.markup)).toContain("c:/pin Bashundhara Block D | 23.81930,90.43150");
+    expect(decodeURIComponent(calls[1].body)).toContain("[out:json]");
+    // the same place again comes from the cache
+    await placeCommand(deps, "Bashundhara Block D");
+    expect(calls.length).toBe(2);
+  });
+
+  it("/place says so when the map service is busy, without crashing", async () => {
+    mockFetch([
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8", lon: "90.4", display_name: "X" }])],
+      ["POST https://overpass-api.de/api/interpreter", () => res("busy", 429)],
+    ]);
+    expect((await placeCommand(deps, "X")).text).toContain("busy");
+  });
+
+  it("/distance gives the straight line and the usual road range", async () => {
+    mockFetch([]);
+    const out = await distanceCommand(deps, "23.8193, 90.4315 | 23.8283, 90.4315");
+    expect(out.text).toContain("1.0 km in a straight line");
+    expect(out.text).toContain("1.3 km to 1.5 km");
+    expect((await distanceCommand(deps, "only one")).text).toContain("split by |");
+  });
+});
+
+describe("pins and the Google My Maps export", () => {
+  it("saves pins, lists them, exports a safe CSV and deletes", async () => {
+    mockFetch([]);
+    expect((await pinCommand(deps, "Rupganj plot | 23.79, 90.53 | 12 katha, owner wants offers")).text).toContain("Pinned #1");
+    await pinCommand(deps, "=HYPERLINK(evil) | 23.8, 90.4");
+    const list = await pinsList(deps);
+    expect(list.text).toContain("#1 Rupganj plot: 23.79000, 90.53000 (12 katha, owner wants offers)");
+    const csv = await mapExport(deps);
+    expect(csv.private).toBe(true);
+    expect(csv.text).toContain("name,latitude,longitude,note");
+    expect(csv.text).toContain('Rupganj plot,23.790000,90.530000,"12 katha, owner wants offers"');
+    expect(csv.text).toContain("'=HYPERLINK(evil)"); // never a live formula
+    expect((await pinCommand(deps, "delete 1")).text).toContain("Removed");
+    expect((await pinsList(deps)).text).not.toContain("Rupganj");
+  });
+  it("csvCell quotes commas and defuses formulas", () => {
+    expect(csvCell('a,"b"')).toBe('"a,""b"""');
+    expect(csvCell("+1")).toBe("'+1");
+  });
+});
+
+describe("floor plans", () => {
+  const PLAN = JSON.stringify({
+    rooms: [
+      { name: "Master bed", w_ft: 12, l_ft: 14, area_sqft: 168 },
+      { name: "Bed 2", w_ft: 11, l_ft: 12, area_sqft: 150 },
+      { name: "Living", w_ft: 16, l_ft: 20, area_sqft: 320 },
+      { name: "Kitchen", w_ft: null, l_ft: null, area_sqft: null },
+    ],
+    stated_size: { value: 1000, unit: "sqft" },
+    beds: 2,
+    baths: 2,
+    balconies: 1,
+  });
+
+  it("converts the area units used in Bangladesh", () => {
+    expect(toSqft(1, "katha")).toBe(720);
+    expect(toSqft(1, "decimal")).toBe(435.6);
+    expect(toSqft(1, "bigha")).toBe(14_400);
+    expect(toSqft(100, "sq m")).toBeCloseTo(1076.39, 1);
+    expect(toSqft(1200, "sft")).toBe(1200);
+    expect(toSqft(1, "lightyears")).toBeNull();
+  });
+
+  it("checks every number in code: a wrong printed area, the share of the stated size, unreadable rooms", () => {
+    const p = parseFloorPlan("Here you go:\n```json\n" + PLAN + "\n```")!;
+    const c = checkFloorPlan(p);
+    expect(c.roomsTotal).toBe(168 + 132 + 320); // Bed 2 uses its sides, not the wrong printed 150
+    expect(c.issues.join(" ")).toContain("Bed 2: printed 150 sqft but 11 x 12 ft is 132");
+    expect(c.issues.join(" ")).toContain("1 room's size could not be read");
+    expect(c.share).toBeCloseTo(0.62, 2);
+  });
+
+  it("flags rooms that add up to more than the stated size", () => {
+    const c = checkFloorPlan(parseFloorPlan(JSON.stringify({ rooms: [{ name: "A", w_ft: 40, l_ft: 40 }], stated_size: { value: 1, unit: "katha" } }))!);
+    expect(c.issues.join(" ")).toContain("more than the stated 720 sqft");
+  });
+
+  it("refuses an answer with no rooms and no size, and never invents numbers", () => {
+    expect(parseFloorPlan("I can't see a plan")).toBeNull();
+    expect(parseFloorPlan('{"rooms":[],"stated_size":null}')).toBeNull();
+    const p = parseFloorPlan('{"rooms":[{"name":"Bed","w_ft":"abc","l_ft":-3}]}')!;
+    expect(p.rooms[0]).toEqual({ name: "Bed", w_ft: null, l_ft: null, area_sqft: null });
+  });
+
+  it("answers a floor plan photo with the rooms, the check and a listing line", async () => {
+    visionReplies.push(PLAN);
+    const t = await floorPlanAnswer(deps, "aGVsbG8=");
+    expect(t).toContain("Master bed: 12 x 14 ft, 168 sqft");
+    expect(t).toContain("Kitchen: size not readable");
+    expect(t).toContain("Rooms add up to about 620 sqft");
+    expect(t).toContain("For a listing: 2 bed, 2 bath, 1 balcony, 1,000 sqft.");
+    visionReplies.push("not json at all");
+    expect(await floorPlanAnswer(deps, "aGVsbG8=")).toContain("couldn't read rooms");
+  });
+
+  it("knows a floor plan caption", () => {
+    for (const c of ["floor plan", "Floorplan of the Banani flat", "/floorplan", "layout"]) expect(isFloorPlanCaption(c)).toBe(true);
+    expect(isFloorPlanCaption("what is this?")).toBe(false);
+  });
+});
+
+describe("3D tours", () => {
+  it("only takes a plain https link to a scan file", () => {
+    expect(tourUrlOk("https://pub.example.r2.dev/banani.spz")).toBe("https://pub.example.r2.dev/banani.spz");
+    expect(tourUrlOk("http://x.dev/a.spz")).toBeNull();
+    expect(tourUrlOk("https://x.dev/a.spz?token=1")).toBeNull();
+    expect(tourUrlOk("https://user:pw@x.dev/a.ply")).toBeNull();
+    expect(tourUrlOk("https://x.dev/a.html")).toBeNull();
+    expect(tourUrlOk("javascript:alert(1)")).toBeNull();
+  });
+
+  it("adds, lists, serves and deletes a tour page, escaped and locked down", async () => {
+    const add = await tourCommand(deps, "add Banani <3 bed> | https://pub.example.r2.dev/banani.spz");
+    expect(add.text).toContain("https://zerobrain-edge.example.workers.dev/tour/banani-3-bed");
+    expect(add.text).toContain("public to anyone with the link");
+    expect((await tourCommand(deps, "")).text).toContain("Banani <3 bed>");
+    const r = await onTour(deps.DB, new URL("https://w.dev/tour/banani-3-bed"));
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    expect(html).toContain("Banani &lt;3 bed&gt;");
+    expect(html).not.toContain("<3 bed>");
+    expect(html).toContain('new SplatMesh({ url: "https://pub.example.r2.dev/banani.spz" })');
+    expect(html).toContain("sparkjs.dev/releases/spark/2.1.0/spark.module.js");
+    expect(r.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect((await onTour(deps.DB, new URL("https://w.dev/tour/nope"))).status).toBe(404);
+    expect((await onTour(deps.DB, new URL("https://w.dev/tour/..%2Fetc"))).status).toBe(404);
+    expect((await tourCommand(deps, "delete banani-3-bed")).text).toContain("Removed");
+    expect((await onTour(deps.DB, new URL("https://w.dev/tour/banani-3-bed"))).status).toBe(404);
+  });
+
+  it("refuses a tour without a usable link", async () => {
+    expect((await tourCommand(deps, "add Banani | http://x/a.spz")).text).toContain("https link");
+  });
+
+  it("keeps a script-closing link from breaking out of the page", () => {
+    expect(tourPage("t", "https://x.dev/</script><script>alert(1)</script>.spz")).not.toContain("</script><script>alert");
+  });
+});
+
+describe("wiring", () => {
+  it("the commands parse and the More menu has the buttons", () => {
+    expect(parseCloudCommand("/place Banani")).toEqual({ op: "place", arg: "Banani" });
+    expect(parseCloudCommand("/distance a | b")).toEqual({ op: "distance", arg: "a | b" });
+    expect(parseCloudCommand("/pin x | y")).toEqual({ op: "pin", arg: "x | y" });
+    expect(parseCloudCommand("/pins")).toEqual({ op: "pins" });
+    expect(parseCloudCommand("/map")).toEqual({ op: "map" });
+    expect(parseCloudCommand("/tour add a | b")).toEqual({ op: "tour", arg: "add a | b" });
+    expect(JSON.stringify(MORE_KEYBOARD)).toContain("c:/pins");
+    expect(JSON.stringify(MORE_KEYBOARD)).toContain("c:/tour");
+  });
+});
+
+// bodyOf is imported so the fetch helper's contract stays in use here too
+void bodyOf;

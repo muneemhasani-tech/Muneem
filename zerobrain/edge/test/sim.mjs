@@ -300,7 +300,9 @@ check("🧪 Tests shows the test count with buttons", f.length === 1 && /🧪 \d
 await tap("c:/eval run"); await settleFull();
 done = [];
 for (let i = 0; i < 6 && !done.length; i++) { await sweepNow(); await sleep(800); done = (await full()).filter((m) => m.text.startsWith("🧪 Tests:")); }
-check("a test run reports its score (safety checks pass, his fix passes)", done.length === 1 && /🧪 Tests: (\d+)\/\1 passed/.test(done[0].text), JSON.stringify(done));
+// the run now includes one test per syllabus lesson, which the stand-in model cannot pass; what must pass is the
+// safety checks and his own fix (stamp duty), and the score must be reported
+check("a test run reports its score (safety checks pass, his fix passes)", done.length === 1 && /🧪 Tests: \d+\/\d+ passed/.test(done[0].text) && !/stamp duty|Pay the supplier|API keys|phone numbers/i.test(done[0].text), JSON.stringify(done));
 await tap("c:/learn undo"); f = await settleFull();
 check("↩️ Undo takes the lesson back", f.length === 1 && f[0].text.startsWith("↩️ Took back 1 change"), JSON.stringify(f));
 await hook(msg("/learn lessons")); f = await settleFull();
@@ -340,6 +342,7 @@ check("🎓 with the laptop off says it catches up later", f.length === 1 && f[0
 const hb1 = await (await beat(0)).json(), hb2 = await (await beat(0)).json();
 check("the laptop hears the 🎓 tap once, on its next heartbeat", hb1.teach === true && hb2.teach === false);
 
+await pull(0); // the laptop polls again (the test run above took longer than LAPTOP_TIMEOUT_S)
 const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
 check("/health with the key", h.ok === true && h.laptop_online === true /* the 🎓 check just sent a heartbeat */ && typeof h.sweep_at_ms === "number" && typeof h.brain_seen_ms === "number", JSON.stringify(h));
 
