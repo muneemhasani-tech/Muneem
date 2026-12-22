@@ -14,7 +14,11 @@ http
     for await (const c of req) body += c;
     const j = body ? JSON.parse(body) : {};
     const out = (code, v) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
-    if (req.url.endsWith("/sendMessage")) { sent.push(j.text); full.push({ text: j.text, markup: j.reply_markup ?? null }); return out(200, { ok: true, result: { message_id: full.length } }); }
+    if (req.url.endsWith("/sendMessage")) {
+      // what the owner reads: the HTML without its tags (the raw HTML and parse mode are kept too)
+      const text = j.parse_mode === "HTML" ? j.text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") : j.text;
+      sent.push(text); full.push({ text, html: j.text, parse_mode: j.parse_mode ?? null, markup: j.reply_markup ?? null }); return out(200, { ok: true, result: { message_id: full.length } });
+    }
     if (req.url.endsWith("/editMessageReplyMarkup")) { calls.push({ m: "editMessageReplyMarkup", message_id: j.message_id, markup: j.reply_markup }); return out(200, { ok: true }); }
     if (req.url.endsWith("/getFile")) { calls.push({ m: "getFile", id: j.file_id }); return out(200, { ok: true, result: { file_path: j.file_id === "missing" ? undefined : `files/${j.file_id}` } }); }
     if (req.url.startsWith("/file/bot")) {

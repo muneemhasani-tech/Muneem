@@ -1,3 +1,4 @@
+import { STYLE_RULE } from "./style";
 // Pure logic, no Cloudflare bindings: unit-tested in Node.
 
 import VENTURE_FILE from "../../ventures.json";
@@ -140,6 +141,7 @@ export function edgeSystem(query: string, facts: Fact[] = []): string {
     profileFor(query),
     "The owner's laptop is OFF, so you are running in the cloud with no files, no code tools and no website access. You DO share memory with the laptop bot: the remembered facts below and the earlier messages in this chat are real, from the owner's past conversations (on the laptop and here). Use them.",
     "Answer short, direct, action first, plain English, no filler. Phone screen.",
+    STYLE_RULE,
     `If the request needs files, code, the website, posting, research tools, or Claude Code, reply with exactly ${HOLD_TOKEN} and nothing else.`,
     "Never invent prices, tax rates, lab results, technical specs or legal facts. If unsure, say so in one line.",
   ];

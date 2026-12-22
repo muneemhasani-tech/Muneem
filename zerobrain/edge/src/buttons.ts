@@ -7,6 +7,8 @@
 //     "p:<prompt>"               ask for one line of text (Telegram shows a reply box); the reply runs the command
 //   Telegram allows at most 64 bytes of callback data, so every "c:" command is checked against that.
 
+import { plainLook } from "./style";
+
 export type Markup = Record<string, unknown>;
 export type Btn = [label: string, data: string];
 
@@ -22,22 +24,27 @@ export const promptBtn = (label: string, which: PromptKind): Btn => [label, `p:$
 
 const MENU: Array<Array<[string, string]>> = [
   [
-    ["👍 Good", "/good"],
-    ["👎 Bad", "/bad"],
-    ["📅 Today", "/today"],
+    ["👍", "/good"],
+    ["👎", "/bad"],
+    ["Today", "/today"],
   ],
   [
-    ["⏰ Reminders", "/reminders"],
-    ["🔎 Find", "/prompt find"],
-    ["📊 Status", "/status"],
+    ["Reminders", "/reminders"],
+    ["Find", "/prompt find"],
+    ["Status", "/status"],
   ],
   [
-    ["🧠 Learn", "/learn"],
-    ["🧪 Tests", "/eval"],
-    ["☰ More", "/more"],
+    ["Learn", "/learn"],
+    ["Tests", "/eval"],
+    ["More", "/more"],
   ],
 ];
-const MENU_MAP = new Map(MENU.flat().map(([label, cmd]) => [label, cmd]));
+// labels of the earlier menu, still on phones until /menu is sent again
+const OLD_MENU: Array<[string, string]> = [
+  ["👍 Good", "/good"], ["👎 Bad", "/bad"], ["📅 Today", "/today"], ["⏰ Reminders", "/reminders"], ["🔎 Find", "/prompt find"],
+  ["📊 Status", "/status"], ["🧠 Learn", "/learn"], ["🧪 Tests", "/eval"], ["☰ More", "/more"],
+];
+const MENU_MAP = new Map([...MENU.flat(), ...OLD_MENU].map(([label, cmd]) => [label, cmd]));
 
 export const MENU_KEYBOARD: Markup = {
   keyboard: MENU.map((r) => r.map(([text]) => ({ text }))),
@@ -45,34 +52,49 @@ export const MENU_KEYBOARD: Markup = {
   resize_keyboard: true,
   input_field_placeholder: "Ask anything, or tap a button",
 };
-export const MENU_TEXT = "Buttons are on: they stay under the chat. 👍/👎 rate my last answer, the rest open things without typing. /menu brings them back if they disappear.";
+export const MENU_TEXT = "Your buttons are under the chat.\n\n• 👍 and 👎: rate my last answer\n• The rest: open things without typing\n\n_Send /menu if they disappear._";
 
 export const MORE_KEYBOARD = kb([
-  [cmdBtn("📆 This week", "/week"), cmdBtn("🗓 Tomorrow", "/tomorrow")],
-  [cmdBtn("☀️ Brief now", "/brief now"), promptBtn("⏰ New reminder", "remind")],
-  [cmdBtn("🔔 Laptop alerts", "/alerts"), cmdBtn("☀️ Brief settings", "/brief")],
-  [cmdBtn("📚 Lessons", "/learn lessons"), cmdBtn("❓ Learning help", "/learn help")],
-  [promptBtn("🛠 Cloud job", "work"), cmdBtn("⚙️ Engines", "/engines")],
-  [cmdBtn("🧑‍💼 Hiring", "/hire")],
-  [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗓 Post queue", "/queue")],
-  [cmdBtn("📍 Pins and map", "/pins"), cmdBtn("🧊 3D tours", "/tour")],
-  [cmdBtn("🎬 Video edits", "/edit"), cmdBtn("🎬 Lesson scores", "/edit status")],
+  [cmdBtn("This week", "/week"), cmdBtn("Tomorrow", "/tomorrow")],
+  [cmdBtn("Brief now", "/brief now"), promptBtn("New reminder", "remind")],
+  [cmdBtn("Laptop alerts", "/alerts"), cmdBtn("Brief settings", "/brief")],
+  [cmdBtn("Lessons", "/learn lessons"), cmdBtn("Learning help", "/learn help")],
+  [promptBtn("Cloud job", "work"), cmdBtn("Engines", "/engines")],
+  [cmdBtn("Hiring", "/hire"), cmdBtn("Property tools", "/property")],
+  [cmdBtn("Instagram", "/ig"), cmdBtn("Post queue", "/queue")],
+  [cmdBtn("Pins and map", "/pins"), cmdBtn("3D tours", "/tour")],
+  [cmdBtn("Video edits", "/edit"), cmdBtn("Lesson scores", "/edit status")],
+]);
+
+export const PROPERTY_KEYBOARD = kb([
+  [promptBtn("Registration cost", "cost"), promptBtn("Loan payment", "emi")],
+  [promptBtn("Rental yield", "yield"), promptBtn("Price per unit", "rate")],
+  [promptBtn("Convert area", "units"), promptBtn("MRA fee", "fee")],
+  [cmdBtn("Land papers", "/docs land"), cmdBtn("Flat papers", "/docs flat"), cmdBtn("Building papers", "/docs building")],
+  [promptBtn("Write a listing", "listing"), cmdBtn("Nearby places", "/place")],
 ]);
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
-  fix: { text: "✍️ What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
-  find: { text: "🔎 What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
-  remind: { text: "⏰ What, and when? Reply here, for example: tomorrow 9am call Rahim", command: "/remind", placeholder: "in 2h check the deposit" },
-  work: { text: "🛠 What should I work on? Reply here. I'll plan it, do it step by step and check it, even with the laptop off.", command: "/work", placeholder: "plan next week's site visits" },
+  fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
+  find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
+  remind: { text: "What, and when? Reply here, for example: tomorrow 9am call Rahim", command: "/remind", placeholder: "in 2h check the deposit" },
+  work: { text: "What should I work on? Reply here. I'll plan it, do it step by step and check it, even with the laptop off.", command: "/work", placeholder: "plan next week's site visits" },
   hirecard: {
-    text: "📝 Reply with the scorecard for the role you just started: must: ...; ... | nice: ... | questions: ...?; ...?",
+    text: "Reply with the scorecard for the role you just started: must: ...; ... | nice: ... | questions: ...?; ...?",
     command: "/hire card",
     placeholder: "must: has sold property; visits sites | nice: drives",
   },
-  evaladd: { text: "➕ Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
+  cost: { text: "Reply with the deed value and the kind, for example: 1.2cr flat 1450 sqft developer (or: 85 lakh land union)", command: "/cost", placeholder: "1.2cr flat 1450 sqft developer" },
+  emi: { text: "Reply with the price, the yearly rate and the years, for example: 80 lakh 11% 20y down 20%", command: "/emi", placeholder: "80 lakh 11% 20y down 20%" },
+  yield: { text: "Reply with the price and the monthly rent, for example: 1.2cr 45k service 5k vacant 1", command: "/yield", placeholder: "1.2cr 45k service 5k" },
+  rate: { text: "Reply with the price, the size and the area, for example: 1.2cr 1450 sqft bashundhara", command: "/rate", placeholder: "3.8cr 5 katha purbachal" },
+  units: { text: "Reply with a number and a unit, for example: 5 katha", command: "/units", placeholder: "5 katha" },
+  fee: { text: "Reply with the deal value, for example: 1.2cr (add nrb for the NRB bundle)", command: "/fee", placeholder: "1.2cr" },
+  listing: { text: "Reply with the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing", command: "/listing", placeholder: "3 bed, Block D, 1,650 sqft, 1.4cr" },
+  evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;
 export function promptMarkup(k: PromptKind): Markup {
@@ -93,7 +115,7 @@ export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
   const r = m.reply_to_message;
   if (r && r.from?.is_bot && typeof r.text === "string" && !t.startsWith("/")) {
     for (const p of Object.values(botPrompts)) {
-      if (r.text === p.text) {
+      if (r.text === p.text || r.text === plainLook(p.text)) {
         m.text = `${p.command} ${t}`;
         return true;
       }
@@ -104,17 +126,17 @@ export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
 
 // ---------- inline buttons for each kind of answer ----------
 
-export const AGENDA_BUTTONS = kb([[cmdBtn("📅 Today", "/today"), cmdBtn("🗓 Tomorrow", "/tomorrow"), cmdBtn("📆 Week", "/week")]]);
-export const BRIEF_BUTTONS = kb([[cmdBtn("📆 Week", "/week"), cmdBtn("⏰ Reminders", "/reminders"), cmdBtn("🧠 Learn", "/learn")]]);
-export const ALERT_BUTTONS = kb([[cmdBtn("📊 Status", "/status"), cmdBtn("🔕 Alerts off", "/alerts off")]]);
-export const FEEDBACK_FIX_BUTTONS = kb([[promptBtn("✍️ Tell me the right answer", "fix")]]);
-export const EVAL_BUTTONS = kb([[cmdBtn("▶️ Run tests", "/eval run"), cmdBtn("📋 List", "/eval list"), promptBtn("➕ Add test", "evaladd")]]);
+export const AGENDA_BUTTONS = kb([[cmdBtn("Today", "/today"), cmdBtn("Tomorrow", "/tomorrow"), cmdBtn("Week", "/week")]]);
+export const BRIEF_BUTTONS = kb([[cmdBtn("Week", "/week"), cmdBtn("Reminders", "/reminders"), cmdBtn("Learn", "/learn")]]);
+export const ALERT_BUTTONS = kb([[cmdBtn("Status", "/status"), cmdBtn("Alerts off", "/alerts off")]]);
+export const FEEDBACK_FIX_BUTTONS = kb([[promptBtn("Tell me the right answer", "fix")]]);
+export const EVAL_BUTTONS = kb([[cmdBtn("Run tests", "/eval run"), cmdBtn("List", "/eval list"), promptBtn("Add test", "evaladd")]]);
 
 export function remindersButtons(ids: number[]): Markup | undefined {
   const rows: Btn[][] = [];
-  const del = ids.slice(0, 12).map((id) => cmdBtn(`❌ #${id}`, `/unremind ${id}`));
+  const del = ids.slice(0, 12).map((id) => cmdBtn(`Remove #${id}`, `/unremind ${id}`));
   for (let i = 0; i < del.length; i += 4) rows.push(del.slice(i, i + 4));
-  rows.push([promptBtn("➕ New reminder", "remind")]);
+  rows.push([promptBtn("New reminder", "remind")]);
   return kb(rows);
 }
 export function firedReminderButtons(id: number): Markup | undefined {
@@ -125,21 +147,21 @@ export function toggleButtons(command: string, on: boolean): Markup | undefined 
 }
 export function learnButtons(on: boolean, canUndo: boolean): Markup | undefined {
   const row2: Btn[] = [];
-  if (canUndo) row2.push(cmdBtn("↩️ Undo last change", "/learn undo"));
-  row2.push(cmdBtn(on ? "⏸ Pause learning" : "▶️ Resume learning", on ? "/learn off" : "/learn on"));
-  return kb([[cmdBtn("📚 Lessons", "/learn lessons"), cmdBtn("▶️ Learn now", "/learn now"), cmdBtn("🎓 Claude teach", "/teach")], [cmdBtn("🧪 Tests", "/eval"), ...row2]]);
+  if (canUndo) row2.push(cmdBtn("Undo last change", "/learn undo"));
+  row2.push(cmdBtn(on ? "Pause learning" : "Resume learning", on ? "/learn off" : "/learn on"));
+  return kb([[cmdBtn("Lessons", "/learn lessons"), cmdBtn("Learn now", "/learn now"), cmdBtn("Claude teaches", "/teach")], [cmdBtn("Tests", "/eval"), ...row2]]);
 }
 export function lessonsButtons(topics: string[]): Markup | undefined {
   const rows: Btn[][] = [];
-  const del = topics.slice(0, 10).map((t) => cmdBtn(`🗑 ${t.replace(/-/g, " ").slice(0, 24)}`, `/learn forget ${t}`));
+  const del = topics.slice(0, 10).map((t) => cmdBtn(`Forget ${t.replace(/-/g, " ").slice(0, 24)}`, `/learn forget ${t}`));
   for (let i = 0; i < del.length; i += 2) rows.push(del.slice(i, i + 2));
   return kb(rows);
 }
 export function evalListButtons(ids: number[]): Markup | undefined {
   const rows: Btn[][] = [];
-  const del = ids.slice(0, 12).map((id) => cmdBtn(`🗑 #${id}`, `/eval del ${id}`));
+  const del = ids.slice(0, 12).map((id) => cmdBtn(`Delete #${id}`, `/eval del ${id}`));
   for (let i = 0; i < del.length; i += 4) rows.push(del.slice(i, i + 4));
-  rows.push([cmdBtn("▶️ Run tests", "/eval run"), promptBtn("➕ Add test", "evaladd")]);
+  rows.push([cmdBtn("Run tests", "/eval run"), promptBtn("Add test", "evaladd")]);
   return kb(rows);
 }
 
