@@ -239,7 +239,7 @@ export function summarise(p: LatLon, elements: any[]): Nearest[] {
 
 /** After the main server fails it is skipped for this long, and the mirror gets the time the main server would have
  *  wasted. On 2026-12-22 overpass-api.de timed out for hours while the mirror needed about 13 s. */
-export const OVERPASS_SKIP_MS = 10 * 60_000;
+export const OVERPASS_SKIP_MS = 30 * 60_000;
 export const OVERPASS_SOLO_MS = 17_000;
 
 async function mainDownUntil(d: SpatialDeps): Promise<number> {
@@ -278,7 +278,7 @@ async function askOverpass(d: SpatialDeps, url: string, query: string, ms: numbe
   }
 }
 
-/** The main server first, then the mirror. A main server that failed in the last 10 minutes is skipped, so the
+/** The main server first, then the mirror. A main server that failed in the last 30 minutes is skipped, so the
  *  mirror gets the whole 17 s. */
 async function overpassElements(d: SpatialDeps, query: string): Promise<any[]> {
   const [main, ...mirrors] = OVERPASS_SERVERS;

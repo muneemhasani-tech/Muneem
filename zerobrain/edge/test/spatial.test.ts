@@ -206,7 +206,7 @@ describe("OpenStreetMap lookups", () => {
     expect(out.text).not.toContain("521");
   });
 
-  it("after the main Overpass server fails it is skipped for 10 minutes, and the mirror gets the longer limit", async () => {
+  it("after the main Overpass server fails it is skipped for 30 minutes, and the mirror gets the longer limit", async () => {
     // Seen live on 2026-12-22: overpass-api.de timed out for hours while the mirror needed about 13 s, more than the
     // 9 s each server got when both were tried.
     const limits: number[] = [];
@@ -229,8 +229,10 @@ describe("OpenStreetMap lookups", () => {
     // the main server answered at once, so the mirror gets the rest of the 17 s
     expect(limits).toEqual([OVERPASS_TIMEOUT_MS, OVERPASS_SOLO_MS]);
 
-    // 2) five minutes later, another place: straight to the mirror with the longer limit
-    now += 5 * 60_000;
+    // 2) 25 minutes later, another place: still straight to the mirror with the longer limit (a 10-minute skip,
+    //    the first version, let the hung main server eat 9 s of every lookup again)
+    expect(OVERPASS_SKIP_MS).toBe(30 * 60_000);
+    now += 25 * 60_000;
     limits.length = 0;
     calls = mockFetch(routes);
     expect((await placeCommand(deps, "23.7500, 90.4000")).text).toContain("Lakeside School");
@@ -238,7 +240,7 @@ describe("OpenStreetMap lookups", () => {
     expect(limits).toEqual([OVERPASS_SOLO_MS]);
     expect(OVERPASS_SOLO_MS).toBeGreaterThan(13_000); // the mirror's real time that night
 
-    // 3) past the 10 minutes, the main server gets its turn again
+    // 3) past the 30 minutes, the main server gets its turn again
     now += OVERPASS_SKIP_MS;
     limits.length = 0;
     calls = mockFetch([[routes[1][0], () => res({ elements: ELEMENTS })]]);
