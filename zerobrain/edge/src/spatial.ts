@@ -89,7 +89,8 @@ async function cachePut(DB: D1Database, k: string, v: unknown, now: number) {
   await DB.prepare("INSERT INTO geo_cache (k, v, at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v, at = excluded.at").bind(k, JSON.stringify(v), now).run();
 }
 // A hung map service once left /place with no reply at all: every lookup must finish inside the Worker's time
-// limit. Worst case is two geocodes plus two Overpass servers: 5 + 5 + 9 + 9 s plus the one-a-second waits.
+// limit. Worst case is two geocodes plus two Overpass servers: 5 + 5 + 9 + 9 s (or 17 s for the mirror alone) plus
+// the one-a-second waits.
 export const NOMINATIM_TIMEOUT_MS = 5_000;
 export const OVERPASS_TIMEOUT_MS = 9_000;
 const SLOW = "the map service is slow right now; try again in a minute";
@@ -201,34 +202,63 @@ export function summarise(p: LatLon, elements: any[]): Nearest[] {
   });
 }
 
-/** Asks each Overpass server in turn; a down, slow or garbled server moves on to the next. */
-async function overpassElements(d: SpatialDeps, query: string): Promise<any[]> {
-  let last: Error = new Error(BUSY);
-  for (const url of OVERPASS_SERVERS) {
-    try {
-      const r = await osmFetch(
-        d,
-        url,
-        { method: "POST", headers: { "user-agent": USER_AGENT, "content-type": "application/x-www-form-urlencoded" }, body: `data=${encodeURIComponent(query)}` },
-        OVERPASS_TIMEOUT_MS,
-      );
-      if (!r.ok) {
-        console.warn(`spatial: ${new URL(url).host} answered ${r.status}`);
-        last = new Error(unavailable(r.status) ? BUSY : `the map service answered ${r.status}`);
-        continue;
-      }
-      // some mirrors answer 200 with an HTML error page
-      const j: any = await r.json().catch(() => null);
-      if (!j || !Array.isArray(j.elements)) {
-        console.warn(`spatial: ${new URL(url).host} answered without elements`);
-        last = new Error(BUSY);
-        continue;
-      }
-      return j.elements;
-    } catch (e) {
-      console.warn(`spatial: ${new URL(url).host} failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
-      last = e instanceof Error ? e : new Error(String(e));
+/** After the main server fails it is skipped for this long, and the mirror gets the time the main server would have
+ *  wasted. On 2026-12-22 overpass-api.de timed out for hours while the mirror needed about 13 s. */
+export const OVERPASS_SKIP_MS = 10 * 60_000;
+export const OVERPASS_SOLO_MS = 17_000;
+
+async function mainDownUntil(d: SpatialDeps): Promise<number> {
+  return Number((await d.DB.prepare("SELECT v FROM kv WHERE k = 'overpass_main_down_until'").first<{ v: string }>())?.v ?? 0);
+}
+async function markMainDown(d: SpatialDeps) {
+  await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('overpass_main_down_until', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+    .bind(String(d.now() + OVERPASS_SKIP_MS))
+    .run();
+}
+
+/** One Overpass server: the elements, or an Error saying why not (busy, slow, garbled). */
+async function askOverpass(d: SpatialDeps, url: string, query: string, ms: number): Promise<any[] | Error> {
+  const host = new URL(url).host;
+  try {
+    const r = await osmFetch(
+      d,
+      url,
+      { method: "POST", headers: { "user-agent": USER_AGENT, "content-type": "application/x-www-form-urlencoded" }, body: `data=${encodeURIComponent(query)}` },
+      ms,
+    );
+    if (!r.ok) {
+      console.warn(`spatial: ${host} answered ${r.status}`);
+      return new Error(unavailable(r.status) ? BUSY : `the map service answered ${r.status}`);
     }
+    // some mirrors answer 200 with an HTML error page
+    const j: any = await r.json().catch(() => null);
+    if (!j || !Array.isArray(j.elements)) {
+      console.warn(`spatial: ${host} answered without elements`);
+      return new Error(BUSY);
+    }
+    return j.elements;
+  } catch (e) {
+    console.warn(`spatial: ${host} failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
+    return e instanceof Error ? e : new Error(String(e));
+  }
+}
+
+/** The main server first, then the mirror. A main server that failed in the last 10 minutes is skipped, and the
+ *  mirror then gets the longer limit. */
+async function overpassElements(d: SpatialDeps, query: string): Promise<any[]> {
+  const [main, ...mirrors] = OVERPASS_SERVERS;
+  const skipMain = d.now() < (await mainDownUntil(d));
+  let last: Error = new Error(BUSY);
+  if (!skipMain) {
+    const got = await askOverpass(d, main, query, OVERPASS_TIMEOUT_MS);
+    if (Array.isArray(got)) return got;
+    last = got;
+    await markMainDown(d);
+  }
+  for (const url of mirrors) {
+    const got = await askOverpass(d, url, query, skipMain ? OVERPASS_SOLO_MS : OVERPASS_TIMEOUT_MS);
+    if (Array.isArray(got)) return got;
+    last = got;
   }
   throw last;
 }

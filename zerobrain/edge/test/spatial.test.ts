@@ -3,6 +3,9 @@ import { d1 } from "./d1";
 import { bodyOf, mockFetch, res } from "./fetchmock";
 import {
   OSM_CREDIT,
+  OVERPASS_SKIP_MS,
+  OVERPASS_SOLO_MS,
+  OVERPASS_TIMEOUT_MS,
   USER_AGENT,
   checkFloorPlan,
   csvCell,
@@ -199,6 +202,46 @@ describe("OpenStreetMap lookups", () => {
     const out = await placeCommand(deps, "Bashundhara Block D");
     expect(out.text).toContain("busy");
     expect(out.text).not.toContain("521");
+  });
+
+  it("after the main Overpass server fails it is skipped for 10 minutes, and the mirror gets the longer limit", async () => {
+    // Seen live on 2026-12-22: overpass-api.de timed out for hours while the mirror needed about 13 s, more than the
+    // 9 s each server got when both were tried.
+    const limits: number[] = [];
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms: number) => {
+      limits.push(ms);
+      return real(60_000);
+    });
+    const routes: Array<[string, () => Response]> = [
+      ["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.8193", lon: "90.4315", display_name: "Block D, Bashundhara, Dhaka" }])],
+      ["POST https://overpass-api.de/api/interpreter", () => res("at capacity", 502)],
+      ["POST https://maps.mail.ru/", () => res({ elements: ELEMENTS })],
+    ];
+    const hosts = (calls: Array<{ url: string }>) => calls.map((c) => new URL(c.url).host).filter((h) => h !== "nominatim.openstreetmap.org");
+
+    // 1) both tried, 9 s each; the main server is marked down
+    let calls = mockFetch(routes);
+    expect((await placeCommand(deps, "23.8193, 90.4315")).text).toContain("Lakeside School");
+    expect(hosts(calls)).toEqual(["overpass-api.de", "maps.mail.ru"]);
+    expect(limits).toEqual([OVERPASS_TIMEOUT_MS, OVERPASS_TIMEOUT_MS]);
+
+    // 2) five minutes later, another place: straight to the mirror with the longer limit
+    now += 5 * 60_000;
+    limits.length = 0;
+    calls = mockFetch(routes);
+    expect((await placeCommand(deps, "23.7500, 90.4000")).text).toContain("Lakeside School");
+    expect(hosts(calls)).toEqual(["maps.mail.ru"]);
+    expect(limits).toEqual([OVERPASS_SOLO_MS]);
+    expect(OVERPASS_SOLO_MS).toBeGreaterThan(13_000); // the mirror's real time that night
+
+    // 3) past the 10 minutes, the main server gets its turn again
+    now += OVERPASS_SKIP_MS;
+    limits.length = 0;
+    calls = mockFetch([[routes[1][0], () => res({ elements: ELEMENTS })]]);
+    expect((await placeCommand(deps, "23.7000, 90.3500")).text).toContain("Lakeside School");
+    expect(hosts(calls)).toEqual(["overpass-api.de"]);
+    vi.restoreAllMocks();
   });
 
   it("/distance gives the straight line and the usual road range", async () => {
