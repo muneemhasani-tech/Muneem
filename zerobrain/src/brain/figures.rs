@@ -124,7 +124,8 @@ fn percents(text: &str) -> Vec<(f64, Vec<String>)> {
 }
 
 /// Figures in a post that its sources (the brand notes) do not back: a money figure not found in them, or a rate whose
-/// value is not on a notes line about the same thing (live: "Stamp duty is 2 percent" when the notes say 1%).
+/// value is not on a notes line about the same thing (live: "Stamp duty is 2 percent" when the notes say 1%). Rates
+/// compare exactly: the money tolerance (1 either way) would let 2% match 1%.
 pub fn unbacked_figures(text: &str, sources: &str) -> Vec<String> {
     let src: Vec<f64> = numbers(sources).into_iter().map(|n| n.value).collect();
     let mut out: Vec<String> = numbers(text)
@@ -135,7 +136,7 @@ pub fn unbacked_figures(text: &str, sources: &str) -> Vec<String> {
     let lines: Vec<String> = sources.lines().map(str::to_lowercase).collect();
     for (value, label) in percents(text) {
         let backed = !label.is_empty()
-            && lines.iter().any(|l| label.iter().any(|w| l.contains(w.as_str())) && percents(l).iter().any(|(v, _)| close(*v, value)));
+            && lines.iter().any(|l| label.iter().any(|w| l.contains(w.as_str())) && percents(l).iter().any(|(v, _)| (*v - value).abs() < 1e-9));
         if !backed {
             out.push(format!("{} {value}%", label.iter().rev().cloned().collect::<Vec<_>>().join(" ")).trim().to_string());
         }
