@@ -52,8 +52,8 @@ pub fn repeat_stop(name: &str) -> String {
 /// The answer without `<think>`/`<thinking>` blocks. An unclosed opening tag hides the rest; a lone closing tag
 /// (the model's template ate the opening one) hides everything before it.
 pub fn strip_thinking(text: &str) -> String {
-    let mut s = text.to_string();
-    for (open, close) in [("<think>", "</think>"), ("<thinking>", "</thinking>")] {
+    let mut s = unclosed_thought(text);
+    for (open, close) in [("<think>", "</think>"), ("<thinking>", "</thinking>"), ("<thought>", "</thought>")] {
         loop {
             let lower = s.to_lowercase();
             let Some(a) = lower.find(open) else { break };
@@ -68,6 +68,21 @@ pub fn strip_thinking(text: &str) -> String {
         }
     }
     s.trim().to_string()
+}
+
+/// Gemma 4 sometimes opens `<thought>`, writes its plan as indented `*` bullets, never closes the tag and puts the
+/// answer straight after (seen live on 2026-12-23: the owner got the plan, an echo of the rules, then the listing).
+/// The plan is the leading run of bullet, indented and blank lines; the answer starts at the first plain line.
+fn unclosed_thought(text: &str) -> String {
+    let lower = text.to_lowercase();
+    let Some(a) = lower.find("<thought>") else { return text.to_string() };
+    if lower[a..].contains("</thought>") {
+        return text.to_string();
+    }
+    let rest = &text[a + "<thought>".len()..];
+    let plan = |l: &str| l.trim().is_empty() || l.starts_with([' ', '\t']) || l.trim_start().starts_with(['*', '-', '•']);
+    let answer: Vec<&str> = rest.lines().skip_while(|l| plan(l)).collect();
+    format!("{}{}", &text[..a], answer.join("\n"))
 }
 
 // ---------------------------------------------------------------- loose JSON
@@ -427,6 +442,11 @@ mod tests {
         assert_eq!(strip_thinking("Hi <THINK>x</THINK>there"), "Hi there");
         assert_eq!(strip_thinking("<think>never closed"), "");
         assert_eq!(strip_thinking("reasoning only</think>Answer"), "Answer");
+        // Gemma 4, live: an unclosed <thought> with a bullet plan, then the answer
+        let live = "<thought>*   Property*   Property: 3-bed flat.\n    *   Location: Bashundhara Block D.\n\n    *   Use only provided details.\n    *   3-Bed Flat | Bashundhara Block D\nBashundhara Block D\nSize: 1,450 sqft\nPrice: 1.45 Crore";
+        assert_eq!(strip_thinking(live), "Bashundhara Block D\nSize: 1,450 sqft\nPrice: 1.45 Crore");
+        assert_eq!(strip_thinking("<thought>plan</thought>\nHi"), "Hi");
+        assert_eq!(strip_thinking("<thought>\n* only a plan\n  * more"), "", "nothing but a plan: empty, so the model is asked again");
         assert_eq!(strip_thinking("<thinking>x</thinking>ok"), "ok");
         assert_eq!(strip_thinking("plain"), "plain");
     }
