@@ -6,14 +6,16 @@ nothing has been posted, and no setting on the laptop or the Worker was changed.
 ## 1. What exists today
 
 Checked on 23 Dec 2026 against the live laptop (`~/Muneem`, branch `claude/zerobrain-next-10`, service active) and
-the live Worker (`zerobrain-edge-live`, deployed 23 Dec 05:37 UTC, D1 `zerobrain-edge-live`).
+the live Worker (`zerobrain-edge-live`, deployed 23 Dec 05:37 UTC, D1 `zerobrain-edge-live`). The running laptop
+binary was built at 11:16 (Dhaka time), a little before the branch's latest commit (11:37), so "live" here means
+that binary, not every line on the branch.
 
 ### Live and working
 
 | What | Where | Note |
 |---|---|---|
 | Daily written posts (X, Threads, LinkedIn) at 15:00, rules checked by code | `src/skills/posts.rs`, skill `mra-written-posts` | Sent to Telegram as plain text; you copy and post by hand |
-| `/schedule` and `/queue` (the in-house Buffer) | `edge/src/scheduler.ts` | Deployed: the `sched_posts`, `sched_media`, `sched_results` tables exist in the live database. But **no platform token is set and no R2 bucket is bound**, so today only X and TikTok work, as a "time to post" message with an Open X button. Instagram, Facebook, Threads and LinkedIn are refused with a line saying which secret is missing |
+| `/schedule` and `/queue` (the in-house Buffer) | `edge/src/scheduler.ts` | Deployed: the `sched_posts`, `sched_media`, `sched_results` tables exist in the live database, and the every-minute cron runs the queue. But **no platform token is set and no R2 bucket is bound**, so by the code only X and TikTok can work today, as a "time to post" message with an Open X button (not seen used live). Instagram, Facebook, Threads and LinkedIn are refused with a line saying which secret is missing |
 | Voice notes typed out | `edge/src/index.ts` `enrichSpeech` | Workers AI Whisper; you see "🎤 I heard: …" before anything acts. Weak in Bangla (docs/inhouse/notes-and-dictation.md quotes 78.8% word errors for stock Whisper) |
 | Approvals | `src/broker.rs` | `/approve CAP-n`, 15 minutes, bound to the exact call shown, at most 1800 characters shown |
 
@@ -46,13 +48,14 @@ the Instagram replies, the scheduler, hiring, meeting notes and dictation.
   posts). It is marked "posting" on disk before the browser touches anything, so it is never posted twice: if the
   browser can't tell whether Post went through, or the laptop stops halfway, the post becomes "unsure" and only you
   can say `/post posted <n>` or `/post retry <n> <code>`. Approvals expire after a day. Daily caps: X 6, Threads 6,
-  LinkedIn 2. It also makes share links (item 1). There is a `Driver` contract for the real browser and a fake
+  LinkedIn 2 (an unsure post counts, since it may have gone up). A refused approval or retry changes nothing. It also makes share links (item 1). There is a `Driver` contract for the real browser and a fake
   driver for tests.
 - `src/bin/zb-outbox-sim.rs`: the zero-token simulation (below). Safe to run by hand: no Telegram, no model, no
   browser.
 - `src/tools/computer.rs`: `computer_run` refused `sh`, `bash` and `sudo`, but under WSL it would have run
-  `cmd.exe`, `powershell.exe` or `wsl.exe`, which are shells too. They are now refused as well (with or without
-  `.exe`, any capitals), with tests. This matters before item 6.
+  `cmd.exe`, `powershell.exe` or `wsl.exe`, which are shells too. These obvious shells are now refused as well
+  (with or without `.exe`, any capitals), with tests. Programs like `python3 -c` or `node -e` can still run code,
+  so the real control stays your approval of the exact command shown.
 
 ### The simulation (`cargo run --release --bin zb-outbox-sim`)
 
@@ -92,6 +95,8 @@ Each item says what it needs from you. ZeroBrain never types your passwords or s
   box. You press Post. No automation, so no risk to your accounts. Works on your phone (it opens the app).
 - **Built:** `share_url` in `src/outbox.rs`. X's and Threads' links are in their official docs (Threads' is now
   `threads.com/intent/post`); LinkedIn's `shareActive` link is not documented, so test it once on your account.
+  A long post (most LinkedIn posts, Bangla X posts) makes a link too long for one Telegram message, so those stay
+  copy and paste.
 - **Needs:** your yes to change how the daily posts are sent (one link line per draft in `posts.rs` render). Then a
   rebuild and restart of the laptop bot (docs/GO_LIVE.md steps).
 - **Undo:** go back to the previous binary (GO_LIVE.md "Undo").
@@ -101,6 +106,9 @@ Each item says what it needs from you. ZeroBrain never types your passwords or s
 - **What:** "Approve" on a draft puts it in the outbox, ready for item 3. On its own it posts nothing.
 - **Built:** all the logic and tests. Not wired into the Telegram commands.
 - **Needs:** your yes to wire `/post` into the laptop bot (main.rs and the command list). Laptop only.
+- **Rule for the wiring:** the code is a fingerprint of text you can see, not a secret. So `/post approve` and
+  `/post retry` must be accepted only from a message you typed yourself, never from a model's tool call, a
+  forwarded message, or text read from a file or web page.
 - **Undo:** previous binary; `outbox.json` in the data folder can be deleted.
 
 ### Item 3. The bot posts from Chrome (needs your sign-in; read the risk)
@@ -116,8 +124,9 @@ Each item says what it needs from you. ZeroBrain never types your passwords or s
   on X that you watch. Then you decide.
 - **Needs:** installing Python and Playwright on Windows; you signing in to the three sites in the bot's profile;
   your yes after the simulation; the laptop on at posting time.
-- **Risk, plainly:** LinkedIn's User Agreement forbids bots and automated posting through its website, and
-  accounts get restricted for it. X and Meta also limit automation outside their APIs. My advice: use the browser
+- **Risk, plainly:** LinkedIn's User Agreement (section 8.2, the "Don'ts") forbids using bots or other automated
+  methods to create or share posts, and accounts get restricted for it (check the current wording before
+  deciding). X and Meta also limit automation outside their APIs. My advice: use the browser
   only for X (X has no free posting API: $0.015 a post, $0.20 with a link), and use the official free APIs for
   Threads and LinkedIn (item 5), which the scheduler already speaks.
 - **Undo:** close the program; sign out of the bot's profile.

@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const APPROVAL_TTL_SECS: i64 = 24 * 3600;
+/// Longest share link put in a Telegram message (the Worker's scheduler uses the same cut).
+pub const SHARE_LINK_MAX: usize = 1800;
 const DAY: i64 = 24 * 3600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,24 +204,30 @@ impl Outbox {
         Ok(id)
     }
 
-    /// The message he sees: the whole text, the network, and the exact words that approve it.
+    /// The message he sees: the whole text, the network, and the exact words that approve it. The share link is
+    /// left out when it would be long (it repeats the whole text, encoded), so the message stays under Telegram's
+    /// 4096 characters; a long post is then copied by hand.
     pub fn approval_prompt(&self, id: u64) -> Result<String> {
         let it = self.get(id).ok_or_else(|| anyhow!("there is no post #{id} in the outbox"))?;
+        let link = share_url(it.net, &it.text);
+        let yourself = if link.len() <= SHARE_LINK_MAX { format!("To post it yourself instead: {link}") } else { "To post it yourself instead, copy the text above.".to_string() };
         Ok(format!(
-            "Post #{id} to {} ({} characters):\n\n{}\n\nTo post it from your Chrome, reply: /post approve {id} {}\nTo post it yourself instead: {}",
+            "Post #{id} to {} ({} characters):\n\n{}\n\nTo post it from your Chrome, reply: /post approve {id} {}\n{yourself}",
             it.net.label(),
             it.text.chars().count(),
             it.text,
             it.code,
-            share_url(it.net, &it.text)
         ))
     }
 
-    fn in_last_day(&self, net: Net, now: i64) -> usize {
+    /// Posts on `net` that went up, may have gone up (unsure), or are about to, in the last day; `except` is the post
+    /// being approved, so retrying an unsure post does not count it twice.
+    fn in_last_day(&self, net: Net, now: i64, except: u64) -> usize {
         self.data
             .items
             .iter()
-            .filter(|i| i.net == net && (matches!(i.state, State::Approved | State::Posting) || (i.state == State::Posted && i.done_at.is_some_and(|t| now - t < DAY))))
+            .filter(|i| i.id != except && i.net == net)
+            .filter(|i| matches!(i.state, State::Approved | State::Posting) || (matches!(i.state, State::Posted | State::Unsure) && i.done_at.is_some_and(|t| now - t < DAY)))
             .count()
     }
 
@@ -232,13 +240,18 @@ impl Outbox {
 
     /// His approval: the post number and the code shown with the text.
     pub fn approve(&mut self, id: u64, code: &str, now: i64) -> Result<()> {
+        self.approve_from(id, code, now, &[State::Drafted], "not waiting for approval")
+    }
+
+    /// Checks everything (code, state, daily cap) before changing anything, so a refusal leaves the post as it was.
+    fn approve_from(&mut self, id: u64, code: &str, now: i64, from: &[State], wrong: &str) -> Result<()> {
         let it = self.get(id).ok_or_else(|| anyhow!("there is no post #{id} in the outbox"))?;
         Self::check_code(it, code)?;
-        if it.state != State::Drafted {
-            bail!("post #{id} is {:?}, not waiting for approval", it.state);
+        if !from.contains(&it.state) {
+            bail!("post #{id} is {:?}, {wrong}", it.state);
         }
         let net = it.net;
-        if self.in_last_day(net, now) >= net.daily_cap() {
+        if self.in_last_day(net, now, id) >= net.daily_cap() {
             bail!("{} already has {} posts today or waiting; that is the daily cap", net.label(), net.daily_cap());
         }
         let it = self.get_mut(id)?;
@@ -251,13 +264,7 @@ impl Outbox {
     /// Try again after a failure that happened before Post was pressed, or after he looked and says an unsure post
     /// did not go up. Needs the code again.
     pub fn retry(&mut self, id: u64, code: &str, now: i64) -> Result<()> {
-        let it = self.get_mut(id)?;
-        Self::check_code(it, code)?;
-        if !matches!(it.state, State::Failed | State::Unsure) {
-            bail!("post #{id} is {:?}; only a failed or unsure post can be retried", it.state);
-        }
-        it.state = State::Drafted;
-        self.approve(id, code, now)
+        self.approve_from(id, code, now, &[State::Failed, State::Unsure], "only a failed or unsure post can be retried")
     }
 
     /// He looked and an unsure post did go up.
@@ -545,5 +552,57 @@ mod tests {
         assert!(command(&mut ob, "cancel 1", 0).starts_with("🗑"));
         assert!(ob.claim(1).unwrap().is_none());
         assert!(Net::parse("LI") == Some(Net::LinkedIn) && Net::parse("fb").is_none());
+    }
+
+    #[test]
+    fn longest_posts_fit_one_telegram_message() {
+        let d = tempfile::tempdir().unwrap();
+        let mut ob = Outbox::load(&d.path().join("o.json")).unwrap();
+        let li = ob.add("li", Net::LinkedIn, &"word ".repeat(600), 0).unwrap();
+        let bn = ob.add("bn", Net::X, &"ফ্ল্যাট ".repeat(35), 0).unwrap();
+        let short = ob.add("s", Net::X, "short post", 0).unwrap();
+        for id in [li, bn] {
+            let p = ob.approval_prompt(id).unwrap();
+            assert!(p.chars().count() <= 4096 && p.contains("copy the text above") && !p.contains("intent"), "#{id}: {} chars", p.chars().count());
+        }
+        assert!(ob.approval_prompt(short).unwrap().contains("https://x.com/intent/tweet?text=short%20post"));
+    }
+
+    #[test]
+    fn a_refused_retry_keeps_its_state_and_unsure_counts_toward_the_cap() {
+        let d = tempfile::tempdir().unwrap();
+        let mut ob = Outbox::load(&d.path().join("o.json")).unwrap();
+        // an unsure LinkedIn post counts: unsure + one approved = the cap of 2
+        let a = ob.add("a", Net::LinkedIn, "first", 0).unwrap();
+        ob.approve(a, &code_of("first"), 0).unwrap();
+        let it = ob.claim(1).unwrap().unwrap();
+        ob.finish(it.id, Outcome::Unclear { reason: "no confirmation".into() }, 2).unwrap();
+        let b = ob.add("b", Net::LinkedIn, "second", 0).unwrap();
+        ob.approve(b, &code_of("second"), 3).unwrap();
+        let c = ob.add("c", Net::LinkedIn, "third", 0).unwrap();
+        assert!(ob.approve(c, &code_of("third"), 4).unwrap_err().to_string().contains("daily cap"));
+        ob.retry(a, &code_of("first"), 5).unwrap();
+        assert_eq!(ob.get(a).unwrap().state, State::Approved, "retrying an unsure post does not count itself");
+        // a failed X post whose retry is refused by the cap stays failed
+        let mut ids = vec![];
+        for i in 0..7 {
+            let t = format!("x post {i}");
+            ids.push((ob.add("x", Net::X, &t, 0).unwrap(), t));
+        }
+        let (f, ft) = ids[0].clone();
+        ob.approve(f, &code_of(&ft), 10).unwrap();
+        for (want, at) in [(b, 11), (a, 12)] {
+            let it = ob.claim(at).unwrap().unwrap();
+            assert_eq!(it.id, want, "oldest approval first");
+            ob.finish(want, Outcome::Posted { url: None }, at).unwrap();
+        }
+        let it = ob.claim(13).unwrap().unwrap();
+        assert_eq!(it.id, f);
+        ob.finish(f, Outcome::NotPosted { reason: "signed out".into() }, 14).unwrap();
+        for (id, t) in &ids[1..] {
+            ob.approve(*id, &code_of(t), 15).unwrap();
+        }
+        assert!(ob.retry(f, &code_of(&ft), 16).unwrap_err().to_string().contains("daily cap"));
+        assert_eq!(ob.get(f).unwrap().state, State::Failed, "a refused retry must not change the post");
     }
 }
