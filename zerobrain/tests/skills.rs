@@ -203,6 +203,20 @@ async fn run_daily_repairs_failures_and_reports() {
     let msgs = out.render(&rules(), &ids);
     assert!(msgs.len() >= 1 + 1 + 1 + 3, "header, X, Threads, 3 LinkedIn: got {}", msgs.len());
     assert!(msgs.iter().filter(|m| m.contains("#dhaka #property #mra")).count() == 3);
+    // the same messages carry tap-to-open buttons (docs/ACTING.md item 1): none on the header and footer, one per
+    // draft on its own network, each opening that exact draft
+    let with = out.render_with_buttons(&rules(), &ids);
+    assert_eq!(with.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(), msgs, "same text with or without buttons");
+    assert!(with[0].1.is_none() && with.last().unwrap().1.is_none());
+    let urls = |k: &serde_json::Value| k["inline_keyboard"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().clone()).map(|b| b["url"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let x_msg = with.iter().find(|(t, _)| t.starts_with("X:")).unwrap();
+    let x_urls = urls(x_msg.1.as_ref().unwrap());
+    let x_posts: Vec<&str> = out.accepted.iter().filter(|p| p.platform == "x").map(|p| p.text.as_str()).collect();
+    assert_eq!(x_urls, x_posts.iter().map(|t| zerobrain::outbox::share_url(zerobrain::outbox::Net::X, t)).collect::<Vec<_>>());
+    let li: Vec<_> = with.iter().filter(|(t, _)| t.contains("#dhaka #property #mra")).collect();
+    assert!(li.iter().all(|(_, k)| urls(k.as_ref().unwrap()).len() == 1 && urls(k.as_ref().unwrap())[0].starts_with("https://www.linkedin.com/feed/?shareActive=true&text=")));
+    let th = with.iter().find(|(t, _)| t.starts_with("Threads:")).unwrap();
+    assert!(urls(th.1.as_ref().unwrap()).iter().all(|u| u.starts_with("https://www.threads.com/intent/post?text=")));
 }
 
 #[tokio::test]

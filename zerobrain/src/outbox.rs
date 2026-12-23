@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const APPROVAL_TTL_SECS: i64 = 24 * 3600;
-/// Longest share link put in a Telegram message (the Worker's scheduler uses the same cut).
+/// Longest share link put in a Telegram button. Telegram documents no limit for button links; this is the same
+/// cut the Worker's scheduler uses for its Open X button.
 pub const SHARE_LINK_MAX: usize = 1800;
 const DAY: i64 = 24 * 3600;
 
@@ -76,6 +77,156 @@ pub fn share_url(net: Net, text: &str) -> String {
         Net::Threads => format!("https://www.threads.com/intent/post?text={q}"),
         Net::LinkedIn => format!("https://www.linkedin.com/feed/?shareActive=true&text={q}"),
     }
+}
+
+/// How X counts a post: characters up to U+10FF (Latin, Bangla and the other Indic scripts) weigh 1, others
+/// (emoji, Chinese, Japanese, Korean) 2 (an emoji made of several code points is counted per point, so a little high),
+/// and
+/// any link or bare domain (mrarealestatebd.com) 23, whatever its length (X's twitter-text rules, simplified:
+/// a word counts as a link if it starts with http(s):// or ends in a common top-level domain).
+pub fn x_weight(text: &str) -> usize {
+    const TLDS: &[&str] = &[".com", ".net", ".org", ".bd", ".io", ".co", ".info", ".me", ".app"];
+    let is_link = |w: &str| {
+        let w = w.trim_end_matches(|c: char| ".,;:!?)".contains(c)).to_lowercase();
+        w.starts_with("http://") || w.starts_with("https://") || (w.contains('.') && !w.starts_with('.') && TLDS.iter().any(|t| w.ends_with(t) || w.contains(&format!("{t}/"))))
+    };
+    let light = |c: char| matches!(c as u32, 0..=4351 | 8192..=8205 | 8208..=8223 | 8242..=8247);
+    let mut total = 0;
+    let mut word = String::new();
+    let flush = |w: &mut String, total: &mut usize| {
+        if !w.is_empty() {
+            let trail: String = w.chars().rev().take_while(|c| ".,;:!?)".contains(*c)).collect();
+            *total += if is_link(w) { 23 + trail.chars().count() } else { w.chars().map(|c| if light(c) { 1 } else { 2 }).sum() };
+            w.clear();
+        }
+    };
+    for c in text.chars() {
+        if c.is_whitespace() {
+            flush(&mut word, &mut total);
+            total += 1;
+        } else {
+            word.push(c);
+        }
+    }
+    flush(&mut word, &mut total);
+    total
+}
+
+/// A tap-to-open link for one draft, or why there is none.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Share {
+    Link(String),
+    /// The link would pass `SHARE_LINK_MAX`; the text is never cut, he copies it from the message instead.
+    TooLong { url_len: usize },
+}
+
+pub fn share(net: Net, text: &str) -> Share {
+    let u = share_url(net, text);
+    if u.len() <= SHARE_LINK_MAX {
+        Share::Link(u)
+    } else {
+        Share::TooLong { url_len: u.len() }
+    }
+}
+
+/// Buttons for the drafts shown in one Telegram message (in the order they appear), plus lines to add under the
+/// text: a draft whose link would be too long gets no button and a "copy it" line; an X draft that X would count
+/// past 280 gets a warning. The full text always goes in the link, never a shortened one, so what opens is
+/// exactly the draft.
+pub fn share_keyboard(drafts: &[(Net, &str)]) -> (Option<serde_json::Value>, Vec<String>) {
+    let mut buttons = vec![];
+    let mut notes = vec![];
+    let many = drafts.len() > 1;
+    for (i, (net, text)) in drafts.iter().enumerate() {
+        let n = i + 1;
+        let which = if many { format!("{} post {n}", net.label()) } else { format!("This {} post", net.label()) };
+        if *net == Net::X {
+            let w = x_weight(text);
+            if w > Net::X.max_chars() {
+                notes.push(format!("⚠️ {which} counts as {w} of 280 on X (links count 23, emoji double); X may refuse it."));
+            }
+        }
+        match share(*net, text) {
+            Share::Link(url) => buttons.push(serde_json::json!({"text": if many { format!("Open {} {n}", net.label()) } else { format!("Open in {}", net.label()) }, "url": url})),
+            Share::TooLong { .. } => notes.push(format!("📋 {which} is too long for a tap link: copy it from above.")),
+        }
+    }
+    let rows: Vec<serde_json::Value> = buttons.chunks(3).map(|c| serde_json::Value::Array(c.to_vec())).collect();
+    let kb = if rows.is_empty() { None } else { Some(serde_json::json!({ "inline_keyboard": rows })) };
+    (kb, notes)
+}
+
+/// One draft's link, checked: right compose page, the exact text after decoding, under the link limit, and for X
+/// within X's own count. `button` is false when the link is too long and the message says to copy instead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkScore {
+    pub page_ok: bool,
+    pub text_exact: bool,
+    pub url_len: usize,
+    pub under_limit: bool,
+    pub button: bool,
+    pub x_count: Option<usize>,
+}
+
+impl LinkScore {
+    /// Pass = a button that opens the right page with the exact text, or (too long) no button and a copy note;
+    /// and, for X, a count X accepts.
+    pub fn pass(&self) -> bool {
+        let link_ok = if self.button { self.page_ok && self.text_exact && self.under_limit } else { !self.under_limit };
+        link_ok && self.x_count.is_none_or(|w| w <= Net::X.max_chars())
+    }
+}
+
+pub fn score_link(net: Net, text: &str) -> LinkScore {
+    let raw = share_url(net, text);
+    let want = match net {
+        Net::X => ("x.com", "/intent/tweet", None),
+        Net::Threads => ("www.threads.com", "/intent/post", None),
+        Net::LinkedIn => ("www.linkedin.com", "/feed/", Some(("shareActive", "true"))),
+    };
+    let parsed = url::Url::parse(&raw).ok();
+    let page_ok = parsed.as_ref().is_some_and(|u| {
+        u.scheme() == "https" && u.host_str() == Some(want.0) && u.path() == want.1 && want.2.is_none_or(|(k, v)| u.query_pairs().any(|(a, b)| a == k && b == v))
+    });
+    let decoded = parsed.as_ref().and_then(|u| u.query_pairs().find(|(k, _)| k == "text").map(|(_, v)| v.into_owned()));
+    let (kb, _) = share_keyboard(&[(net, text)]);
+    let button_url = kb.as_ref().and_then(|k| k["inline_keyboard"][0][0]["url"].as_str().map(String::from));
+    LinkScore {
+        page_ok,
+        text_exact: decoded.as_deref() == Some(text),
+        url_len: raw.len(),
+        under_limit: raw.len() <= SHARE_LINK_MAX,
+        button: button_url.as_deref() == Some(raw.as_str()),
+        x_count: (net == Net::X).then(|| x_weight(text)),
+    }
+}
+
+/// The scorecard over drafts `(id, platform key, text)`, as markdown table rows plus a total line.
+pub fn scorecard(drafts: &[(String, String, String)]) -> Vec<String> {
+    let yes = |b: bool| if b { "yes" } else { "NO" };
+    let mut out = vec!["| draft | network | characters | link length | right page | exact text | button | X count | result |".to_string(), "|---|---|---|---|---|---|---|---|---|".to_string()];
+    let (mut pass, mut total) = (0, 0);
+    for (id, key, text) in drafts {
+        let Some(net) = Net::parse(key) else { continue };
+        let s = score_link(net, text);
+        total += 1;
+        if s.pass() {
+            pass += 1;
+        }
+        let button = if s.button { "yes".to_string() } else if !s.under_limit { "no: too long, copy note".to_string() } else { "NO".to_string() };
+        out.push(format!(
+            "| {id} | {} | {} | {} | {} | {} | {button} | {} | {} |",
+            net.label(),
+            text.chars().count(),
+            s.url_len,
+            yes(s.page_ok),
+            yes(s.text_exact),
+            s.x_count.map(|w| format!("{w}/280")).unwrap_or_else(|| "-".into()),
+            if s.pass() { "pass" } else if s.x_count.is_some_and(|w| w > 280) { "warned: X would refuse" } else { "FAIL" }
+        ));
+    }
+    out.push(format!("\n{pass} of {total} pass."));
+    out
 }
 
 pub fn code_of(text: &str) -> String {
@@ -552,6 +703,52 @@ mod tests {
         assert!(command(&mut ob, "cancel 1", 0).starts_with("🗑"));
         assert!(ob.claim(1).unwrap().is_none());
         assert!(Net::parse("LI") == Some(Net::LinkedIn) && Net::parse("fb").is_none());
+    }
+
+    #[test]
+    fn x_counts_links_as_23_and_bangla_double() {
+        assert_eq!(x_weight("hello"), 5);
+        assert_eq!(x_weight("see mrarealestatebd.com"), 4 + 23);
+        assert_eq!(x_weight("https://example.com/a/very/long/path?x=1 ok"), 23 + 3);
+        assert_eq!(x_weight("mrarealestatebd.com."), 24);
+        assert_eq!(x_weight("ফ্ল্যাট"), "ফ্ল্যাট".chars().count(), "Bangla is in X's single-weight range");
+        assert_eq!(x_weight("🏠🏠"), 4);
+        assert_eq!(x_weight("e.g. fine"), 9, "a dotted word without a known ending is text");
+    }
+
+    #[test]
+    fn share_keyboard_buttons_notes_and_scores() {
+        let (kb, notes) = share_keyboard(&[(Net::X, "one"), (Net::X, "two")]);
+        let kb = kb.unwrap();
+        assert_eq!(kb["inline_keyboard"][0][1]["text"], "Open X 2");
+        assert_eq!(kb["inline_keyboard"][0][1]["url"], "https://x.com/intent/tweet?text=two");
+        assert!(notes.is_empty());
+        let (kb, notes) = share_keyboard(&[(Net::LinkedIn, &"word ".repeat(600))]);
+        assert!(kb.is_none() && notes[0].contains("too long for a tap link"), "{notes:?}");
+        let emoji = format!("{} mrarealestatebd.com", "🏠".repeat(140));
+        let (kb, notes) = share_keyboard(&[(Net::X, &emoji)]);
+        assert!(kb.is_some() && notes.iter().any(|n| n.contains("counts as 304 of 280")), "{notes:?}");
+        let bangla = "ঢাকায় ফ্ল্যাট কেনার আগে রাজউক অনুমোদন দেখুন। ".repeat(5);
+        assert!(score_link(Net::X, bangla.trim()).pass(), "a Bangla X post within 280 letters passes");
+        let s = score_link(Net::Threads, &bangla.repeat(3));
+        assert!(!s.button && s.pass(), "Bangla takes 9 link characters a letter: long Bangla becomes a copy note");
+        let s = score_link(Net::Threads, "Price & size: 50% #1\nmrarealestatebd.com");
+        assert!(s.pass() && s.page_ok && s.text_exact && s.button, "{s:?}");
+        let s = score_link(Net::LinkedIn, &"word ".repeat(600));
+        assert!(s.pass() && !s.button && !s.under_limit, "too long passes only as a copy note: {s:?}");
+        assert!(!score_link(Net::X, &emoji).pass(), "over X's count is not a pass");
+    }
+
+    #[test]
+    fn real_daily_render_carries_one_button_per_draft() {
+        // a draft message the way posts.rs renders it: buttons in order, each opening that draft only
+        let texts = ["first post mrarealestatebd.com", "second post mrarealestatebd.com", "third", "fourth"];
+        let drafts: Vec<(Net, &str)> = texts.iter().map(|t| (Net::Threads, *t)).collect();
+        let (kb, _) = share_keyboard(&drafts);
+        let kb = kb.unwrap();
+        let rows = kb["inline_keyboard"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "three buttons a row");
+        assert_eq!(rows[1][0]["url"], share_url(Net::Threads, "fourth"));
     }
 
     #[test]

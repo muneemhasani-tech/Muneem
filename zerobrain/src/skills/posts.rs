@@ -695,26 +695,47 @@ impl Outcome {
 
     /// Telegram messages: X and Threads in one message each, every LinkedIn post in its own message.
     pub fn render(&self, rules: &Rules, ids: &[String]) -> Vec<String> {
-        let mut out = vec![format!("📝 Posts for {}: {}", self.date, rules.platforms.iter().map(|p| format!("{} {}", p.label, self.accepted.iter().filter(|a| a.platform == p.key).count())).collect::<Vec<_>>().join(", "))];
+        self.render_with_buttons(rules, ids).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// The same messages, each draft message with tap-to-open buttons for its network (docs/ACTING.md item 1):
+    /// the network's own compose box opens with the full draft filled in, and he presses Post himself.
+    pub fn render_with_buttons(&self, rules: &Rules, ids: &[String]) -> Vec<(String, Option<Value>)> {
+        let mut out: Vec<(String, Option<Value>)> = vec![(format!("📝 Posts for {}: {}", self.date, rules.platforms.iter().map(|p| format!("{} {}", p.label, self.accepted.iter().filter(|a| a.platform == p.key).count())).collect::<Vec<_>>().join(", ")), None)];
         let id_of = |i: usize| ids.get(i).cloned().unwrap_or_default();
         for p in &rules.platforms {
             let items: Vec<(usize, &Post)> = self.accepted.iter().enumerate().filter(|(_, a)| a.platform == p.key).collect();
             if items.is_empty() {
                 continue;
             }
+            let net = crate::outbox::Net::parse(&p.key);
             if p.shape == Shape::LinkedIn {
                 for (i, a) in items {
-                    out.push(format!("{} [{}]\n\n{}", p.label, id_of(i), a.text));
+                    out.push(with_buttons(format!("{} [{}]\n\n{}", p.label, id_of(i), a.text), net, &[a.text.as_str()]));
                 }
             } else {
-                out.push(format!("{}:\n\n{}", p.label, items.iter().map(|(i, a)| format!("{}\n[{}]", a.text, id_of(*i))).collect::<Vec<_>>().join("\n\n")));
+                let texts: Vec<&str> = items.iter().map(|(_, a)| a.text.as_str()).collect();
+                out.push(with_buttons(format!("{}:\n\n{}", p.label, items.iter().map(|(i, a)| format!("{}\n[{}]", a.text, id_of(*i))).collect::<Vec<_>>().join("\n\n")), net, &texts));
             }
         }
         let mut foot = format!("Before posting: true (no invented stats, prices or client names), not a repeat, sounds like {}. Spread the posts through the day and reply to the first comments.\nLog results: /skill {} log <id> likes=.. replies=.. reposts=.. leads=..", rules.brand, rules.skill);
         for (k, n) in &self.shortfall {
             foot.push_str(&format!("\n⚠️ {n} {k} post(s) could not be made to pass the rules after {} rounds. Run it again or write them by hand.", rules.repair_rounds + 1));
         }
-        out.push(foot);
+        out.push((foot, None));
         out
+    }
+}
+
+/// One draft message with its share buttons and any "copy it" or X-count notes under the text. A platform key
+/// that is not X, Threads or LinkedIn gets no buttons.
+fn with_buttons(text: String, net: Option<crate::outbox::Net>, texts: &[&str]) -> (String, Option<Value>) {
+    let Some(net) = net else { return (text, None) };
+    let drafts: Vec<(crate::outbox::Net, &str)> = texts.iter().map(|t| (net, *t)).collect();
+    let (kb, notes) = crate::outbox::share_keyboard(&drafts);
+    if notes.is_empty() {
+        (text, kb)
+    } else {
+        (format!("{text}\n\n{}", notes.join("\n")), kb)
     }
 }

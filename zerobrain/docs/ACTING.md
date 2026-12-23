@@ -89,17 +89,92 @@ Real output, fake driver, nothing posted:
 Each item says what it needs from you. ZeroBrain never types your passwords or secrets: you sign in and you run
 `wrangler secret put` yourself.
 
-### Item 1. Tap to post yourself (share links). Recommended first
+### Item 1. Tap to post yourself (share links). Approved 23 Dec 2026; built on this branch, not live
 
-- **What:** under each daily draft, a link that opens X, Threads or LinkedIn with the text already in the compose
-  box. You press Post. No automation, so no risk to your accounts. Works on your phone (it opens the app).
-- **Built:** `share_url` in `src/outbox.rs`. X's and Threads' links are in their official docs (Threads' is now
-  `threads.com/intent/post`); LinkedIn's `shareActive` link is not documented, so test it once on your account.
-  A long post (most LinkedIn posts, Bangla X posts) makes a link too long for one Telegram message, so those stay
-  copy and paste.
-- **Needs:** your yes to change how the daily posts are sent (one link line per draft in `posts.rs` render). Then a
-  rebuild and restart of the laptop bot (docs/GO_LIVE.md steps).
+- **What:** every daily draft message in Telegram has buttons that open its own network (X, Threads or LinkedIn)
+  with the whole draft already in the compose box. You press Post. No automation, so no risk to your accounts. On
+  the phone the button opens the app (Threads' docs say so; X and LinkedIn usually do the same).
+- **How it behaves:**
+  - X and Threads drafts come several in one message, so the buttons read Open X 1, Open X 2 (three to a row), in
+    the order of the drafts. Each LinkedIn draft is its own message with one Open in LinkedIn button. The header
+    and footer messages have no buttons. The message text is exactly what it was before.
+  - The link always carries the whole draft, never a shortened one, so what opens is exactly the draft. A link
+    longer than 1,800 characters gets no button, and the message says to copy that draft instead. Telegram
+    documents no length limit for button links; 1,800 is the cut the Worker's scheduler already uses.
+  - Bangla is sent as UTF-8 in percent encoding: one Bangla letter is 9 link characters, so a Bangla draft over
+    about 190 letters becomes a copy note rather than a button.
+  - X counts characters its own way: links and bare domains such as mrarealestatebd.com count 23, emoji and
+    Chinese, Japanese or Korean count 2, Bangla and Latin count 1. If a draft would count over 280, the message
+    warns that X may refuse it. The button still opens, so you can trim it there.
+  - Links: X `x.com/intent/tweet`, Threads `www.threads.com/intent/post` (both in the networks' own docs),
+    LinkedIn `www.linkedin.com/feed/?shareActive=true` (**not documented by LinkedIn: try it once on your
+    account**; if it opens an empty box, the text is still there to copy).
+- **Built:** `share_url`, `share`, `share_keyboard`, `x_weight` and `score_link` in `src/outbox.rs`;
+  `render_with_buttons` in `src/skills/posts.rs`; in `src/skillrun.rs`, the daily run (at 15:00 and by command)
+  sends each message with its buttons through the button path the meeting notes already use. `run_skill` still
+  returns plain text for its other callers.
+- **Tests:** full `cargo test`: 510 passed, 0 failed (300 library, 210 integration), including a check that the real
+  daily render gives each draft one button opening that exact draft.
+- **Needs from you:** look at the scorecard below; then a rebuild and restart of the laptop bot (docs/GO_LIVE.md
+  steps), done when you say so. Nothing in the Worker changes.
 - **Undo:** go back to the previous binary (GO_LIVE.md "Undo").
+
+#### Scorecard (`cargo run --release --bin zb-share-sim`)
+
+Zero tokens: it reads `~/zb/data/skills/mra-written-posts/posts_log.jsonl` and nothing else, builds each link,
+decodes it again, and checks that it opens the right compose page, that the decoded text is exactly the draft,
+that it is under the link limit (otherwise there is no button and the message gets a copy note), and for X, X's own
+count. The real drafts have no Bangla, so made-up hard cases follow, clearly marked.
+
+Real drafts from the posts log (24):
+
+| draft | network | characters | link length | right page | exact text | button | X count | result |
+|---|---|---|---|---|---|---|---|---|
+| 20261210-x-1 | X | 97 | 159 | yes | yes | yes | 101/280 | pass |
+| 20261210-x-2 | X | 93 | 153 | yes | yes | yes | 97/280 | pass |
+| 20261210-x-3 | X | 92 | 156 | yes | yes | yes | 96/280 | pass |
+| 20261210-x-4 | X | 96 | 160 | yes | yes | yes | 100/280 | pass |
+| 20261210-x-5 | X | 120 | 180 | yes | yes | yes | 99/280 | pass |
+| 20261210-threads-1 | Threads | 179 | 282 | yes | yes | yes | - | pass |
+| 20261210-threads-2 | Threads | 176 | 277 | yes | yes | yes | - | pass |
+| 20261210-threads-3 | Threads | 171 | 278 | yes | yes | yes | - | pass |
+| 20261210-threads-4 | Threads | 162 | 259 | yes | yes | yes | - | pass |
+| 20261210-threads-5 | Threads | 179 | 268 | yes | yes | yes | - | pass |
+| 20261210-linkedin-1 | LinkedIn | 317 | 478 | yes | yes | yes | - | pass |
+| 20261210-linkedin-2 | LinkedIn | 287 | 434 | yes | yes | yes | - | pass |
+| 20261210-linkedin-3 | LinkedIn | 349 | 518 | yes | yes | yes | - | pass |
+| 20261223-x-1 | X | 121 | 187 | yes | yes | yes | 125/280 | pass |
+| 20261223-x-2 | X | 161 | 235 | yes | yes | yes | 140/280 | pass |
+| 20261223-x-3 | X | 98 | 160 | yes | yes | yes | 102/280 | pass |
+| 20261223-x-4 | X | 134 | 200 | yes | yes | yes | 138/280 | pass |
+| 20261223-threads-1 | Threads | 258 | 397 | yes | yes | yes | - | pass |
+| 20261223-threads-2 | Threads | 251 | 384 | yes | yes | yes | - | pass |
+| 20261223-threads-3 | Threads | 285 | 416 | yes | yes | yes | - | pass |
+| 20261223-threads-4 | Threads | 220 | 337 | yes | yes | yes | - | pass |
+| 20261223-linkedin-1 | LinkedIn | 723 | 1024 | yes | yes | yes | - | pass |
+| 20261223-linkedin-2 | LinkedIn | 619 | 866 | yes | yes | yes | - | pass |
+| 20261223-linkedin-3 | LinkedIn | 462 | 693 | yes | yes | yes | - | pass |
+
+24 of 24 pass.
+
+Made-up hard cases (9):
+
+| draft | network | characters | link length | right page | exact text | button | X count | result |
+|---|---|---|---|---|---|---|---|---|
+| made-up: Bangla X, short | X | 65 | 423 | yes | yes | yes | 69/280 | pass |
+| made-up: Bangla X, 4 sentences | X | 203 | 1539 | yes | yes | yes | 207/280 | pass |
+| made-up: emoji-heavy X (X counts emoji double) | X | 160 | 1734 | yes | yes | yes | 304/280 | warned: X would refuse |
+| made-up: Bangla Threads, 500 letters | Threads | 500 | 4145 | yes | yes | no: too long, copy note | - | pass |
+| made-up: Bangla LinkedIn, 150 letters | LinkedIn | 150 | 1283 | yes | yes | yes | - | pass |
+| made-up: symbols & lines | Threads | 102 | 214 | yes | yes | yes | - | pass |
+| made-up: X at 280 | X | 276 | 310 | yes | yes | yes | 280/280 | pass |
+| made-up: LinkedIn 1500 letters | LinkedIn | 1499 | 2050 | yes | yes | no: too long, copy note | - | pass |
+| made-up: LinkedIn 3000 letters | LinkedIn | 2999 | 4250 | yes | yes | no: too long, copy note | - | pass |
+
+8 of 9 pass.
+
+The one made-up case that is not a pass is meant to fail: 140 house emoji count 304 on X, so the message warns that
+X may refuse it.
 
 ### Item 2. The outbox and `/post` commands
 
@@ -187,7 +262,7 @@ Each item says what it needs from you. ZeroBrain never types your passwords or s
 
 ## 4. Suggested order
 
-1, then 5 (Threads and LinkedIn by API, no risk to the accounts), then 2 and 4, then 3 for X only, then 6, then 7.
+1 (approved, built), then 5 (Threads and LinkedIn by API, no risk to the accounts), then 2 and 4, then 3 for X only, then 6, then 7.
 9a and 9b any time. 8 later, if ever.
 
 Sources for the platform facts: Chrome's "Changes to remote debugging switches to improve security"
