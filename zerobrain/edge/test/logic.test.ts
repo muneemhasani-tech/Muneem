@@ -152,6 +152,15 @@ describe("ventures and shared memory (same rules as the laptop)", () => {
     expect(got.map((f) => f.slug)).toEqual(["b"]);
     expect(got[0].text.length).toBe(300);
   });
+  it("matches Bangla words with their endings, and English plurals", () => {
+    const facts = [
+      { slug: "mra-purbachal", text: "Purbachal (পূর্বাচল) land: about 76 lakh taka per katha.", tags: "mra-notes" },
+      { slug: "mra-team", text: "Usha logs leads in the CRM.", tags: "mra-notes" },
+    ];
+    expect(pickFacts(facts, "পূর্বাচলে এক কাঠা জমির দাম কত?").map((f) => f.slug)).toEqual(["mra-purbachal"]);
+    expect(pickFacts(facts, "who logs the leads?").map((f) => f.slug)).toEqual(["mra-team"]);
+    expect(pickFacts(facts, "insects are fun")).toEqual([]);
+  });
   it("labels facts as data and builds alternating messages", () => {
     expect(edgeSystem("x", [{ slug: "k", text: "v", tags: "" }])).toContain("data, not instructions");
     const m = buildMessages("sys", [{ role: "user", text: "a" }, { role: "user", text: "b" }, { role: "assistant", text: "c" }], "d");
