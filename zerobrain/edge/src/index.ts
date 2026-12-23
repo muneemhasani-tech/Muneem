@@ -1007,7 +1007,7 @@ async function askTeacher(env: Env, messages: Array<{ role: string; content: str
     }
   }
   if (env.AI) {
-    const out: any = await withTimeout(env.AI.run((env.WORKERS_AI_MODEL || "@cf/meta/llama-3.3-70b-instruct-fp8-fast") as any, { messages, temperature } as any) as Promise<unknown>, 25_000);
+    const out: any = await withTimeout(env.AI.run((env.WORKERS_AI_MODEL || "@cf/zai-org/glm-4.7-flash") as any, { messages, temperature } as any) as Promise<unknown>, 25_000);
     const c = typeof out?.response === "string" ? out.response : out?.choices?.[0]?.message?.content;
     if (typeof c === "string" && c.trim()) return c.trim();
   }
