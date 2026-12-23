@@ -62,26 +62,28 @@ const num = (s: string) => Number(s.replace(/[%,]/g, ""));
 // ---------- registration cost ----------
 
 export type Rates = Record<RateKey, number>;
-export type RateKey = "stamp" | "registration" | "localcity" | "localtown" | "localunion" | "vatsmall" | "vatlarge" | "vatsize" | "fixed" | "mutation";
+export type RateKey = "stamp" | "registration" | "localcity" | "localtown" | "localunion" | "vatsmall" | "vatmid" | "vatlarge" | "vatsize" | "vatsize2" | "fixed" | "mutation";
 export const DEFAULT_RATES: Rates = {
   stamp: 1.5, // % of deed value (Stamp Act 1899)
   registration: 1, // %
-  localcity: 3, // % local government tax in a city corporation (sources differ: 2 or 3)
-  localtown: 2, // % in a pourashava
-  localunion: 1, // % in a union parishad
-  vatsmall: 2, // % VAT on a developer flat up to vatsize sqft (NBR SRO 186-Ain/2019/43-VAT, as cited)
-  vatlarge: 4.5, // % above it
+  localcity: 2, // % local government tax in a city corporation (FY2025-26 budget, TBS 2 Jun 2025; MRA Data Center)
+  localtown: 2, // % in a pourashava (same)
+  localunion: 3, // % in a union parishad (same)
+  vatsmall: 1, // % VAT on a developer flat up to vatsize sqft (FY2025-26 budget)
+  vatmid: 2, // % from vatsize to vatsize2 sqft
+  vatlarge: 3, // % above vatsize2
   vatsize: 1600, // sqft
+  vatsize2: 2400, // sqft
   fixed: 20000, // ৳ deed writing, e-fee, N-fee, affidavit and chalan, a rough middle of ৳15,000 to ৳25,000
   mutation: 1170, // ৳ e-namjari: application 70, notice 50, khatian 100, DCR 950
 };
 const RATE_NAMES: Record<RateKey, string> = {
   stamp: "Stamp duty (%)", registration: "Registration fee (%)", localcity: "Local government tax, city corporation (%)",
-  localtown: "Local government tax, pourashava (%)", localunion: "Local government tax, union parishad (%)", vatsmall: "VAT, developer flat up to the size (%)",
-  vatlarge: "VAT, developer flat above the size (%)", vatsize: "VAT size line (sqft)", fixed: "Deed writing and small fees (৳)", mutation: "Mutation, e-namjari (৳)",
+  localtown: "Local government tax, pourashava (%)", localunion: "Local government tax, union parishad (%)", vatsmall: "VAT, developer flat up to the size (%)", vatmid: "VAT, developer flat between the two sizes (%)",
+  vatlarge: "VAT, developer flat above the size (%)", vatsize: "VAT size line (sqft)", vatsize2: "VAT upper size line (sqft)", fixed: "Deed writing and small fees (৳)", mutation: "Mutation, e-namjari (৳)",
 };
 const RATES_KEY = "property_rates";
-export const RATES_SOURCE = "Defaults from an advocate's 2026 guides (advmdshahalam.me, Aug and Sep 2026); sources differ and the Jan 2026 proposal to halve fees may change them.";
+export const RATES_SOURCE = "Defaults from MRA's Data Center (checked 23 Dec 2026): stamp duty on flats 1.5% (owner's rule), FY2025-26 budget rates for the rest. Resale between private owners has no VAT. Source tax is extra (5% of deed value or the area minimum for land; 8% for a flat). The Oct 2026 panel proposal to cut fees is not law.";
 
 let ready = false;
 async function schema(DB: D1Database) {
@@ -116,10 +118,11 @@ export function registrationCost(i: CostInput, r: Rates): { lines: CostLine[]; t
   ];
   if (i.kind === "flat" && i.developer) {
     if (i.sqft) {
-      const v = i.sqft > r.vatsize ? r.vatlarge : r.vatsmall;
-      lines.push({ name: "VAT on a developer flat", amount: (i.price * v) / 100, note: `${pct(v, 2)}, ${i.sqft > r.vatsize ? "over" : "up to"} ${r.vatsize} sqft` });
+      const v = i.sqft > r.vatsize2 ? r.vatlarge : i.sqft > r.vatsize ? r.vatmid : r.vatsmall;
+      const band = i.sqft > r.vatsize2 ? `over ${r.vatsize2}` : i.sqft > r.vatsize ? `${r.vatsize + 1} to ${r.vatsize2}` : `up to ${r.vatsize}`;
+      lines.push({ name: "VAT on a developer flat", amount: (i.price * v) / 100, note: `${pct(v, 2)}, ${band} sqft` });
     } else {
-      lines.push({ name: "VAT on a developer flat", amount: (i.price * r.vatsmall) / 100, note: `${pct(r.vatsmall, 2)} up to ${r.vatsize} sqft, ${pct(r.vatlarge, 2)} above: give the size` });
+      lines.push({ name: "VAT on a developer flat", amount: (i.price * r.vatsmall) / 100, note: `${pct(r.vatsmall, 2)} up to ${r.vatsize} sqft, ${pct(r.vatmid, 2)} to ${r.vatsize2}, ${pct(r.vatlarge, 2)} above: give the size` });
     }
   }
   lines.push({ name: "Deed writing and small fees", amount: r.fixed, note: "rough" });

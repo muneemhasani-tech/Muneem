@@ -53,16 +53,18 @@ describe("money", () => {
 describe("registration cost", () => {
   it("adds up a developer flat in a city corporation", () => {
     const c = registrationCost({ price: 1e7, kind: "flat", sqft: 1500, developer: true, area: "city" }, DEFAULT_RATES);
-    // 1.5% + 1% + 3% + 2% VAT + ৳20,000
-    expect(c.total).toBe(150000 + 100000 + 300000 + 200000 + 20000);
-    expect(c.share).toBeCloseTo(7.7, 5);
-    const big = registrationCost({ price: 1e7, kind: "flat", sqft: 1800, developer: true, area: "city" }, DEFAULT_RATES);
-    expect(big.lines.find((l) => l.name.startsWith("VAT"))!.amount).toBe(450000);
+    // the Data Center's rates (23 Dec 2026): 1.5% stamp + 1% fee + 2% local tax + 1% VAT up to 1,600 sqft + ৳20,000
+    expect(c.total).toBe(150000 + 100000 + 200000 + 100000 + 20000);
+    expect(c.share).toBeCloseTo(5.7, 5);
+    const vat = (sqft: number) => registrationCost({ price: 1e7, kind: "flat", sqft, developer: true, area: "city" }, DEFAULT_RATES).lines.find((l) => l.name.startsWith("VAT"))!;
+    expect(vat(1800).amount).toBe(200000); // 2% for 1,601-2,400 sqft
+    expect(vat(1800).note).toContain("1601 to 2400");
+    expect(vat(2500).amount).toBe(300000); // 3% above 2,400
   });
   it("land adds mutation and no VAT, and the area sets the local tax", () => {
     const c = registrationCost({ price: 5e6, kind: "land", developer: false, area: "union" }, DEFAULT_RATES);
     expect(c.lines.map((l) => l.name)).toEqual(["Stamp duty", "Registration fee", "Local government tax", "Deed writing and small fees", "Mutation (e-namjari)"]);
-    expect(c.lines[2].amount).toBe(50000);
+    expect(c.lines[2].amount).toBe(150000); // 3% in a union parishad
   });
   it("parses the words", () => {
     expect(parseCost("1.2cr flat 1450 sqft developer")).toEqual({ price: 12e6, kind: "flat", sqft: 1450, developer: true, area: "city" });
@@ -72,7 +74,7 @@ describe("registration cost", () => {
   });
   it("answers, keeps rates the owner sets, and resets", async () => {
     const a = (await costCommand(deps, "1cr flat 1500 sqft developer")).text;
-    expect(a).toContain("about ৳7.7 lakh (7.7%) for the buyer");
+    expect(a).toContain("about ৳5.7 lakh (5.7%) for the buyer");
     expect(a).toContain("• Stamp duty: ৳1.5 lakh (1.5%)");
     expect(a).toContain("2026 defaults");
     expect((await costCommand(deps, "set stamp 1")).text).toContain("Stamp duty (%) is now 1");
