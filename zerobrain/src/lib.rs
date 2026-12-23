@@ -15,6 +15,7 @@ pub mod llm;
 pub mod meetings;
 pub mod memory;
 pub mod notify;
+pub mod outbox;
 pub mod scheduler;
 pub mod skillrun;
 pub mod skills;
