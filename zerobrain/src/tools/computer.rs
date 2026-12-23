@@ -29,6 +29,15 @@ pub const MAX_TIMEOUT: u64 = 600;
 const READ_CAP: u64 = 64 * 1024;
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "ash", "busybox", "sudo", "su", "doas", "pkexec", "eval"];
+/// Under WSL, Windows programs run from Linux too: these are shells as well (and `wsl.exe` starts a fresh Linux
+/// shell, `runas` asks Windows for admin). Matched case-blind, with or without `.exe`.
+const WINDOWS_SHELLS: &[&str] = &["cmd", "powershell", "pwsh", "wsl", "bash.exe", "wscript", "cscript", "mshta", "runas", "start", "explorer", "rundll32", "conhost", "wt"];
+
+fn is_shell(prog: &str) -> bool {
+    let p = prog.to_lowercase();
+    let bare = p.strip_suffix(".exe").or_else(|| p.strip_suffix(".com")).unwrap_or(&p);
+    SHELLS.contains(&bare) || WINDOWS_SHELLS.contains(&bare) || WINDOWS_SHELLS.contains(&p.as_str())
+}
 
 pub struct ComputerRunTool {
     pub roots: Vec<PathBuf>,
@@ -67,7 +76,7 @@ impl ComputerRunTool {
             bail!("arguments must be <= {MAX_ARG_LEN} chars with no NUL bytes");
         }
         let prog = Path::new(&argv[0]).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        if !self.allow_shell && SHELLS.contains(&prog.as_str()) {
+        if !self.allow_shell && is_shell(&prog) {
             bail!("'{prog}' is not allowed (no shells/sudo); pass the real program and its arguments");
         }
         let cwd = match args["cwd"].as_str() {
@@ -218,6 +227,12 @@ mod tests {
             json!({"argv": ["sh", "-c", "id"]}),
             json!({"argv": ["/bin/bash", "-c", "id"]}),
             json!({"argv": ["sudo", "ls"]}),
+            json!({"argv": ["cmd.exe", "/c", "dir"]}),
+            json!({"argv": ["/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", "-c", "id"]}),
+            json!({"argv": ["PowerShell.EXE", "-c", "id"]}),
+            json!({"argv": ["pwsh", "-c", "id"]}),
+            json!({"argv": ["wsl.exe", "-e", "id"]}),
+            json!({"argv": ["mshta.exe", "x"]}),
             json!({"argv": ["ls", "a\u{0}b"]}),
             json!({"argv": vec!["x"; MAX_ARGS + 1]}),
             json!({"argv": ["cat", ".env"]}),
