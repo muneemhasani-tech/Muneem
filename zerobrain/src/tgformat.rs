@@ -158,7 +158,7 @@ fn icon_word(c: char) -> Option<&'static str> {
 }
 
 /// The symbols a button may carry, one meaning each (the same list as BUTTON_SYMBOLS in edge/src/style.ts).
-pub const BUTTON_SYMBOLS: &[&str] = &["📅", "⏰", "🔎", "🏠", "🛠", "💻", "👍", "👎", "☰", "🗓", "🌅", "☀", "🔔", "🧠", "✅", "📸", "🗂", "🧑‍💼", "🤖", "📍", "🗺", "🧊", "🎬", "⚙", "🧾", "🏦", "📈", "📏", "📐", "💼", "📑", "✍", "🚗", "⚖"];
+pub const BUTTON_SYMBOLS: &[&str] = &["📅", "⏰", "🔎", "🏠", "🛠", "💻", "👍", "👎", "☰", "🗓", "🌅", "☀", "🔔", "🧠", "✅", "📸", "🗂", "🧑‍💼", "🤖", "📍", "🗺", "🧊", "🎬", "⚙", "🧾", "🏦", "📈", "📏", "📐", "💼", "📑", "✍", "🚗", "⚖", "📜"];
 
 /// A button label in ZeroBrain's style: plain words, led by one symbol from BUTTON_SYMBOLS when it has one.
 pub fn button_label(s: &str) -> String {

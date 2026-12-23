@@ -92,11 +92,12 @@ export const PROPERTY_KEYBOARD = kb([
   [cmdBtn("📑 Land papers", "/docs land"), cmdBtn("📑 Flat papers", "/docs flat"), cmdBtn("📑 Building papers", "/docs building")],
   [promptBtn("✍️ Write a listing", "listing"), cmdBtn("🗺 Nearby places", "/place")],
   [promptBtn("🚗 Plan site visits", "visits"), promptBtn("⚖️ Rent or buy", "invest")],
+  [promptBtn("📜 Check land records", "landcheck")],
 ]);
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -114,6 +115,7 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   units: { text: "Reply with a number and a unit, for example: 5 katha", command: "/units", placeholder: "5 katha" },
   fee: { text: "Reply with the deal value, for example: 1.2cr (add nrb for the NRB bundle)", command: "/fee", placeholder: "1.2cr" },
   visits: { text: "Reply with the places, split by commas. The first one is where you start. For example: MRA office Bashundhara, Gulshan 2, Banani Road 11", command: "/visits", placeholder: "Bashundhara office, Gulshan 2, Banani 11" },
+  landcheck: { text: "Reply with what you know about the plot, for example: mouza Purbachal dag 3381 (or: developer Assure, or: project Sunvalley)", command: "/landcheck", placeholder: "mouza Purbachal dag 3381" },
   invest: { text: "Reply with the price and the monthly rent, for example: 1.4cr rent 45k", command: "/invest", placeholder: "1.4cr rent 45k" },
   listing: { text: "Reply with the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing", command: "/listing", placeholder: "3 bed, Block D, 1,650 sqft, 1.4cr" },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },

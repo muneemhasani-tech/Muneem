@@ -195,6 +195,7 @@ export type CloudCmd =
   | { op: "listing"; arg: string }
   | { op: "visits"; arg: string }
   | { op: "invest"; arg: string }
+  | { op: "landcheck"; arg: string }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
@@ -296,6 +297,10 @@ export function parseCloudCommand(text: string): CloudCmd | null {
     case "invest":
     case "rentorbuy":
       return { op: "invest", arg };
+    case "landcheck":
+    case "khatian":
+    case "dap":
+      return { op: "landcheck", arg };
     case "snooze": {
       const [n, ...rest] = arg.split(/\s+/);
       const id = Number((n ?? "").replace(/^#/, ""));

@@ -64,3 +64,31 @@ describe("/invest", () => {
     expect(t).toMatch(/This assumes 30% down, a loan at 11% over 20 years/);
   });
 });
+
+import { landcheckCommand, parseLandAsk } from "../src/landcheck";
+import { readingGrade } from "../sandbox/messages";
+describe("/landcheck", () => {
+  it("reads the plot details", () => {
+    expect(parseLandAsk("mouza Purbachal dag 3381")).toMatchObject({ mouza: "Purbachal", dag: "3381" });
+    expect(parseLandAsk("khatian no. 1245")).toMatchObject({ khatian: "1245" });
+    expect(parseLandAsk("developer Assure Group")).toMatchObject({ developer: "Assure Group" });
+  });
+  it("gives four free steps with the real sites, tailored to the dag", () => {
+    const t = landcheckCommand("mouza Purbachal dag 3381").text;
+    expect(t).toMatch(/^Here's how to check mouza Purbachal, dag 3381 for free\./);
+    expect(t).toMatch(/dlrms\.land\.gov\.bd/);
+    expect(t).toMatch(/masterplan\.rajuk\.gov\.bd/);
+    expect(t).toMatch(/search dag 3381/);
+    expect(look(t)).toMatch(/^<b>/);
+    expect(readingGrade(t)).toBeLessThanOrEqual(8);
+  });
+  it("points a developer or project check to RAJUK's lists", () => {
+    const t = landcheckCommand("developer Assure").text;
+    expect(t).toMatch(/registered developers/);
+    expect(t).toMatch(/rajuk\.gov\.bd/);
+  });
+  it("is a cloud command with a button", () => {
+    expect(parseCloudCommand("/khatian 1245")).toEqual({ op: "landcheck", arg: "1245" });
+    expect(JSON.stringify(PROPERTY_KEYBOARD)).toContain("Check land records");
+  });
+});

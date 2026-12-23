@@ -1,0 +1,31 @@
+# DLRMS and RAJUK data for ZeroBrain
+
+Checked 23 Dec 2026, public pages only, no sign-in anywhere.
+
+## What each site gives for free
+
+**DLRMS (dlrms.land.gov.bd), Ministry of Land**
+- Free, no sign-in: khatian list per mouza (number and first owner), search by khatian, search by dag or owner name ("অধিকতর অনুসন্ধান"), the mutation (namjari) khatian tab, application status.
+- Paid: a khatian copy with QR code, Tk 120 (shows dag, area, land class and share); a certified copy, Tk 120 by post; mouza map sheets by post. Ordering needs a mobile number and an NID.
+- map.land.gov.bd shows mouza maps for free.
+- land.gov.bd (the parent site) puts a Cloudflare "checking your browser" page in front of automated visitors, so a bot on the Worker would be stopped there.
+- The official way in for software is LISF, the Land Information and Services Framework (Ministry of Land and a2i). Its integration standard (v1.4, waiting for final approval) lists 48 APIs: khatian, dag, owner, deed and mouza lookups. An app must register and be approved for each method, and may not store LISF's core data.
+
+**RAJUK (rajuk.gov.bd)**
+- DAP 2022-2035 online map: masterplan.rajuk.gov.bd. Find Plot (district, upazila, mouza, plot) then Download Report gives the land use and building rules for a dag. Free, no sign-in. It runs on Esri ArcGIS with RAJUK's own map key; ZeroBrain must not reuse that key.
+- Public lists (scanned Bangla PDFs): registered real estate developers (updated 16 Jun 2026, 15 pages), approved private housing projects, land acquisition cases, and approved layouts for 11 private projects including Bashundhara.
+- eCPS (ecps.gov.bd) handles land use clearance and plan approval. It needs an applicant account; it was hacked and suspended in May 2025 (Financial Express, Aug 2025). No public search of approved building plans was found.
+- The plot-based land record system (wplrs.rajuk.gov.bd) and its land acquisition viewer did not load on 23 Dec.
+
+## What ZeroBrain does now (no sign-in, no scraping)
+
+- `/landcheck mouza Purbachal dag 3381` (also `/khatian`, `/dap`, and the "📜 Check land records" button): the four free steps, tailored to what he typed, with the links. `/landcheck developer X` or `project X` points to RAJUK's lists.
+- He sends back a photo of the khatian or the DAP report and ZeroBrain reads it with the file reader it already has.
+- The sandbox's land paper check (`edge/sandbox/realtor.ts` `checkLand`) compares the deed to the record once both are typed in. It goes live when the khatian photo can be turned into fields.
+
+## Options for more (each needs his say)
+
+1. **Apply for LISF access** (free for now, per the standard): the only approved way for software to read DLRMS records. Needs a registered company and an application to the Ministry of Land and a2i.
+2. **Import RAJUK's public lists once a month**: the Worker downloads the PDFs, a picture reader turns the scanned pages into text, and `/landcheck developer X` answers from that copy, with the list's date. Public data, so a free model is fine. About a day's work.
+3. **Ask RAJUK for DAP data**: RAJUK's GIS cell could share the DAP land use layer or a key for it.
+4. **His Chrome, on request**: ZeroBrain opens DLRMS or the DAP map in his own browser and reads the result for one plot at a time, when he asks. Slower, but uses the sites the way a person does.
