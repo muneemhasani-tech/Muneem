@@ -12,6 +12,7 @@
 import { checkAnswer, stripThought } from "./figures";
 import { rewritePlainWords } from "./plainwords";
 import { look, lookMarkup, plainLook } from "./style";
+import { investCommand, visitsCommand } from "./realtor";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
   ALLOWED_UPDATES,
@@ -941,6 +942,10 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return docsCommand(cmd.arg);
     case "listing":
       return listingCommand(propDeps(env), cmd.arg);
+    case "visits":
+      return visitsCommand(spatialDeps(env), cmd.arg);
+    case "invest":
+      return investCommand(cmd.arg);
     case "schedule":
       return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":

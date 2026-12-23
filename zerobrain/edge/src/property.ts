@@ -19,7 +19,9 @@ export const PROPERTY_HELP = `🏠 Property tools (cloud, laptop on or off):
 /rate 1.2cr 1450 sqft [bashundhara] – price per sqft and per katha, against your own area figures
 /fee 1.2cr [nrb] – MRA's fee for a deal
 /docs land | flat | building – papers to check before buying
-/listing 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing – a post ready to share`;
+/listing 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing – a post ready to share
+/visits office, Gulshan 2, Banani Road 11 – the best order for site visits, with drive times
+/invest 1.4cr rent 45k – whether buying or renting comes out ahead over 10 years`;
 
 // ---------- money and numbers ----------
 

@@ -2,8 +2,8 @@
 // Every tool here is plain code: no model calls, no network, no sign-ins, so trying them costs no usage.
 // Where going live needs a model, a website or a sign-in, the tool takes what that would give it as input,
 // and docs/inhouse/realtor-sandbox.md says what it needs.
-import { emi, parseTaka, taka } from "../src/property";
-import { haversineKm } from "../src/spatial";
+import { parseTaka, taka } from "../src/property";
+export { planVisits, rentVsBuy, type Stop, type Route, type InvestIn, type InvestYear } from "../src/realtor";
 
 // ---------- shared ----------
 export interface Listing { id: string; area: string; type: "flat" | "land"; beds?: number; sqft?: number; katha?: number; price: number; url?: string; seenOn: string }
@@ -121,39 +121,6 @@ export function voiceToLead(t: string): CrmLead {
   return lead;
 }
 
-// ---------- 6. site visit planner ----------
-export interface Stop { name: string; lat: number; lon: number; minutes?: number }
-export interface Route { order: string[]; legs: Array<{ from: string; to: string; km: number; minutes: number }>; totalKm: number; driveMinutes: number; totalMinutes: number }
-/** Dhaka driving: road distance is about 1.4x the straight line, and traffic runs about 14 km/h in the day. */
-export const ROAD_FACTOR = 1.4, CITY_KMH = 14;
-const driveMin = (km: number) => Math.max(5, Math.round(((km * ROAD_FACTOR) / CITY_KMH) * 60));
-/** Visits ordered from a start point: nearest next, then improved by swapping pairs (2-opt). */
-export function planVisits(start: Stop, stops: Stop[], visitMinutes = 30): Route {
-  const d = (a: Stop, b: Stop) => haversineKm({ lat: a.lat, lon: a.lon }, { lat: b.lat, lon: b.lon });
-  const left = [...stops], order: Stop[] = [];
-  let at = start;
-  while (left.length) {
-    left.sort((a, b) => d(at, a) - d(at, b));
-    at = left.shift()!;
-    order.push(at);
-  }
-  const len = (o: Stop[]) => o.reduce((s, x, i) => s + d(i ? o[i - 1] : start, x), 0);
-  let better = true;
-  while (better) {
-    better = false;
-    for (let i = 0; i < order.length - 1; i++) for (let j = i + 1; j < order.length; j++) {
-      const t = [...order.slice(0, i), ...order.slice(i, j + 1).reverse(), ...order.slice(j + 1)];
-      if (len(t) + 1e-9 < len(order)) { order.splice(0, order.length, ...t); better = true; }
-    }
-  }
-  const legs = order.map((x, i) => {
-    const from = i ? order[i - 1] : start, km = d(from, x);
-    return { from: from.name, to: x.name, km: Math.round(km * ROAD_FACTOR * 10) / 10, minutes: driveMin(km) };
-  });
-  const driveMinutes = legs.reduce((s, l) => s + l.minutes, 0);
-  return { order: order.map((x) => x.name), legs, totalKm: Math.round(legs.reduce((s, l) => s + l.km, 0) * 10) / 10, driveMinutes, totalMinutes: driveMinutes + order.reduce((s, x) => s + (x.minutes ?? visitMinutes), 0) };
-}
-
 // ---------- 7. photo to listing ----------
 export interface PhotoFacts { area: string; beds: number; baths: number; sqft: number; price: number; floor?: number; facing?: string; seen: string[] }
 const BN_DIGITS = "০১২৩৪৫৬৭৮৯";
@@ -179,30 +146,6 @@ export function photoListing(p: PhotoFacts): { en: string; bn: string; leftOut: 
     "দেখতে চাইলে MRA Real Estate-কে মেসেজ করুন।",
   ].filter(Boolean).join("\n");
   return { en, bn: bnText, leftOut: p.seen.filter((s) => !BN_SEEN[s]) };
-}
-
-// ---------- 8. investment view ----------
-export interface InvestIn { price: number; downPct: number; ratePct: number; loanYears: number; rentNow: number; rentGrowthPct: number; growthPct: number; serviceMonthly: number; buyCostPct: number; returnPct: number; years: number }
-export interface InvestYear { year: number; buyWorth: number; rentWorth: number }
-/** Buy with a loan against renting and investing the difference, year by year. Worth = what you would hold if you sold. */
-export function rentVsBuy(i: InvestIn): { rows: InvestYear[]; breakEven: number | null; monthly: number } {
-  const down = (i.price * i.downPct) / 100, loan = i.price - down, m = emi(loan, i.ratePct, i.loanYears).monthly;
-  let balance = loan, invest = down + (i.price * i.buyCostPct) / 100, rent = i.rentNow;
-  const r = i.ratePct / 1200, rows: InvestYear[] = [];
-  let breakEven: number | null = null;
-  for (let y = 1; y <= i.years; y++) {
-    for (let k = 0; k < 12; k++) {
-      const ownCost = (y <= i.loanYears ? m : 0) + i.serviceMonthly;
-      if (y <= i.loanYears) balance = balance * (1 + r) - m;
-      invest = invest * (1 + i.returnPct / 1200) + (ownCost - rent);
-    }
-    rent *= 1 + i.rentGrowthPct / 100;
-    const value = i.price * (1 + i.growthPct / 100) ** y;
-    const row = { year: y, buyWorth: Math.round(value - Math.max(0, balance)), rentWorth: Math.round(invest) };
-    if (breakEven == null && row.buyWorth >= row.rentWorth) breakEven = y;
-    rows.push(row);
-  }
-  return { rows, breakEven, monthly: Math.round(m) };
 }
 
 // ---------- 9. client market report ----------

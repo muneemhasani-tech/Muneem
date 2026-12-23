@@ -1,7 +1,8 @@
 // SANDBOX ONLY: what each of the ten tools would say in Telegram. Written for an 8th grader: the answer first,
 // short lines, "• Label: value" facts, everyday words, no scores or jargon. look() then gives it ZeroBrain's calm look.
 import { taka } from "../src/property";
-import type { AreaPrice, CrmLead, DealStatus, Flag, InvestYear, Match, Nudge, Route } from "./realtor";
+import type { AreaPrice, CrmLead, DealStatus, Flag, Match, Nudge } from "./realtor";
+export { sayInvest, sayRoute } from "../src/realtor";
 
 export function sayPrice(p: AreaPrice | null, area: string, verdict?: string): string {
   if (!p) return `I don't have enough listings for ${area} yet to give a fair price.`;
@@ -63,31 +64,6 @@ export function sayLead(l: CrmLead): string {
     "",
     ...rows.filter(([, v]) => v).map(([k, v]) => `• ${k}: ${v}`),
     missing.length ? `\nI didn't catch the ${missing.join(" or ")}. Reply with it and I'll add it.` : null,
-  ].filter((x) => x !== null).join("\n");
-}
-
-export function sayRoute(r: Route, startAt: string): string {
-  const h = Math.floor(r.totalMinutes / 60), m = r.totalMinutes % 60;
-  return [
-    `Your ${r.order.length} visits take about ${h ? `${h} hr ` : ""}${m} min, starting at ${startAt}.`,
-    "",
-    ...r.legs.map((l, i) => `${i + 1}. ${l.to}: ${l.minutes} min drive`),
-    "",
-    `That's ${r.totalKm} km of driving, with 30 minutes at each place. Times allow for Dhaka traffic.`,
-  ].join("\n");
-}
-
-export function sayInvest(rows: InvestYear[], breakEven: number | null, monthly: number, years: number, assumes = ""): string {
-  const last = rows[rows.length - 1], pick = rows.filter((r) => [1, 3, 5, 10].includes(r.year));
-  const lead = breakEven ? `Buying comes out ahead after ${breakEven} year${breakEven > 1 ? "s" : ""}.` : `Renting comes out ahead for all ${years} years.`;
-  return [
-    lead,
-    "",
-    `• Loan payment: ${taka(monthly)} a month`,
-    ...pick.map((r) => `• After ${r.year} year${r.year > 1 ? "s" : ""}: buy ${taka(r.buyWorth)}, rent ${taka(r.rentWorth)}`),
-    "",
-    `"Buy" is the flat's value minus the loan left. "Rent" is your savings if you rented and invested the rest. After ${last.year} years the gap is ${taka(Math.abs(last.buyWorth - last.rentWorth))}.`,
-    assumes ? `\n${assumes}` : null,
   ].filter((x) => x !== null).join("\n");
 }
 
