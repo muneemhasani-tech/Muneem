@@ -29,3 +29,10 @@ Checked 23 Dec 2026, public pages only, no sign-in anywhere.
 2. **Import RAJUK's public lists once a month**: the Worker downloads the PDFs, a picture reader turns the scanned pages into text, and `/landcheck developer X` answers from that copy, with the list's date. Public data, so a free model is fine. About a day's work.
 3. **Ask RAJUK for DAP data**: RAJUK's GIS cell could share the DAP land use layer or a key for it.
 4. **His Chrome, on request**: ZeroBrain opens DLRMS or the DAP map in his own browser and reads the result for one plot at a time, when he asks. Slower, but uses the sites the way a person does.
+
+## RAJUK acquired land list (built 23 Dec 2026)
+
+- Source: RAJUK's public PDF "acquired land (Estate and Land-01) LA cases included in the gazette", 23 scanned Bangla pages, linked from RAJUK's lists page. Default address is `RAJUK_LA_PDF` in `edge/src/acquired.ts`; kv `rajuk_la_url` overrides it when RAJUK posts a new file.
+- How: once a month the cloud cron fetches the PDF and a free Gemini model reads 3 pages a minute (Gemini's own generateContent API with the PDF inline; needs LLM_API_KEY). Rows: case, project, year, acres, mouza (Bangla), mouza in English letters, district. The new list replaces the old one only when the whole PDF is read and at least 20 rows came out; a failed read keeps the old list and tries again the next day.
+- Use: `/landcheck mouza X ...` and a khatian or DAP photo whose caption names the mouza put a warning first when the mouza is on the list, with up to 3 case lines. The list names mouzas, not dags, so the warning says to check the dag against the case before paying. `/landcheck refresh` reads it again now.
+- Limits: the PDF must stay under 14 MB for an inline read. Only land RAJUK acquired itself is on it, not other government acquisitions.

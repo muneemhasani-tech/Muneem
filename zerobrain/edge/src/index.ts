@@ -13,7 +13,8 @@ import { checkAnswer, stripThought } from "./figures";
 import { rewritePlainWords } from "./plainwords";
 import { look, lookMarkup, plainLook } from "./style";
 import { investCommand, visitsCommand } from "./realtor";
-import { isLandDocCaption, landDocQuestion, landcheckCommand } from "./landcheck";
+import { isLandDocCaption, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
+import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
   ALLOWED_UPDATES,
@@ -736,6 +737,59 @@ async function askAboutPhoto(env: Env, question: string, bytes: Uint8Array, star
   return askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: `Description of the picture (made by a vision model):\n<<<\n${described}\n>>>\n\nQuestion: ${question}` }], start, kindOf(question, false));
 }
 
+/** When the caption names a mouza ("khatian mouza Badda, dag 12"), the acquired-land warning goes first. */
+async function landWarning(env: Env, caption: string): Promise<string> {
+  const lines = acquiredLines(await loadAcquired((k) => kvGet(env, k)), parseLandAsk(caption).mouza);
+  return lines[0]?.startsWith("⚠️") ? lines.join("\n") + "\n" : "";
+}
+
+/** RAJUK's acquired land list: the PDF comes from RAJUK's public storage, a free Gemini model reads a few pages
+ *  at a time (Gemini's own API, which takes a PDF inline). */
+function acqDeps(env: Env): AcqDeps {
+  return {
+    kvGet: (k) => kvGet(env, k),
+    kvSet: (k, v) => kvSet(env, k, v),
+    now,
+    async getPdf(url) {
+      if (!/^https:\/\//.test(url)) throw new Error("not an https address");
+      const r = await withTimeout(fetch(url), 30_000);
+      if (!r.ok) throw new Error(`the PDF answered ${r.status}`);
+      const len = Number(r.headers.get("content-length") || 0);
+      if (len > MAX_PDF_BYTES) throw new Error("the PDF is too large");
+      return new Uint8Array(await r.arrayBuffer());
+    },
+    async readPages(pdf, _from, _to, prompt) {
+      const key = (env.LLM_API_KEY || "").trim();
+      if (!key) throw new Error("no Gemini key");
+      const model = ((env as any).GEMINI_FLASH_MODEL || "gemini-3.8-flash").trim();
+      const base = /^https:\/\/generativelanguage\.googleapis\.com/.test(env.LLM_BASE_URL || "") || !env.LLM_BASE_URL ? "https://generativelanguage.googleapis.com/v1beta" : (env.LLM_BASE_URL || "").replace(/\/openai\/?$/, "").replace(/\/+$/, "");
+      const r = await withTimeout(
+        fetch(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts: [{ inline_data: { mime_type: "application/pdf", data: toBase64(pdf) } }, { text: prompt }] }],
+            generationConfig: { temperature: 0, responseMimeType: "application/json" },
+          }),
+        }),
+        120_000,
+      );
+      if (!r.ok) throw new Error(`the reader answered ${r.status}`);
+      const j: any = await r.json();
+      return (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");
+    },
+  };
+}
+
+async function acqJob(env: Env) {
+  try {
+    const msg = await acquiredTick(acqDeps(env));
+    if (msg) await tgSend(env, msg);
+  } catch (e) {
+    console.log("rajuk la failed", String(e).slice(0, 300));
+  }
+}
+
 /** Answer the owner's question about a photo or document he sent. Errors become a plain sentence. */
 async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, caption: string, start: number): Promise<string> {
   try {
@@ -743,7 +797,7 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
     if (kind === "photo") {
       const bytes = await tgFile(env, f, MAX_PHOTO_BYTES);
       if (isFloorPlanCaption(caption)) return await floorPlanAnswer(spatialDeps(env), toBase64(bytes));
-      if (isLandDocCaption(caption)) return await askAboutPhoto(env, landDocQuestion(caption), bytes, start);
+      if (isLandDocCaption(caption)) return (await landWarning(env, caption)) + (await askAboutPhoto(env, landDocQuestion(caption), bytes, start));
       return `🖼 ${await askAboutPhoto(env, caption.trim() || PHOTO_DEFAULT_Q, bytes, start)}`;
     }
     const bytes = await tgFile(env, f, MAX_DOC_BYTES);
@@ -754,7 +808,8 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
     // a document is text by now: its kind comes from the question and the file together (a long file is `long`)
     const prompt = `File: ${f.name}\n<<<\n${doc.text}\n>>>\n\nQuestion: ${q}`;
     const out = await askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: prompt }], start, kindOf(prompt, false));
-    return `📄 ${out}${doc.clipped ? "\n\n(It is a long file: I read the first part only.)" : ""}`;
+    const warn = isLandDocCaption(caption) ? await landWarning(env, caption) : "";
+    return `${warn}📄 ${out}${doc.clipped ? "\n\n(It is a long file: I read the first part only.)" : ""}`;
   } catch (e) {
     return `I couldn't read that ${kind === "photo" ? "photo" : "file"}: ${String((e as Error)?.message ?? e).slice(0, 200)}.`;
   }
@@ -949,7 +1004,11 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
     case "invest":
       return investCommand(cmd.arg);
     case "landcheck":
-      return landcheckCommand(cmd.arg);
+      if (/^\s*(refresh|update)\s*$/i.test(cmd.arg)) {
+        await refreshAcquired(acqDeps(env));
+        return { text: "I'll read RAJUK's acquired land list again in the next few minutes, and tell you when it's done." };
+      }
+      return landcheckCommand(cmd.arg, await loadAcquired((k) => kvGet(env, k)));
     case "schedule":
       return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":
@@ -1709,5 +1768,6 @@ export default {
     ctx.waitUntil(workJob(e));
     ctx.waitUntil(hiringJob(e));
     ctx.waitUntil(socialJob(e));
+    ctx.waitUntil(acqJob(e));
   },
 } satisfies ExportedHandler<Env>;

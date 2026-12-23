@@ -2,6 +2,8 @@
 // links; it does not log in to or read these sites itself (see docs/inhouse/land-records.md for why).
 // Plain text, no AI model.
 
+import { acquiredLines, type AcqList } from "./acquired";
+
 type Reply = { text: string };
 
 export interface LandAsk { dag?: string; khatian?: string; mouza?: string; project?: string }
@@ -18,7 +20,7 @@ export const LAND_MAP = "https://map.land.gov.bd";
 export const DAP_MAP = "https://masterplan.rajuk.gov.bd";
 export const RAJUK_LISTS = "https://rajuk.gov.bd/pages/static-pages/6922dbda933eb65569e0d00c";
 
-export function landcheckCommand(arg: string): Reply {
+export function landcheckCommand(arg: string, acquired: AcqList | null = null): Reply {
   const a = parseLandAsk(arg);
   if (a.project) {
     return {
@@ -34,10 +36,12 @@ export function landcheckCommand(arg: string): Reply {
     };
   }
   const plot = [a.mouza ? `mouza ${a.mouza}` : "", a.dag ? `dag ${a.dag}` : "", a.khatian ? `khatian ${a.khatian}` : ""].filter(Boolean).join(", ");
+  const warn = acquiredLines(acquired, a.mouza);
   return {
     text: [
       plot ? `Here's how to check ${plot} for free.` : "Here's how to check a plot for free, in four steps.",
       "",
+      ...warn,
       `1. Owner: on ${DLRMS}, pick the district, upazila and mouza. ${a.khatian ? `Type khatian ${a.khatian} in the search box.` : a.dag ? `Use the "অধিকতর অনুসন্ধান" button to search dag ${a.dag}.` : "Search by khatian, dag or owner name."}`,
       `2. Recent sales: on the same site, open the "নামজারি খতিয়ান" tab. It shows the owner after a sale or inheritance.`,
       `3. Where it is: open the mouza map on ${LAND_MAP}.`,
