@@ -192,8 +192,8 @@ impl Config {
             bin => Some(crate::tools::notebook::NotebookConfig {
                 bin: bin.to_string(),
                 notebooks: opt("NOTEBOOKLM_NOTEBOOKS", ""),
-                tags: opt("NOTEBOOKLM_TAGS", "mra"),
-                timeout_s: opt("NOTEBOOKLM_TIMEOUT_S", "90").trim().parse::<u64>().unwrap_or(90).clamp(10, 300),
+                tags: opt("NOTEBOOKLM_TAGS", "mra-facts"),
+                timeout_s: opt("NOTEBOOKLM_TIMEOUT_S", "150").trim().parse::<u64>().unwrap_or(150).clamp(10, 300),
             }),
         };
         let browser_domains = opt("BROWSER_ALLOWED_DOMAINS", "")

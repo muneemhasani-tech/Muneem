@@ -32,8 +32,14 @@ with the laptop off. Nothing here is built yet. The detail is in the three plans
 
 ## NotebookLM (laptop only)
 
-`notebook_ask` lets the laptop bot ask the owner's NotebookLM notebooks (his real-estate knowledge bases) through the
-`nlm` tool on Windows (`src/tools/notebook.rs`). WSL starts `nlm.exe` directly, so it uses the sign-in from `nlm login`.
-Settings in `.env`: `NOTEBOOKLM_BIN=/mnt/c/Users/<you>/.local/bin/nlm.exe` (empty = off), `NOTEBOOKLM_TAGS=mra`
-(notebooks tagged with `nlm tag`), or `NOTEBOOKLM_NOTEBOOKS=<names or ids>`, and `NOTEBOOKLM_TIMEOUT_S=90`.
-When the Google sign-in runs out the bot says to run `nlm login` again. The cloud never has this tool.
+`notebook_ask` lets the laptop bot ask the owner's NotebookLM notebooks through the `nlm` tool on Windows
+(`src/tools/notebook.rs`). WSL starts `nlm.exe` directly, so it uses the sign-in from `nlm login`.
+
+Facts only (owner's rule, 2026-12-23): only fact-source notebooks are connected (law, fees and taxes, RAJUK/MoHPW,
+government land services, BBS, layouts), not idea notebooks (avatars, SOPs, strategy, content plans). Every question
+is sent with a "facts in the sources, with citations, else NOT IN SOURCES" rule; an answer is kept only when NotebookLM
+returns the source passage it cites, and that passage is passed on with the notebook's name.
+
+Settings in `.env`: `NOTEBOOKLM_BIN` (empty = off), `NOTEBOOKLM_NOTEBOOKS=Label=notebook-id,...` (asked one by one,
+4 at a time, as JSON with quotes), else `NOTEBOOKLM_TAGS=mra-facts` (one cross query, no quotes to check),
+`NOTEBOOKLM_TIMEOUT_S=150`. When the Google sign-in runs out the bot says to run `nlm login`. The cloud never has this tool.
