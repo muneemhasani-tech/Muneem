@@ -84,7 +84,9 @@ pub fn nlm_args(cfg: &NotebookConfig, question: &str) -> Vec<String> {
 
 fn says_not_in_sources(answer: &str) -> bool {
     let l = answer.to_lowercase();
-    if l.contains("not in sources") {
+    // the whole answer is "NOT IN SOURCES" (with markup or a full stop); a single section saying so is not
+    let bare: String = l.chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect();
+    if bare.split_whitespace().collect::<Vec<_>>().join(" ") == "not in sources" {
         return true;
     }
     let first: String = l.split(['.', '\n']).find(|s| !s.trim().is_empty()).unwrap_or("").to_string();
@@ -92,6 +94,11 @@ fn says_not_in_sources(answer: &str) -> bool {
      "do not contain", "does not contain", "do not provide", "does not provide", "not mentioned", "no information"]
         .iter()
         .any(|p| first.contains(p))
+}
+
+/// Lines that only say a part is missing ("Time limits: NOT IN SOURCES") are dropped; the sourced parts stay.
+fn drop_missing_lines(answer: &str) -> String {
+    answer.lines().filter(|l| !l.to_lowercase().contains("not in sources")).collect::<Vec<_>>().join("\n")
 }
 
 /// Cut offers and suggestions ("Want me to…", "I can also…"): only what the sources say stays.
@@ -131,7 +138,7 @@ pub fn facts_from(label: &str, raw: &str) -> Option<String> {
     if quotes.is_empty() {
         return None; // no passage to check it against: not a verifiable fact
     }
-    let body = strip_offers(answer);
+    let body = strip_offers(&drop_missing_lines(answer));
     if body.is_empty() {
         return None;
     }
@@ -218,7 +225,8 @@ Do not fill the gap with a guess: say it is not in his NotebookLM."
         truncate(
             format!(
                 "From the owner's NotebookLM (only answers backed by a quoted source are kept; give these facts as they are, \
-name the notebook, add nothing that is not here):\n\n{}",
+name the notebook, add nothing that is not here). His Persistent Context and MRA notes are checked and newer: where a \
+figure here differs from them, give his notes' figure, and never call a rate from an older fiscal year current.\n\n{}",
                 kept.join("\n\n")
             ),
             MAX_OUTPUT,
@@ -319,6 +327,15 @@ mod tests {
         assert!(facts_from("Law", r#"{"answer":"Your sources do not specify the stamp duty rate. They only detail gain tax.","references":[{"cited_text":"8% per katha gain tax in prime areas of Dhaka"}]}"#).is_none());
         assert!(facts_from("Law", r#"{"answer":"NOT IN SOURCES","references":[]}"#).is_none());
         assert!(facts_from("x", "not json").is_none());
+    }
+
+    #[test]
+    fn one_missing_section_does_not_drop_a_sourced_answer() {
+        // recorded from his Regulatory notebook on 23 Dec 2026 (trimmed): the fee is sourced, the time limit is not
+        let raw = r#"{"answer":"**Fees:**\n* **Official Fee:** **Tk 1,170** (total, must be paid online) [5, 6].\n\n**Time Limits:**\n* **NOT IN SOURCES.**","references":[{"cited_text":"e-Mutation fee Tk 1,170 must be paid online through land.gov.bd"}]}"#;
+        let f = facts_from("Regulatory", raw).unwrap();
+        assert!(f.contains("1,170") && !f.to_lowercase().contains("not in sources"), "{f}");
+        assert!(facts_from("x", r#"{"answer":"**NOT IN SOURCES.**","references":[{"cited_text":"something long enough here"}]}"#).is_none());
     }
 
     #[test]

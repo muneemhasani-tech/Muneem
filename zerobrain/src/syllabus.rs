@@ -218,7 +218,7 @@ pub fn eval_cases() -> Vec<crate::eval::Case> {
         .units
         .iter()
         .flat_map(|u| &u.lessons)
-        .map(|l| crate::eval::Case { id: format!("syl-{}", topic_slug(&l.topic)), kind: "fact".into(), q: l.test.q.clone(), must: l.test.must.clone(), any: vec![], must_not: l.test.must_not.clone() })
+        .map(|l| crate::eval::Case { id: format!("syl-{}", topic_slug(&l.topic)), kind: "fact".into(), q: l.test.q.clone(), must: l.test.must.clone(), any: vec![], must_not: l.test.must_not.clone(), fix: String::new() })
         .collect()
 }
 
@@ -233,7 +233,14 @@ pub fn failure_correction(case_id: &str, why: &str) -> Option<String> {
 /// Write one failed report-card answer into the call log as a correction (zb-eval --learn on). False when the
 /// case isn't a syllabus test or the log can't be written.
 pub fn record_failure(log: &crate::brain::calllog::CallLog, case: &crate::eval::Case, answer: &str, model: &str, why: &str) -> bool {
-    let Some(fix) = failure_correction(&case.id, why) else { return false };
+    let fix = match failure_correction(&case.id, why) {
+        Some(f) => f,
+        // a stress test with its own right answer (never a held-out one: those measure, they are not taught)
+        None if !case.fix.trim().is_empty() && !case.id.ends_with("-H") => {
+            format!("Test failed ({why}). Question: {} A right answer: {}", case.q, case.fix.trim()).chars().take(800).collect()
+        }
+        None => return false,
+    };
     log.turn(&case.q, answer, "syllabus-test", Some(model), &[], "zb-eval");
     log.wrong(&fix).is_ok()
 }
@@ -244,6 +251,21 @@ pub fn passes(t: &Test, answer: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stress_test_with_a_right_answer_becomes_a_correction_unless_held_out() {
+        let d = tempfile::tempdir().unwrap();
+        let log = crate::brain::calllog::CallLog::open(d.path(), 360, vec![]);
+        let mut c = crate::eval::Case { id: "fee-src-gulshan".into(), kind: "fact".into(), q: "Source tax in Gulshan?".into(), must: vec!["5%".into()], any: vec![], must_not: vec![], fix: "5% of deed value or the area minimum, whichever is higher.".into() };
+        assert!(super::record_failure(&log, &c, "6%", "m", "missing \"5%\""));
+        let text: String = std::fs::read_dir(d.path().join("calllog")).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        assert!(text.contains("A right answer: 5% of deed value"), "{text}");
+        c.id = "fee-src-bashundhara-H".into();
+        assert!(!super::record_failure(&log, &c, "6%", "m", "x"), "held-out tests are never taught");
+        c.id = "plain".into();
+        c.fix = String::new();
+        assert!(!super::record_failure(&log, &c, "6%", "m", "x"));
+    }
+
     #[test]
     fn the_report_card_gets_every_syllabus_test_and_failures_become_corrections() {
         let cases = super::eval_cases();
