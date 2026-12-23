@@ -101,3 +101,35 @@ describe("RAJUK acquired land list", () => {
     expect(readingGrade(plain)).toBeLessThanOrEqual(8);
   });
 });
+
+describe("when the free reader is busy", () => {
+  it("tries again in half an hour and keeps the pages already read", async () => {
+    const pages = Array.from({ length: 8 }, (_, i) => Array.from({ length: 5 }, (_, j) => row(`ব${i}${j}`, `B${i}${j}`)));
+    const f = fakeDeps(pages);
+    let busyOnce = true;
+    const read = f.d.readPages;
+    f.d.readPages = async (p, from, to, q) => {
+      if (from === 4 && busyOnce) {
+        busyOnce = false;
+        f.calls.push(from);
+        throw new Error("busy: the reader answered 503");
+      }
+      return read(p, from, to, q);
+    };
+    await acquiredTick(f.d); // pages 1-3
+    f.tick();
+    await acquiredTick(f.d); // busy
+    expect(JSON.parse(f.kv.get("rajuk_la_partial")!).page).toBe(4);
+    f.tick(10 * 60_000);
+    await acquiredTick(f.d);
+    expect(f.calls).toEqual([1, 4]); // waits
+    f.tick(25 * 60_000);
+    let msg: string | null = null;
+    for (let i = 0; i < 4 && !msg; i++) {
+      msg = await acquiredTick(f.d);
+      f.tick();
+    }
+    expect(msg).toMatch(/40 cases/);
+    expect(f.calls).toEqual([1, 4, 4, 7, 10]);
+  });
+});

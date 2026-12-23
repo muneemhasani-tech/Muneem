@@ -20,6 +20,7 @@ export const RAJUK_LA_PDF =
 
 const MONTH = 30 * 86_400_000;
 const RETRY = 86_400_000; // a failed read is tried again the next day
+const RETRY_BUSY = 30 * 60_000; // the free reader was busy: try again in half an hour, keeping the pages read so far
 const PAGES_PER_TICK = 3;
 const MAX_PAGES = 60;
 const LOCK_MS = 4 * 60_000;
@@ -67,7 +68,8 @@ export async function acquiredTick(d: AcqDeps): Promise<string | null> {
   const t = d.now();
   const listAt = Number((await d.kvGet("rajuk_la_at")) || 0);
   const failAt = Number((await d.kvGet("rajuk_la_fail")) || 0);
-  if (t - listAt < MONTH || t - failAt < RETRY) return null;
+  const wait = (await d.kvGet("rajuk_la_fail_kind")) === "busy" ? RETRY_BUSY : RETRY;
+  if (t - listAt < MONTH || t - failAt < wait) return null;
   // a read takes up to two minutes and cron ticks every minute: one reader at a time
   if (t - Number((await d.kvGet("rajuk_la_lock")) || 0) < LOCK_MS) return null;
   await d.kvSet("rajuk_la_lock", String(t));
@@ -95,7 +97,9 @@ export async function acquiredTick(d: AcqDeps): Promise<string | null> {
     await d.kvSet("rajuk_la_lock", "0");
     return `I read RAJUK's acquired land list: ${all.length} cases. A land check now warns when a mouza is on it.`;
   } catch (e) {
-    await d.kvSet("rajuk_la_partial", "null");
+    const busy = /^(Error: )?busy:/.test(String(e));
+    if (!busy) await d.kvSet("rajuk_la_partial", "null");
+    await d.kvSet("rajuk_la_fail_kind", busy ? "busy" : "failed");
     await d.kvSet("rajuk_la_fail", String(t));
     await d.kvSet("rajuk_la_lock", "0");
     console.log("rajuk la:", String(e).slice(0, 200));
@@ -105,6 +109,7 @@ export async function acquiredTick(d: AcqDeps): Promise<string | null> {
 
 /** Read the list again on the next tick (for "/landcheck refresh"). */
 export async function refreshAcquired(d: Pick<AcqDeps, "kvSet">): Promise<void> {
+  await d.kvSet("rajuk_la_fail_kind", "");
   await d.kvSet("rajuk_la_at", "0");
   await d.kvSet("rajuk_la_fail", "0");
   await d.kvSet("rajuk_la_partial", "null");

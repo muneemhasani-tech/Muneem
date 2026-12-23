@@ -761,24 +761,68 @@ function acqDeps(env: Env): AcqDeps {
     async readPages(pdf, _from, _to, prompt) {
       const key = (env.LLM_API_KEY || "").trim();
       if (!key) throw new Error("no Gemini key");
-      const model = ((env as any).GEMINI_FLASH_MODEL || "gemini-3.8-flash").trim();
-      const base = /^https:\/\/generativelanguage\.googleapis\.com/.test(env.LLM_BASE_URL || "") || !env.LLM_BASE_URL ? "https://generativelanguage.googleapis.com/v1beta" : (env.LLM_BASE_URL || "").replace(/\/openai\/?$/, "").replace(/\/+$/, "");
-      const r = await withTimeout(
-        fetch(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": key },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts: [{ inline_data: { mime_type: "application/pdf", data: toBase64(pdf) } }, { text: prompt }] }],
-            generationConfig: { temperature: 0, responseMimeType: "application/json" },
-          }),
-        }),
-        120_000,
-      );
-      if (!r.ok) throw new Error(`the reader answered ${r.status}`);
-      const j: any = await r.json();
-      return (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");
+      const base = /^https:\/\/generativelanguage\.googleapis\.com/.test(env.LLM_BASE_URL || "") || !env.LLM_BASE_URL ? "https://generativelanguage.googleapis.com" : (env.LLM_BASE_URL || "").replace(/\/v1beta(\/openai)?\/?$/, "").replace(/\/+$/, "");
+      // Upload the PDF once (Gemini's file store keeps it 48 h) so each call sends a short link, not megabytes.
+      const pdfPart = (await geminiFile(env, base, key, pdf).catch((e) => (console.log("rajuk la upload:", String(e).slice(0, 160)), null))) ?? { inline_data: { mime_type: "application/pdf", data: toBase64(pdf) } };
+      const models = [...new Set([(env as any).GEMINI_FLASH_MODEL, "gemini-3.8-flash", (env as any).GEMINI_FLASH_LITE_MODEL || env.LLM_MODEL, "gemini-3.5-flash-lite"].map((m) => String(m || "").trim()).filter(Boolean))];
+      let last = 0;
+      for (const model of models) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const r = await withTimeout(
+            fetch(`${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-goog-api-key": key },
+              body: JSON.stringify({ contents: [{ role: "user", parts: [pdfPart, { text: prompt }] }], generationConfig: { temperature: 0, responseMimeType: "application/json" } }),
+            }),
+            120_000,
+          );
+          if (r.ok) {
+            const j: any = await r.json();
+            return (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");
+          }
+          last = r.status;
+          console.log(`rajuk la: ${model} answered ${r.status}`);
+          if (r.status === 404 || r.status === 400) break; // this model can't: try the next one
+          if (r.status !== 429 && r.status < 500) throw new Error(`the reader answered ${r.status}`);
+          if (attempt === 0) await new Promise((res) => setTimeout(res, 8_000));
+        }
+      }
+      throw new Error(`${last === 429 || last >= 500 ? "busy: " : ""}the reader answered ${last}`);
     },
   };
+}
+
+/** Gemini's file store: upload once, reuse the link for 40 hours (kv rajuk_la_file). */
+async function geminiFile(env: Env, base: string, key: string, pdf: Uint8Array): Promise<{ file_data: { mime_type: string; file_uri: string } } | null> {
+  const cached = JSON.parse((await kvGet(env, "rajuk_la_file")) || "null") as { uri: string; at: number; size: number } | null;
+  if (cached && now() - cached.at < 40 * 3_600_000 && cached.size === pdf.byteLength) return { file_data: { mime_type: "application/pdf", file_uri: cached.uri } };
+  const start = await withTimeout(
+    fetch(`${base}/upload/v1beta/files`, {
+      method: "POST",
+      headers: {
+        "x-goog-api-key": key,
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": String(pdf.byteLength),
+        "X-Goog-Upload-Header-Content-Type": "application/pdf",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ file: { display_name: "rajuk-acquired-land" } }),
+    }),
+    30_000,
+  );
+  const upUrl = start.headers.get("x-goog-upload-url");
+  if (!start.ok || !upUrl || !/^https:\/\//.test(upUrl)) throw new Error(`upload start answered ${start.status}`);
+  const done = await withTimeout(
+    fetch(upUrl, { method: "POST", headers: { "X-Goog-Upload-Command": "upload, finalize", "X-Goog-Upload-Offset": "0", "content-length": String(pdf.byteLength) }, body: pdf }),
+    60_000,
+  );
+  if (!done.ok) throw new Error(`upload answered ${done.status}`);
+  const j: any = await done.json();
+  const uri = j?.file?.uri;
+  if (typeof uri !== "string" || !/^https:\/\//.test(uri)) throw new Error("upload gave no file link");
+  await kvSet(env, "rajuk_la_file", JSON.stringify({ uri, at: now(), size: pdf.byteLength }));
+  return { file_data: { mime_type: "application/pdf", file_uri: uri } };
 }
 
 async function acqJob(env: Env) {
