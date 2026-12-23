@@ -166,6 +166,26 @@ async fn main() -> Result<()> {
         let _ = daemon.shared.set(sm.clone());
         tokio::spawn(sm.run());
     }
+    // The laptop's mirror in the cloud: read-only replies and the posts kit, sent every 5 minutes when they change
+    // and right after a posts run, so ZeroBrain can show and do these while the laptop is off.
+    if let Some(e) = &cfg.edge {
+        let m = std::sync::Arc::new(zerobrain::brain::mirror::Mirror::new(http.clone(), &e.url, &e.key));
+        let _ = daemon.mirror.set(m.clone());
+        let d = daemon.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            loop {
+                let payload = d.mirror_payload().await;
+                if let Err(err) = m.push(&payload).await {
+                    eprintln!("{err}");
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(300)) => {}
+                    _ = m.wake.notified() => { tokio::time::sleep(Duration::from_secs(2)).await }
+                }
+            }
+        });
+    }
     // Claude Code teaches the bot every evening (and when he taps 🎓 Claude teach); see src/teach.rs.
     if let Some(t) = zerobrain::teach::Teacher::from_config(http.clone(), cfg.clone(), daemon.store.clone(), daemon.ledger.clone()) {
         eprintln!("teaching: Claude Code teaches the bot daily at {}", cfg.teach_at.map(|t| t.format("%H:%M").to_string()).unwrap_or_default());

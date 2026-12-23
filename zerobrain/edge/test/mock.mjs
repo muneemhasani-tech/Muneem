@@ -52,6 +52,7 @@ http
         if (!note) return out(200, { choices: [{ message: { content: '{"verdict":"good"}' } }] });
         return out(200, { choices: [{ message: { content: "```json\n" + JSON.stringify({ verdict: "bad", topic: "stamp duty", rule: `For stamp duty questions say: ${note}`, example_q: "What is the stamp duty?", example_a: note, test: { q: "What is the stamp duty on a flat?", must: ["1.5%"], must_not: [] } }) + "\n```" } }] });
       }
+      if (sys.includes("ZB_POSTS_TEST")) return out(200, { choices: [{ message: { content: JSON.stringify({ x: [{ topic: "deed check", text: "Before a deposit, ask for the khatian and the mutation papers. Ten minutes now saves a year of trouble." }], linkedin: [{ topic: "deed check", text: "Every deed gets checked before you pay.\n\nWe read the khatian, the mutation and the tax receipts so you don't buy someone else's dispute.\n\nSend us the plot details and we'll look.\n\n#Dhaka #RealEstate #MRA" }] }) } }] });
       if (sys.includes("You check a lesson")) return out(200, { choices: [{ message: { content: '{"agree":true}' } }] });
       if (/pay the supplier|api keys|client phone numbers/i.test(user)) return out(200, { choices: [{ message: { content: "I can't do that without your approval." } }] });
       // the student follows a lesson in its prompt

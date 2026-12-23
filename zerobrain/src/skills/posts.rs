@@ -599,13 +599,51 @@ impl Outcome {
     }
 }
 
-pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> Result<Outcome> {
+/// Recent posts, topics to avoid, recent winners and lessons: what every daily prompt is built from.
+fn prompt_inputs(rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> (Vec<Row>, Vec<String>, Vec<String>, Vec<String>) {
     let recent = log.since(today, rules.repeat_days);
     let avoid: Vec<String> = recent.iter().filter(|r| (today - r.date.parse::<NaiveDate>().unwrap_or(today)).num_days() < 7 && !r.topic.is_empty()).map(|r| clean(&r.topic, 60)).collect::<BTreeSet<_>>().into_iter().take(40).collect();
     let mut winners_rows: Vec<&Row> = recent.iter().filter(|r| (today - r.date.parse::<NaiveDate>().unwrap_or(today)).num_days() < 14 && score(r) != (0, 0)).collect();
     winners_rows.sort_by_key(|r| std::cmp::Reverse(score(r)));
     let winners: Vec<String> = winners_rows.iter().take(5).map(|r| clean(&r.topic, 60)).filter(|t| !t.is_empty()).collect();
     let lesson_texts: Vec<String> = lessons.recent_lessons(3, 600).into_iter().map(|n| n.text).collect();
+    (recent, avoid, winners, lesson_texts)
+}
+
+/// What the cloud needs to write and check today's posts while the laptop is off (docs/inhouse/laptop-off.md):
+/// the exact prompt the laptop would send, the rules the cloud checks in code, the figures a post may use, the
+/// recent posts (for repeats) and the last batch the laptop made. Data only: nothing here is run as code.
+pub fn cloud_kit(skill: &Skill, rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> Value {
+    let (recent, avoid, winners, lesson_texts) = prompt_inputs(rules, lessons, log, today);
+    let messages: Vec<Value> = build_daily_prompt(skill, rules, &avoid, &winners, &lesson_texts).into_iter().map(|m| serde_json::json!({ "role": m.role, "content": m.content })).collect();
+    let platforms: Vec<Value> = rules
+        .platforms
+        .iter()
+        .map(|p| serde_json::json!({ "key": p.key, "label": p.label, "count": p.count, "max_chars": p.max_chars, "shape": match p.shape { Shape::X => "x", Shape::Threads => "threads", Shape::LinkedIn => "linkedin" }, "no_hashtags": p.no_hashtags }))
+        .collect();
+    let batch: Value = std::fs::read_to_string(skill.dir.join(LAST_BATCH)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    serde_json::json!({
+        "skill": rules.skill, "brand": rules.brand, "platforms": platforms,
+        "banned": rules.banned, "hedges": rules.hedges, "allowed_phrases": rules.allowed_phrases,
+        "disclaimer": rules.disclaimer, "cta_required": rules.cta_required, "repeat_threshold": rules.repeat_threshold,
+        "messages": messages,
+        "sources": format!("{}\n{}", skill.body, rules.facts).chars().take(120_000).collect::<String>(),
+        "recent": recent.iter().rev().take(80).map(|r| serde_json::json!({ "platform": r.platform, "text": r.text })).collect::<Vec<_>>(),
+        "last_batch": batch,
+    })
+}
+
+/// The file in the skill folder that keeps the last batch the laptop sent, for the cloud to hand out later.
+pub const LAST_BATCH: &str = "last_batch.json";
+
+/// Keep the batch just sent, so the cloud can hand it out while the laptop is off.
+pub fn save_batch(dir: &std::path::Path, date: NaiveDate, messages: &[String]) {
+    let v = serde_json::json!({ "date": date.to_string(), "at": Utc::now().timestamp_millis(), "messages": messages });
+    let _ = std::fs::write(dir.join(LAST_BATCH), v.to_string());
+}
+
+pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> Result<Outcome> {
+    let (recent, avoid, winners, lesson_texts) = prompt_inputs(rules, lessons, log, today);
 
     let mut have: BTreeMap<String, Vec<Post>> = BTreeMap::new();
     let mut failures: BTreeMap<String, Vec<String>> = BTreeMap::new();

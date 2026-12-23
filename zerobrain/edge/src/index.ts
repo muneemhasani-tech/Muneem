@@ -12,6 +12,7 @@
 import { checkAnswer, stripThought } from "./figures";
 import { rewritePlainWords } from "./plainwords";
 import { look, lookMarkup, plainLook } from "./style";
+import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
   ALLOWED_UPDATES,
   FORWARD_REFUSAL,
@@ -505,7 +506,10 @@ async function edgeHandle(env: Env, updateId: number, body: any) {
 }
 
 /** true once a reply reached Telegram (a held message counts: its notice went out and it waits for the laptop). */
-async function answer(env: Env, updateId: number, inc: Incoming, start: number, body?: any): Promise<boolean> {
+async function answer(env: Env, updateId: number, incIn: Incoming, start: number, body?: any): Promise<boolean> {
+  // the laptop's /wrong is the cloud's /fix (this path runs only while the laptop is off)
+  const fix = incIn.callback == null ? wrongAsFix(incIn.text) : null;
+  const inc: Incoming = fix ? { ...incIn, text: fix } : incIn;
   const cr = cloudRoute(inc);
   if (cr) {
     const ok = async (question: string, text: string) => {
@@ -554,6 +558,13 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
     if (ok) await logCloudReply(env, updateId, question, text);
     return ok;
   };
+  // while the laptop is off: its read-only replies from the mirror, and today's posts written here
+  if (r.kind === "hold" || r.kind === "chat") {
+    const mirror = await loadMirror(env);
+    const mr = r.kind === "hold" ? mirrorReply(mirror, inc.text, now()) : null;
+    if (mr) return reply(inc.text, mr);
+    if (mirror?.posts && !inc.edited && isPostsAsk(inc.text, mirror.posts.skill)) return postsReply(env, updateId, inc.text, mirror);
+  }
   switch (r.kind) {
     case "ignore_forward":
       // the forwarded words are someone else's: not logged, not passed on
@@ -567,13 +578,24 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
       if (ok) await logCloudReply(env, updateId, inc.text, text);
       return ok;
     }
-    case "hold":
-      // /stop while the laptop is off ends the cloud's jobs; with none running it waits for the laptop as before
-      if (/^\/stop(?:@\S+)?$/i.test(inc.text.trim())) {
-        const st = await stopWork(workDeps(env), null);
-        if (st.stopped.length) return reply(inc.text, st.text);
+    case "hold": {
+      // /stop while the laptop is off: cloud jobs end, and reminders, the brief and new jobs wait until /resume;
+      // the laptop gets the same command when it is back (so it stops too, then resumes in order)
+      const ctl = inc.text.trim().match(/^\/(stop|resume)(?:@\S+)?$/i)?.[1]?.toLowerCase();
+      if (ctl) {
+        await env.DB.prepare("UPDATE updates SET state = 'held' WHERE update_id = ?").bind(updateId).run();
+        if (ctl === "stop") {
+          const st = await stopWork(workDeps(env), null);
+          await kvSet(env, "paused", String(now()));
+          await tgSend(env, `Stopped.${st.stopped.length ? ` I ended cloud job${st.stopped.length > 1 ? "s" : ""} #${st.stopped.join(", #")}.` : ""}\n\nReminders, the morning brief and new cloud jobs wait until /resume. Your laptop stops too when it's back.`);
+        } else {
+          await kvSet(env, "paused", "");
+          await tgSend(env, "Carrying on. Reminders that came due while I was stopped arrive now.");
+        }
+        return false;
       }
       return hold();
+    }
     case "mem":
       return reply(inc.text, await memoryCommand(env, r.cmd));
     case "chat":
@@ -662,6 +684,20 @@ async function enrichSpeech(env: Env, updateId: number, body: any) {
     if (!f) throw new Error("no file");
     const text = await transcribe(env, await tgFile(env, f, MAX_VOICE_BYTES));
     if (!text) throw new Error("nothing heard");
+    // a recording with the caption "notes" while the laptop is off: meeting notes made here
+    if (wantsNotes(body) && !(await isOnline(env))) {
+      let notes: string | null = null;
+      try {
+        notes = renderNotes((await ask(env, [{ role: "system", content: NOTES_SYSTEM }, { role: "user", content: `Transcript:\n<<<\n${text.slice(0, 30_000)}\n>>>` }], now(), { kind: "write" })).text);
+      } catch (e) {
+        console.log("cloud notes failed", String(e));
+      }
+      if (notes && (await tgSend(env, notes))) {
+        await logCloudReply(env, updateId, "(a recording with the caption notes)", notes);
+        await env.DB.prepare("UPDATE updates SET state = 'edge_done' WHERE update_id = ? AND state = 'enriching'").bind(updateId).run();
+        return;
+      }
+    }
     next = withTranscript(body, text);
     await tgSend(env, `🎤 I heard: "${text.slice(0, 600)}${text.length > 600 ? "…" : ""}"`);
   } catch (e) {
@@ -1243,11 +1279,64 @@ async function workCommand(env: Env, arg: string, inc: Incoming, updateId: numbe
   return { text: w.text, markup: w.markup };
 }
 
+/** The laptop's newest mirror (src/brain/mirror.rs), or null. */
+async function loadMirror(env: Env): Promise<Mirror | null> {
+  try {
+    const raw = await kvGet(env, "mirror");
+    return raw ? parseMirror(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** POST /edge/mirror: the laptop's read-only replies and posts kit, kept for while it is off. */
+async function onMirror(req: Request, env: Env): Promise<Response> {
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    return json({ ok: false, description: "bad json" }, 400);
+  }
+  const m = parseMirror(raw);
+  if (!m) return json({ ok: false, description: "not a mirror" }, 400);
+  const text = JSON.stringify(m);
+  if (text.length > 900_000) return json({ ok: false, description: "too big" }, 413);
+  await ensureSchema(env);
+  await kvSet(env, "mirror", text);
+  return json({ ok: true });
+}
+
+/** Today's posts while the laptop is off (src/offline.ts cloudPosts). */
+async function postsReply(env: Env, updateId: number, question: string, m: Mirror): Promise<boolean> {
+  const servedAt = Number((await kvGet(env, "posts_served")) ?? 0) || 0;
+  const r = await cloudPosts(m.posts!, {
+    now: now(),
+    servedAt,
+    write: async (messages) => {
+      try {
+        return (await ask(env, messages, now(), { kind: "write" })).text;
+      } catch {
+        return null;
+      }
+    },
+  });
+  if (r.served) await kvSet(env, "posts_served", String(r.served));
+  let sent = false;
+  for (const t of r.messages) sent = (await tgSend(env, t)) || sent;
+  if (sent) await logCloudReply(env, updateId, question, r.messages.join("\n\n").slice(0, 8000));
+  return sent;
+}
+
+/** /stop while the laptop was off: reminders, the brief and new cloud jobs wait until /resume. */
+async function isPaused(env: Env): Promise<boolean> {
+  return !!(await kvGet(env, "paused"));
+}
+
 /** Every minute: the running cloud job moves one step; old jobs and ledger rows go. */
 async function workJob(env: Env) {
   try {
     await ensureSchema(env);
-    await workTick(workDeps(env));
+    if (!(await isPaused(env))) await workTick(workDeps(env));
   } catch (e) {
     console.log("work tick failed", String(e).slice(0, 300));
   }
@@ -1275,6 +1364,7 @@ async function learnJob(env: Env) {
  *  overlapping sweeps never send it twice. */
 async function fireReminders(env: Env) {
   await ensureSchema(env);
+  if (await isPaused(env)) return; // they stay due and arrive after /resume
   const due = await env.DB.prepare("SELECT id, due, text, repeat FROM reminders WHERE done = 0 AND due <= ? ORDER BY due LIMIT 20").bind(now()).all<{ id: number; due: number; text: string; repeat: string | null }>();
   for (const r of due.results) {
     const next = nextRepeat(r.due, (r.repeat as any) ?? null, now());
@@ -1292,6 +1382,7 @@ async function morningBrief(env: Env) {
   const off = tzOff(env);
   const hour = Number(env.BRIEF_HOUR || BRIEF_HOUR_DEFAULT);
   if (!briefDue(now(), off, hour, await kvGet(env, "brief_date"), await flag(env, "brief_on", true))) return;
+  if (await isPaused(env)) return;
   await kvSet(env, "brief_date", localDateKey(now(), off)); // claimed first: never twice in a day
   await sendBrief(env);
 }
@@ -1575,6 +1666,7 @@ export default {
     if (url.pathname === "/tg/webhook" && req.method === "POST") return onWebhook(req, env, ctx);
     if (url.pathname === "/edge/getUpdates") return keyOk(req, env) ? onGetUpdates(req, env, url) : unauthorized();
     if (url.pathname === "/edge/mem/sync" && req.method === "POST") return keyOk(req, env) ? onMemSync(req, env) : unauthorized();
+    if (url.pathname === "/edge/mirror" && req.method === "POST") return keyOk(req, env) ? onMirror(req, env) : unauthorized();
     if (url.pathname === "/edge/heartbeat" && req.method === "POST") return keyOk(req, env) ? onHeartbeat(req, env) : unauthorized();
     if (url.pathname === "/edge/learn/queue" && req.method === "GET") return keyOk(req, env) ? onLearnQueue(env, url) : unauthorized();
     if (url.pathname === "/edge/learn/import" && req.method === "POST") return keyOk(req, env) ? onLearnImport(req, env) : unauthorized();

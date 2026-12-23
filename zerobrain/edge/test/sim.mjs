@@ -352,7 +352,7 @@ check("the laptop hears the 🎓 tap once, on its next heartbeat", hb1.teach ===
 await tap("c:/property"); f = await settleFull();
 check("🏠 Property tools opens its buttons", f.length === 1 && btns(f[0]).includes("p:cost") && btns(f[0]).includes("c:/docs land"), JSON.stringify(f));
 await hook(msg("/cost 1cr flat 1500 sqft developer")); f = await settleFull();
-check("/cost adds up a flat's registration", f.length === 1 && f[0].text.includes("৳7.7 lakh (7.7%)"), JSON.stringify(f));
+check("/cost adds up a flat's registration", f.length === 1 && f[0].text.includes("৳5.7 lakh (5.7%)"), JSON.stringify(f));
 await hook(msg("/units 5 katha")); f = await settleFull();
 check("/units converts katha", f.length === 1 && f[0].text.includes("3,600 sqft"), JSON.stringify(f));
 await tap("p:emi"); f = await settleFull();

@@ -46,6 +46,8 @@ pub struct Daemon {
     pub retriever: std::sync::OnceLock<Arc<crate::brain::reference::Retriever>>,
     /// Shared memory client (set by main when the cloud Worker is in use).
     pub shared: std::sync::OnceLock<Arc<crate::brain::shared::SharedMemory>>,
+    /// The laptop's mirror in the cloud (src/brain/mirror.rs): read-only replies and the posts kit.
+    pub mirror: std::sync::OnceLock<Arc<crate::brain::mirror::Mirror>>,
     /// Claude Code as the bot's teacher (set by main when the Worker and headless Claude Code are both set up).
     pub teacher: std::sync::OnceLock<Arc<crate::teach::Teacher>>,
     indexing: Arc<std::sync::atomic::AtomicBool>,
@@ -110,7 +112,7 @@ impl Daemon {
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
         let engine_ledger = Arc::new(crate::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default() })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default() })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -577,6 +579,44 @@ impl Daemon {
         if let Some(s) = self.shared.get() {
             s.push_turn(q, a);
         }
+    }
+
+    /// Ask the mirror loop to send now (a posts batch was just made).
+    pub fn nudge_mirror(&self) {
+        if let Some(m) = self.mirror.get() {
+            m.wake.notify_one();
+        }
+    }
+
+    /// What the cloud shows and does while the laptop is off (src/brain/mirror.rs): the replies to the read-only
+    /// commands as they are now, redacted, and the posts kit.
+    pub async fn mirror_payload(self: &Arc<Self>) -> serde_json::Value {
+        let sec = self.cfg.secrets();
+        let mut texts = serde_json::Map::new();
+        let mut put = |k: &str, v: String| {
+            texts.insert(k.to_string(), serde_json::Value::String(redact(&v, &sec).chars().take(3500).collect()));
+        };
+        let tasks = match load_retry(&*self.bridge).await {
+            Ok(d) => {
+                let mut v: Vec<_> = d.tasks().collect();
+                v.reverse();
+                let lines: Vec<String> = v.iter().take(8).map(|t| format!("{} {} – {}", t.id, t.status.as_str(), clip(&t.directive.replace('\n', " "), 50))).collect();
+                if lines.is_empty() { "no tasks".into() } else { lines.join("\n") }
+            }
+            Err(e) => format!("could not read memory: {e}"),
+        };
+        put("/tasks", tasks);
+        let jobs = self.scheduler.list();
+        put("/jobs", if jobs.is_empty() { "no jobs".to_string() } else { jobs.iter().map(|j| format!("{} {:?} {} {}", j.id, j.kind, j.schedule.clone().unwrap_or_default(), clip(&j.message, 60))).collect::<Vec<_>>().join("\n") });
+        let next = self.teacher.get().map_or(0, |t| t.state().syllabus_next);
+        let in_use: std::collections::BTreeSet<String> = self.store.list_facts().into_iter().filter_map(|f| f.slug.strip_prefix("lesson-").map(String::from)).collect();
+        put("/syllabus", crate::syllabus::get().progress_text(next, &in_use));
+        put("/usage", self.usage_report());
+        put("/skills", self.skill_list_text());
+        put("/meetings", crate::meetings::meetings_list_text(&self.cfg.meetings));
+        put("/recording", crate::meetings::recording_text());
+        put("/notes", crate::meetings::NOTES_USAGE.to_string());
+        serde_json::json!({ "at": Utc::now().timestamp_millis(), "texts": texts, "posts": self.posts_kit() })
     }
 
     /// The owner gets one plain sentence; the raw error (with the provider's reply in it) goes to the log.

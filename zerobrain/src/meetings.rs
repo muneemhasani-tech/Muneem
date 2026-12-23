@@ -924,6 +924,23 @@ pub const RECORDING_LINE_EN: &str = "Quick note: I'm recording this call so I ca
 pub const RECORDING_LINE_BN: &str = "একটা কথা: ঠিকমতো নোট রাখার জন্য আমি এই কলটা রেকর্ড করছি। রেকর্ডিং শুধু আমার নিজের ল্যাপটপে থাকবে। আপত্তি থাকলে বলবেন।";
 
 /// /recording: the line to tell the other people before recording (many places require it).
+/// The /meetings list: recent notes and failed ones.
+pub fn meetings_list_text(c: &MeetingsConfig) -> String {
+    let (ok, failed) = list_meetings(&c.out_dir);
+    if ok.is_empty() && failed.is_empty() {
+        let how = if backend(c) == Backend::None { format!("\n\n{NO_BACKEND}") } else { String::new() };
+        return format!("No meeting notes yet.\n{NOTES_USAGE}{how}");
+    }
+    let mut s = String::from("📝 Recent meetings\n");
+    for m in ok.iter().take(8) {
+        s.push_str(&format!("{} {}: {} action item(s). /meetings full {}\n", m.date, m.title, m.action_items.len(), m.stamp));
+    }
+    for (stamp, err) in failed.iter().take(5) {
+        s.push_str(&format!("{stamp}: failed ({err}). /meetings retry {stamp}\n"));
+    }
+    s.trim_end().to_string()
+}
+
 pub fn recording_text() -> String {
     format!("Send or say this before you record:\n\nEnglish:\n{RECORDING_LINE_EN}\n\nবাংলা:\n{RECORDING_LINE_BN}")
 }
@@ -1148,21 +1165,7 @@ impl Daemon {
         let w: Vec<&str> = arg.split_whitespace().collect();
         let out_of = |s: &str| c.out_dir.join(clean_stamp(s));
         match w.as_slice() {
-            [] => {
-                let (ok, failed) = list_meetings(&c.out_dir);
-                if ok.is_empty() && failed.is_empty() {
-                    let how = if backend(c) == Backend::None { format!("\n\n{NO_BACKEND}") } else { String::new() };
-                    return self.reply_pub(&format!("No meeting notes yet.\n{NOTES_USAGE}{how}")).await;
-                }
-                let mut s = String::from("📝 Recent meetings\n");
-                for m in ok.iter().take(8) {
-                    s.push_str(&format!("{} {}: {} action item(s). /meetings full {}\n", m.date, m.title, m.action_items.len(), m.stamp));
-                }
-                for (stamp, err) in failed.iter().take(5) {
-                    s.push_str(&format!("{stamp}: failed ({err}). /meetings retry {stamp}\n"));
-                }
-                self.reply_pub(s.trim_end()).await
-            }
+            [] => self.reply_pub(&meetings_list_text(c)).await,
             ["full", stamp] => {
                 let dir = out_of(stamp);
                 let file = [dir.join("notes.md"), dir.join("transcript.md")].into_iter().find(|p| p.exists());

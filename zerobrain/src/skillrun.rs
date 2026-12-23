@@ -149,6 +149,21 @@ impl Daemon {
         lines.join("\n")
     }
 
+    /// The cloud's kit for the first written-posts skill, if one is installed (see posts::cloud_kit).
+    pub fn posts_kit(&self) -> Option<serde_json::Value> {
+        let skill = self.skills.lock().unwrap().skills.iter().find(|s| s.meta.kind == "native:posts").cloned()?;
+        let mut rules = Rules::from_params(&skill.meta.params).ok()?;
+        rules.skill = skill.meta.name.clone();
+        if let Some(data) = skill.dir.parent().and_then(|p| p.parent()) {
+            rules.facts = std::fs::read_to_string(data.join("reference").join(crate::brain::reference::FILE_NAME)).unwrap_or_default();
+        }
+        Some(posts::cloud_kit(&skill, &rules, &Lessons::new(&skill.dir), &PostLog::new(&skill.dir), self.local_today()))
+    }
+
+    pub fn skill_list_text(&self) -> String {
+        self.skill_list()
+    }
+
     async fn say(&self, text: &str) {
         self.reply_pub(text).await
     }
@@ -203,6 +218,9 @@ impl Daemon {
                         let out = posts::run_daily(&*self.llm, &skill, &rules, &lessons, &log, today).await?;
                         let ids = out.persist(&log, &lessons, Utc::now())?;
                         let mut msgs: Vec<Reply> = out.render_with_buttons(&rules, &ids).into_iter().map(|(text, keyboard)| Reply { text, keyboard }).collect();
+                        // the cloud can hand this batch out again while the laptop is off
+                        posts::save_batch(&skill.dir, today, &msgs.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
+                        self.nudge_mirror();
                         msgs.push(Reply::from(format!("📋 {}", out.finding())));
                         Ok(msgs)
                     }
