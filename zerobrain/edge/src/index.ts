@@ -774,8 +774,15 @@ function acqDeps(env: Env): AcqDeps {
               headers: { "content-type": "application/json", "x-goog-api-key": key },
               body: JSON.stringify({ contents: [{ role: "user", parts: [pdfPart, { text: prompt }] }], generationConfig: { temperature: 0, responseMimeType: "application/json" } }),
             }),
-            120_000,
-          );
+            150_000,
+          ).catch((e) => {
+            console.log(`rajuk la: ${model} ${String(e).slice(0, 80)}`);
+            return null;
+          });
+          if (!r) {
+            last = 504; // slow: count it like a busy answer and try the next model
+            break;
+          }
           if (r.ok) {
             const j: any = await r.json();
             return (j?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? "").join("");

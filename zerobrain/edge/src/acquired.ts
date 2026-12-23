@@ -21,9 +21,9 @@ export const RAJUK_LA_PDF =
 const MONTH = 30 * 86_400_000;
 const RETRY = 86_400_000; // a failed read is tried again the next day
 const RETRY_BUSY = 30 * 60_000; // the free reader was busy: try again in half an hour, keeping the pages read so far
-const PAGES_PER_TICK = 3;
+const PAGES_PER_TICK = 2;
 const MAX_PAGES = 60;
-const LOCK_MS = 4 * 60_000;
+const LOCK_MS = 7 * 60_000;
 const MIN_ROWS = 20; // fewer than this means the read went wrong: keep the old list
 export const MAX_PDF_BYTES = 14 * 1024 * 1024; // inline limit of the free reader, after base64
 
@@ -97,7 +97,8 @@ export async function acquiredTick(d: AcqDeps): Promise<string | null> {
     await d.kvSet("rajuk_la_lock", "0");
     return `I read RAJUK's acquired land list: ${all.length} cases. A land check now warns when a mouza is on it.`;
   } catch (e) {
-    const busy = /^(Error: )?busy:/.test(String(e));
+    // the free reader being busy, rate limited or slow is not a broken read: keep the pages and try again soon
+    const busy = /^(Error: )?busy:|timed out/i.test(String(e));
     if (!busy) await d.kvSet("rajuk_la_partial", "null");
     await d.kvSet("rajuk_la_fail_kind", busy ? "busy" : "failed");
     await d.kvSet("rajuk_la_fail", String(t));

@@ -18,7 +18,7 @@ function fakeDeps(pages: AcqRow[][], opts: { failAt?: number } = {}) {
     readPages: async (_p, from) => {
       calls.push(from);
       if (opts.failAt === from) return "sorry, I can't";
-      const chunk = pages.slice(from - 1, from + 2).flat();
+      const chunk = pages.slice(from - 1, from + 1).flat();
       return from > pages.length ? '{"end": true}' : "```json\n" + JSON.stringify({ rows: chunk }) + "\n```";
     },
   };
@@ -50,21 +50,21 @@ describe("RAJUK acquired land list", () => {
     expect(await acquiredTick(f.d)).toBeNull();
     expect(f.kv.get("rajuk_la")).toBeUndefined();
     let msg: string | null = null;
-    for (let i = 0; i < 6 && !msg; i++) {
+    for (let i = 0; i < 8 && !msg; i++) {
       f.tick();
       msg = await acquiredTick(f.d);
     }
-    expect(f.calls).toEqual([1, 4, 7, 10]);
+    expect(f.calls).toEqual([1, 3, 5, 7, 9]);
     expect(msg).toMatch(/40 cases/);
     expect(JSON.parse(f.kv.get("rajuk_la")!).rows).toHaveLength(40);
     f.tick();
     expect(await acquiredTick(f.d)).toBeNull(); // a month before the next read
-    expect(f.calls).toHaveLength(4);
+    expect(f.calls).toHaveLength(5);
   });
 
   it("keeps the old list when a read goes wrong, and tries again the next day", async () => {
     const pages = Array.from({ length: 8 }, (_, i) => Array.from({ length: 5 }, (_, j) => row(`ম${i}${j}`, `M${i}${j}`)));
-    const f = fakeDeps(pages, { failAt: 4 });
+    const f = fakeDeps(pages, { failAt: 3 });
     f.kv.set("rajuk_la", JSON.stringify({ rows: ROWS, readAt: 1, source: "x" }));
     await acquiredTick(f.d);
     f.tick();
@@ -72,11 +72,11 @@ describe("RAJUK acquired land list", () => {
     expect(JSON.parse(f.kv.get("rajuk_la")!).rows).toHaveLength(ROWS.length);
     f.tick();
     await acquiredTick(f.d);
-    expect(f.calls).toEqual([1, 4]); // waits a day
+    expect(f.calls).toEqual([1, 3]); // waits a day
     f.tick(86_400_000);
     await refreshAcquired(f.d);
     await acquiredTick(f.d);
-    expect(f.calls).toEqual([1, 4, 1]);
+    expect(f.calls).toEqual([1, 3, 1]);
   });
 
   it("one reader at a time while a read is running", async () => {
@@ -102,34 +102,34 @@ describe("RAJUK acquired land list", () => {
   });
 });
 
-describe("when the free reader is busy", () => {
+describe("when the free reader is busy or slow", () => {
   it("tries again in half an hour and keeps the pages already read", async () => {
     const pages = Array.from({ length: 8 }, (_, i) => Array.from({ length: 5 }, (_, j) => row(`ব${i}${j}`, `B${i}${j}`)));
     const f = fakeDeps(pages);
     let busyOnce = true;
     const read = f.d.readPages;
     f.d.readPages = async (p, from, to, q) => {
-      if (from === 4 && busyOnce) {
+      if (from === 3 && busyOnce) {
         busyOnce = false;
         f.calls.push(from);
-        throw new Error("busy: the reader answered 503");
+        throw new Error("timed out after 150000 ms");
       }
       return read(p, from, to, q);
     };
     await acquiredTick(f.d); // pages 1-3
     f.tick();
     await acquiredTick(f.d); // busy
-    expect(JSON.parse(f.kv.get("rajuk_la_partial")!).page).toBe(4);
+    expect(JSON.parse(f.kv.get("rajuk_la_partial")!).page).toBe(3);
     f.tick(10 * 60_000);
     await acquiredTick(f.d);
-    expect(f.calls).toEqual([1, 4]); // waits
+    expect(f.calls).toEqual([1, 3]); // waits
     f.tick(25 * 60_000);
     let msg: string | null = null;
-    for (let i = 0; i < 4 && !msg; i++) {
+    for (let i = 0; i < 6 && !msg; i++) {
       msg = await acquiredTick(f.d);
       f.tick();
     }
     expect(msg).toMatch(/40 cases/);
-    expect(f.calls).toEqual([1, 4, 4, 7, 10]);
+    expect(f.calls).toEqual([1, 3, 3, 5, 7, 9]);
   });
 });
