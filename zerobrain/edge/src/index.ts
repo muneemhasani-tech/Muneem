@@ -13,7 +13,8 @@ import { checkAnswer, stripThought } from "./figures";
 import { rewritePlainWords } from "./plainwords";
 import { look, lookMarkup, plainLook } from "./style";
 import { investCommand, visitsCommand } from "./realtor";
-import { isLandDocCaption, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
+import { isLandDocCaption, landDocKind, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
+import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } from "./plotfile";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
@@ -737,6 +738,23 @@ async function askAboutPhoto(env: Env, question: string, bytes: Uint8Array, star
   return askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: `Description of the picture (made by a vision model):\n<<<\n${described}\n>>>\n\nQuestion: ${question}` }], start, kindOf(question, false));
 }
 
+/** Keep what the reader saw on a khatian or DAP report under mouza + dag; with both papers in, add the plot report. */
+async function keepPlot(env: Env, caption: string, answer: string): Promise<string> {
+  const { text, facts } = splitPlotData(answer, landDocKind(caption), now());
+  if (!facts) return text;
+  try {
+    const typed = parseLandAsk(caption.replace(/^\s*\S+\s*/, ""));
+    const file = await savePlotFacts(plotDeps(env), facts, typed);
+    if (file?.khatian && file?.dap) return `${text}\n\n${plotReport(file, await loadAcquired((k) => kvGet(env, k)))}`;
+    if (file) return `${text}\n\nI saved this for mouza ${file.mouza}, dag ${file.dag}. Send the ${file.khatian ? "DAP report" : "khatian"} too, and I'll check the two against each other.`;
+  } catch (e) {
+    console.log("plot file:", String(e).slice(0, 200));
+  }
+  return text;
+}
+
+const plotDeps = (env: Env): PlotDeps => ({ kvGet: (k) => kvGet(env, k), kvSet: (k, v) => kvSet(env, k, v), now });
+
 /** When the caption names a mouza ("khatian mouza Badda, dag 12"), the acquired-land warning goes first. */
 async function landWarning(env: Env, caption: string): Promise<string> {
   const lines = acquiredLines(await loadAcquired((k) => kvGet(env, k)), parseLandAsk(caption).mouza);
@@ -848,7 +866,7 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
     if (kind === "photo") {
       const bytes = await tgFile(env, f, MAX_PHOTO_BYTES);
       if (isFloorPlanCaption(caption)) return await floorPlanAnswer(spatialDeps(env), toBase64(bytes));
-      if (isLandDocCaption(caption)) return (await landWarning(env, caption)) + (await askAboutPhoto(env, landDocQuestion(caption), bytes, start));
+      if (isLandDocCaption(caption)) return (await landWarning(env, caption)) + (await keepPlot(env, caption, await askAboutPhoto(env, landDocQuestion(caption), bytes, start)));
       return `🖼 ${await askAboutPhoto(env, caption.trim() || PHOTO_DEFAULT_Q, bytes, start)}`;
     }
     const bytes = await tgFile(env, f, MAX_DOC_BYTES);
@@ -858,7 +876,8 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
     const q = isLandDocCaption(caption) ? landDocQuestion(caption) : caption.trim() || DOC_DEFAULT_Q;
     // a document is text by now: its kind comes from the question and the file together (a long file is `long`)
     const prompt = `File: ${f.name}\n<<<\n${doc.text}\n>>>\n\nQuestion: ${q}`;
-    const out = await askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: prompt }], start, kindOf(prompt, false));
+    const asked = await askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: prompt }], start, kindOf(prompt, false));
+    const out = isLandDocCaption(caption) ? await keepPlot(env, caption, asked) : asked;
     const warn = isLandDocCaption(caption) ? await landWarning(env, caption) : "";
     return `${warn}📄 ${out}${doc.clipped ? "\n\n(It is a long file: I read the first part only.)" : ""}`;
   } catch (e) {
@@ -1060,6 +1079,8 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
         return { text: "I'll read RAJUK's acquired land list again in the next few minutes, and tell you when it's done." };
       }
       return landcheckCommand(cmd.arg, await loadAcquired((k) => kvGet(env, k)));
+    case "plot":
+      return plotCommand(plotDeps(env), cmd.arg, await loadAcquired((k) => kvGet(env, k)), parseLandAsk);
     case "schedule":
       return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":

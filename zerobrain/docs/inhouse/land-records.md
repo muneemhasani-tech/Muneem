@@ -36,3 +36,9 @@ Checked 23 Dec 2026, public pages only, no sign-in anywhere.
 - How: once a month the cloud cron fetches the PDF and a free Gemini model reads 3 pages a minute (Gemini's own generateContent API with the PDF inline; needs LLM_API_KEY). Rows: case, project, year, acres, mouza (Bangla), mouza in English letters, district. The new list replaces the old one only when the whole PDF is read and at least 20 rows came out; a failed read keeps the old list and tries again the next day.
 - Use: `/landcheck mouza X ...` and a khatian or DAP photo whose caption names the mouza put a warning first when the mouza is on the list, with up to 3 case lines. The list names mouzas, not dags, so the warning says to check the dag against the case before paying. `/landcheck refresh` reads it again now.
 - Limits: the PDF must stay under 14 MB for an inline read. Only land RAJUK acquired itself is on it, not other government acquisitions.
+
+## One plot on both sites: /plot (built 23 Dec 2026)
+
+- Key: DLRMS (khatian) and RAJUK (DAP map, Find Plot) both name a plot by mouza + dag, so that is the join. Neither site is queried; he sends both papers.
+- Reading: a khatian or DAP photo or PDF gets its usual plain answer, and the reader also returns one PLOT_DATA JSON line (mouza, jl, dag, area in decimal, land class, owners, khatian no, zone, allowed use, FAR, road width, warnings). That line is cut from the reply and kept in kv under `plot:<mouza>|<dag>`, using the mouza and dag typed in the caption when given.
+- Report: when both papers are in, ZeroBrain adds a plot report: same plot (dag, and mouza when both are in the same script), size gap over 10%, owner, land type against RAJUK's zone (water land, farmland needing a land type change, flood flow, water body, park, farmland zones), RAJUK's acquired land list, building rules. Problems come first, then one next step. `/plot mouza X dag Y` shows the report or says which paper is missing.

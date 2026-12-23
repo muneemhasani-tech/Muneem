@@ -3,6 +3,7 @@
 // Plain text, no AI model.
 
 import { acquiredLines, type AcqList } from "./acquired";
+import { plotDataAsk } from "./plotfile";
 
 type Reply = { text: string };
 
@@ -62,6 +63,8 @@ export function isLandDocCaption(caption: string): boolean {
 }
 
 /** The question for the file reader: what to pull out, what to compare with the deed details he typed, and how to say it. */
+export const landDocKind = (caption: string): "khatian" | "dap" => (/^\s*dap\b/i.test(caption) ? "dap" : "khatian");
+
 export function landDocQuestion(caption: string): string {
   const deed = caption.replace(/^\s*\S+\s*/, "").trim();
   const isDap = /^\s*dap\b/i.test(caption);
@@ -73,5 +76,6 @@ export function landDocQuestion(caption: string): string {
     `Pull out ${fields}. Use only what the page shows; write "not shown" for anything missing, and never guess.`,
     deed ? `The buyer was told: ${deed}. Say plainly whether each of those details matches the page, and list every one that does not.` : "",
     "Answer for someone in 8th grade, in English: first one short sentence with the verdict (looks clean, or the problems in a few words). Then short lines that start with a label and a colon, like Owner: ... Then one line that starts with Next step: saying the single most useful thing to check next. Keep Bangla names as written.",
+    plotDataAsk(isDap ? "dap" : "khatian", parseLandAsk(deed).dag),
   ].filter(Boolean).join("\n");
 }
