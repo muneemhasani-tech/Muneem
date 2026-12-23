@@ -24,6 +24,12 @@ pub const ANNOUNCE_NUDGE: &str = "You said you would do something but made no to
 pub const STOPPED: &str = "⏹ Stopped, as you asked. Nothing more runs until you send /resume.";
 pub const STEER_PREFIX: &str = "(The owner added this while you were working. Take it into account from here on:)";
 
+/// The owner's NotebookLM is named ("check my NotebookLM", "notebook lm", নোটবুক): an answer about it needs it asked.
+pub fn mentions_notebooklm(text: &str) -> bool {
+    let l = text.to_lowercase();
+    ["notebooklm", "notebook lm", "notebook-lm", "নোটবুক"].iter().any(|k| l.contains(k))
+}
+
 /// A short reply that only promises an action ("Let me check that now.") instead of doing it or answering.
 pub fn only_announces(text: &str) -> bool {
     let t = text.trim().to_lowercase();
@@ -429,6 +435,14 @@ pub fn is_failure(out: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn notebooklm_is_spotted_in_his_words() {
+        assert!(mentions_notebooklm("Check my NotebookLM: stamp duty?"));
+        assert!(mentions_notebooklm("That is not in your Notebook LM sources."));
+        assert!(mentions_notebooklm("আমার নোটবুক দেখো"));
+        assert!(!mentions_notebooklm("stamp duty for a flat?"));
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -352,6 +352,20 @@ impl Agent {
                     }
                     let answer = g::summarize_findings(&findings).unwrap_or_else(|| g::NO_ANSWER.to_string());
                     return Ok((finish(answer, &approvals, memory_saved, false), rounds));
+                } else if specs.iter().any(|s| s.name == "notebook_ask")
+                    && !made.iter().any(|(n, _)| n == "notebook_ask")
+                    && (g::mentions_notebooklm(user_text) || g::mentions_notebooklm(&text))
+                {
+                    // he asked his NotebookLM, or the answer speaks for it, and it was never asked: ask it now, so no
+                    // answer says what NotebookLM holds without having looked (owner's rule: facts with a source)
+                    let q: String = user_text.chars().take(600).collect();
+                    reply.tool_calls = vec![crate::llm::ToolCall {
+                        id: "nb1".into(),
+                        name: "notebook_ask".into(),
+                        arguments: serde_json::json!({ "question": q }).to_string(),
+                        extra: None,
+                    }];
+                    reply.content = String::new();
                 } else if !announce_nudged && rounds == 0 && !specs.is_empty() && g::only_announces(&text) {
                     // "Let me check that now." with no call: ask once for the call or the answer
                     announce_nudged = true;
@@ -598,6 +612,27 @@ pub mod tests {
             self.1.lock().unwrap().push(a);
             Ok("done".into())
         }
+    }
+
+    #[tokio::test]
+    async fn notebooklm_is_asked_before_any_answer_about_it() {
+        // today's case: he named NotebookLM, the model answered without asking it and said it was not there
+        let ran = Arc::new(Mutex::new(vec![]));
+        let llm = ScriptedLlm::new(vec![
+            Message::new("assistant", "That information is not in your NotebookLM sources."),
+            Message::new("assistant", "Stamp duty 1.5% [Tax]"),
+        ]);
+        let broker = Arc::new(Broker::empty().rule("notebook_ask", crate::broker::Tier::Auto, false));
+        let a = Agent::with_broker(llm.clone(), vec![Arc::new(Fake("notebook_ask", ran.clone()))], vec![], broker.clone());
+        let out = a.respond("Check my NotebookLM: stamp duty for a flat?", "").await.unwrap();
+        assert_eq!(out, "Stamp duty 1.5% [Tax]");
+        assert_eq!(ran.lock().unwrap().clone(), vec![serde_json::json!({"question": "Check my NotebookLM: stamp duty for a flat?"})]);
+        // a question that never names it is left alone
+        let ran2 = Arc::new(Mutex::new(vec![]));
+        let llm2 = ScriptedLlm::new(vec![Message::new("assistant", "Hi")]);
+        let b = Agent::with_broker(llm2, vec![Arc::new(Fake("notebook_ask", ran2.clone()))], vec![], broker);
+        assert_eq!(b.respond("hello", "").await.unwrap(), "Hi");
+        assert!(ran2.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
