@@ -146,7 +146,8 @@ export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
     return true;
   }
   const r = m.reply_to_message;
-  if (r && r.from?.is_bot && typeof r.text === "string" && !t.startsWith("/") && r.text.startsWith("✏️")) {
+  // "Other…": the question ends "Type it below." (ZeroBrain's look takes a leading emoji off, so the words are the mark)
+  if (r && r.from?.is_bot && typeof r.text === "string" && !t.startsWith("/") && /Type it below\.\s*$/.test(r.text)) {
     m.text = `/tap typed ${t}`;
     return true;
   }

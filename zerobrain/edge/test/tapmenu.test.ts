@@ -5,6 +5,7 @@ import { d1 } from "./d1";
 import { tapScreen, tapShortcut, didYouMean, commandFor, jobButton, homeScreen, type TapResult } from "../src/tapmenu";
 import { JOBS, AREAS_HOME } from "../src/tapmap";
 import { MENU_KEYBOARD, rewriteTaps, tapData, isPromptKind } from "../src/buttons";
+import { plainLook } from "../src/style";
 import { cloudRoute, parseCloudCommand } from "../src/extras";
 import { parseLearnCommand } from "../src/learn";
 import { LAPTOP_COMMANDS } from "../sandbox/buttons/sim";
@@ -69,9 +70,12 @@ describe("the tap menu", () => {
     const next = tapScreen("s:emi:t", { 0: "95 lakh" });
     expect(next.kind === "screen" && next.text).toBe("Loan payment: 95 lakh\n\nBank rate?");
     expect(commandFor(JOBS.find((j) => j.id === "emi")!, ["t", 2, 2], { 0: "95 lakh" })).toBe("/emi 95 lakh 11% 20y down 20%");
-    const u: any = { message: { text: "95 lakh", reply_to_message: { from: { is_bot: true }, text: "✏️ Loan payment: Price? Type it below." } } };
-    expect(rewriteTaps(u)).toBe(true);
-    expect(u.message.text).toBe("/tap typed 95 lakh");
+    // the question as Telegram holds it after ZeroBrain's look (which takes the leading ✏️ off)
+    for (const shown of [o.kind === "other" ? o.text : "", plainLook(o.kind === "other" ? o.text : ""), "Loan payment: Price? Type it below."]) {
+      const u: any = { message: { text: "95 lakh", reply_to_message: { from: { is_bot: true }, text: shown } } };
+      expect(rewriteTaps(u), shown).toBe(true);
+      expect(u.message.text).toBe("/tap typed 95 lakh");
+    }
   });
 
   it("the bottom keyboard opens the 9 areas, and button data becomes the tap command", () => {
@@ -133,8 +137,10 @@ describe("taps through the whole Worker", () => {
     tg.length = 0;
     await press("t:o:emi:");
     expect(tg.find((c) => c.method === "sendMessage")!.body.reply_markup.force_reply).toBe(true);
+    const asked = tg.find((c) => c.method === "sendMessage")!.body.text as string;
+    expect(asked).not.toMatch(/^✏/); // the look takes the emoji off, as it does in Telegram
     tg.length = 0;
-    await say("95 lakh", "✏️ Loan payment: Price? Type it below.");
+    await say("95 lakh", asked.replace(/<[^>]+>/g, ""));
     expect(tg.find((c) => c.method === "sendMessage")!.body.text).toMatch(/95 lakh[\s\S]*Bank rate\?/);
     tg.length = 0;
     await press("t:s:emi:t.2");

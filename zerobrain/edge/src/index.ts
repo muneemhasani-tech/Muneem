@@ -1739,6 +1739,18 @@ async function socialJob(env: Env) {
   }
 }
 
+/** Sends the bottom buttons once after the menu changed. The version is marked first, so two messages at once
+ *  never send it twice; a failed send unmarks it for the next message. */
+async function newMenuOnce(env: Env) {
+  try {
+    if ((await kvGet(env, "menu_version")) === MENU_VERSION) return;
+    await kvSet(env, "menu_version", MENU_VERSION);
+    if (!(await tgSend(env, MENU_TEXT.replace("Your buttons are under the chat.", "Your buttons are new. Here is what each one does."), MENU_KEYBOARD))) await kvSet(env, "menu_version", "");
+  } catch (e) {
+    console.log("menu:", String(e).slice(0, 120));
+  }
+}
+
 async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!safeEqual(req.headers.get("x-telegram-bot-api-secret-token") || "", env.WEBHOOK_SECRET)) return new Response("forbidden", { status: 403 });
   let u: any;
@@ -1771,6 +1783,8 @@ async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise
     // Answer Telegram at once (it gives up after a while and redelivers); the reply is sent in the background.
     ctx.waitUntil(edgeHandle(env, u.update_id, u));
   }
+  // a changed menu reaches the phone with his next message, also when the laptop answers it
+  if (inc && !cloud && !inc.callback && ins.meta?.changes) ctx.waitUntil(newMenuOnce(env));
   return new Response("ok");
 }
 
