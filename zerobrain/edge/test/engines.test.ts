@@ -364,6 +364,15 @@ const tick = async (h: Harness, n = 1) => {
 };
 const callRows = async () => (await DB.prepare("SELECT id, engine, kind, verdict, why, ref FROM eng_calls WHERE ok = 1 ORDER BY id").all()).results as any[];
 
+describe("cloud job planner", () => {
+  it("plans visits, schedules and drafts in the cloud instead of holding them for the laptop", async () => {
+    const { PLAN_SYSTEM } = await import("../src/work");
+    expect(PLAN_SYSTEM).toContain("site-visit routes");
+    expect(PLAN_SYSTEM).toContain("never hold those for the laptop");
+    expect(PLAN_SYSTEM).toContain("HOLD_FOR_LAPTOP");
+  });
+});
+
 describe("cloud jobs (section 6)", () => {
   it("runs plan, steps, check, one retry on the next engine, check, answer over several ticks", async () => {
     let checks = 0;
