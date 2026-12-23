@@ -24,28 +24,31 @@ export const promptBtn = (label: string, which: PromptKind): Btn => [label, `p:$
 
 // Each button does one useful thing, says it in plain words, and carries one symbol that means only that
 // (the symbols are listed in style.ts BUTTON_SYMBOLS; any other emoji on a button is taken off when it is sent).
+// The 9 areas of the tap menu (tapmap.ts). Each opens its jobs as buttons under the reply.
 const MENU: Array<Array<[string, string]>> = [
   [
-    ["📅 My day", "/today"],
-    ["⏰ Reminders", "/reminders"],
-    ["🔎 Search", "/prompt find"],
+    ["📅 My day", "/tap a:day"],
+    ["🏠 Property", "/tap a:property"],
+    ["🛠 Jobs", "/tap a:jobs"],
   ],
   [
-    ["🏠 Property", "/property"],
-    ["🛠 Do a task", "/prompt work"],
-    ["💻 Laptop on?", "/status"],
+    ["📣 Social", "/tap a:social"],
+    ["🧑‍💼 Hiring", "/tap a:hiring"],
+    ["🧠 Memory", "/tap a:memory"],
   ],
   [
-    ["👍 Good answer", "/good"],
-    ["👎 Wrong answer", "/bad"],
-    ["☰ More", "/more"],
+    ["🎙 Meetings", "/tap a:meetings"],
+    ["💻 Laptop", "/tap a:laptop"],
+    ["☰ Everything", "/tap e"],
   ],
 ];
 /** Bumped when the menu changes: the next cloud reply sends the new buttons to the phone by itself. */
-export const MENU_VERSION = "2026-12-23";
+export const MENU_VERSION = "2026-12-24";
 // labels of earlier menus, still on phones until the new one arrives
 const OLD_MENU: Array<[string, string]> = [
-  ["👍 Good", "/good"], ["👎 Bad", "/bad"], ["📅 Today", "/today"], ["⏰ Reminders", "/reminders"], ["🔎 Find", "/prompt find"],
+  ["⏰ Reminders", "/reminders"], ["🔎 Search", "/prompt find"], ["🛠 Do a task", "/prompt work"], ["💻 Laptop on?", "/status"],
+  ["👍 Good answer", "/good"], ["👎 Wrong answer", "/bad"],
+  ["👍 Good", "/good"], ["👎 Bad", "/bad"], ["📅 Today", "/today"], ["🔎 Find", "/prompt find"],
   ["📊 Status", "/status"], ["🧠 Learn", "/learn"], ["🧪 Tests", "/eval"], ["☰ More", "/more"],
   ["👍", "/good"], ["👎", "/bad"], ["Today", "/today"], ["Reminders", "/reminders"], ["Find", "/prompt find"],
   ["Status", "/status"], ["Learn", "/learn"], ["Tests", "/eval"], ["More", "/more"],
@@ -59,18 +62,20 @@ export const MENU_KEYBOARD: Markup = {
   input_field_placeholder: "Ask anything, or tap a button",
 };
 export const MENU_TEXT = [
-  "Your buttons are under the chat.",
+  "Your buttons are under the chat. Tap an area, then tap what you need.",
   "",
-  "• 📅 My day: today's meetings and reminders",
-  "• ⏰ Reminders: see them, add one, or delete one",
-  "• 🔎 Search: find anything from past chats and notes",
-  "• 🏠 Property: costs, loans, papers and listings",
-  "• 🛠 Do a task: tell me a job and I do it step by step",
-  "• 💻 Laptop on? Check that your laptop is running me",
-  "• 👍 Good answer and 👎 Wrong answer: rate my last answer so I learn",
-  "• ☰ More: your week, the morning brief, Instagram, hiring and the rest",
+  "• 📅 My day: calendar, reminders and the morning brief",
+  "• 🏠 Property: costs, loans, land checks, listings and visits",
+  "• 🛠 Jobs: jobs I do for you, on the cloud or the laptop",
+  "• 📣 Social: posts, Instagram and video edits",
+  "• 🧑‍💼 Hiring: roles and applicants",
+  "• 🧠 Memory: search, what I know, and rating my answers",
+  "• 🎙 Meetings: notes from your meetings",
+  "• 💻 Laptop: is it on, usage and alerts",
+  "• ☰ Everything: every job, A to Z",
   "",
-  "No need for slash commands: just type \"remind me in 2 hours to call Karim\", \"what's on today\", \"is my laptop on\" or \"search my notes for Karim\".",
+  "When I ask a question, tap an answer. Tap Other to type your own.",
+  "You can still just type or send a voice note, like \"remind me in 2 hours to call Karim\".",
   "",
   "_Send /menu if the buttons disappear._",
 ].join("\n");
@@ -97,7 +102,7 @@ export const PROPERTY_KEYBOARD = kb([
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -117,6 +122,10 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   visits: { text: "Reply with the places, split by commas. The first one is where you start. For example: MRA office Bashundhara, Gulshan 2, Banani Road 11", command: "/visits", placeholder: "Bashundhara office, Gulshan 2, Banani 11" },
   landcheck: { text: "Reply with what you know about the plot, for example: mouza Purbachal dag 3381 (or: project Sunvalley)", command: "/landcheck", placeholder: "mouza Purbachal dag 3381" },
   invest: { text: "Reply with the price and the monthly rent, for example: 1.4cr rent 45k", command: "/invest", placeholder: "1.4cr rent 45k" },
+  plot: { text: "Reply with the mouza and the dag, for example: mouza Badda dag 3381", command: "/plot", placeholder: "mouza Badda dag 3381" },
+  code: { text: "What should Claude Code do on the laptop? Reply here.", command: "/code", placeholder: "fix the contact form on the website" },
+  remember: { text: "What should I remember? Reply here.", command: "/remember", placeholder: "Karim's budget is 1.2cr" },
+  forget: { text: "Which fact should I forget? Reply with its name. Memory > What you know about me shows the names.", command: "/forget", placeholder: "karim budget" },
   listing: { text: "Reply with the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing", command: "/listing", placeholder: "3 bed, Block D, 1,650 sqft, 1.4cr" },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
@@ -137,6 +146,10 @@ export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
     return true;
   }
   const r = m.reply_to_message;
+  if (r && r.from?.is_bot && typeof r.text === "string" && !t.startsWith("/") && r.text.startsWith("✏️")) {
+    m.text = `/tap typed ${t}`;
+    return true;
+  }
   if (r && r.from?.is_bot && typeof r.text === "string" && !t.startsWith("/")) {
     for (const p of Object.values(botPrompts)) {
       if (r.text === p.text || r.text === plainLook(p.text)) {
@@ -192,6 +205,7 @@ export function evalListButtons(ids: number[]): Markup | undefined {
 /** "c:" and "p:" callback data, or null when the data belongs to something else (laptop approvals, ratings). */
 export function tapData(data: string): { command: string } | { prompt: PromptKind } | null {
   if (data.startsWith("c:/")) return { command: data.slice(2) };
+  if (data.startsWith("t:")) return { command: `/tap ${data.slice(2)}` };
   if (data.startsWith("p:") && isPromptKind(data.slice(2))) return { prompt: data.slice(2) as PromptKind };
   return null;
 }

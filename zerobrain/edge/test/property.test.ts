@@ -174,7 +174,7 @@ describe("commands and buttons", () => {
   it("has buttons, and a reply to a prompt becomes the command", () => {
     const m: any = { message: { text: "🏠 Property" } };
     expect(rewriteTaps(m)).toBe(true);
-    expect(m.message.text).toBe("/property");
+    expect(m.message.text).toBe("/tap a:property");
     const kb = JSON.stringify(PROPERTY_KEYBOARD);
     for (const p of ["p:cost", "p:emi", "p:yield", "p:rate", "p:units", "p:fee", "p:listing", "c:/docs land"]) expect(kb).toContain(`"${p}"`);
     const u: any = { message: { text: "1.2cr flat 1450 sqft", reply_to_message: { from: { is_bot: true }, text: PROMPTS.cost.text } } };

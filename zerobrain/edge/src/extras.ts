@@ -4,6 +4,7 @@
 import { LearnCmd, feedbackData, parseLearnCommand } from "./learn";
 import { tapData } from "./buttons";
 import type { Incoming } from "./logic";
+import { tapShortcut } from "./tapmenu";
 
 // ---------- time (the owner's local clock is a fixed offset, Asia/Dhaka = +6:00 by default) ----------
 
@@ -198,6 +199,7 @@ export type CloudCmd =
   | { op: "landcheck"; arg: string }
   | { op: "plot"; arg: string }
   | { op: "calendarlink"; arg: string }
+  | { op: "tap"; arg: string }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
@@ -306,6 +308,8 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "landcheck", arg };
     case "plot":
       return { op: "plot", arg };
+    case "tap":
+      return { op: "tap", arg };
     case "calendar":
     case "linkcalendar":
       return { op: "calendarlink", arg };
@@ -352,6 +356,9 @@ export function cloudRoute(inc: Incoming): CloudRoute | null {
   if (inc.media === "photo") return { kind: "photo" };
   if (inc.media === "document") return { kind: "doc" };
   if (inc.media) return null;
+  // a short message that names a job or an area opens it as buttons ("loan", "khatian check", "property")
+  const sc = inc.edited ? null : tapShortcut(inc.text);
+  if (sc) return { kind: "cloud", cmd: { op: "tap", arg: sc } };
   return cloudCommandOf(inc.text);
 }
 

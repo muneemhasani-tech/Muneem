@@ -15,6 +15,8 @@ import { look, lookMarkup, plainLook } from "./style";
 import { investCommand, visitsCommand } from "./realtor";
 import { isLandDocCaption, landDocKind, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
 import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } from "./plotfile";
+import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
+import { parseLearnCommand } from "./learn";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
@@ -67,6 +69,7 @@ import {
   briefText,
   clipDoc,
   cloudRoute,
+  parseCloudCommand,
   eventsBetween,
   calendarArg,
   fileOf,
@@ -536,6 +539,7 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
     };
     // /schedule may carry the photo or video itself, so it gets the whole update
     if (cr.kind === "cloud" && cr.cmd.op === "schedule") return okm(inc.text, await scheduleCommand(schedDeps(env), cr.cmd.arg, body, inc.edited));
+    if (cr.kind === "cloud" && cr.cmd.op === "tap") return tapAnswer(env, cr.cmd.arg, inc, body, updateId, start, okm);
     if (cr.kind === "cloud") return okm(inc.text, await cloudCommand(env, cr.cmd, inc, updateId));
     if (cr.kind === "learn") return okm(inc.text, await learnCommand(env, cr.cmd, inc));
     if (cr.kind === "feedback") return onFeedbackTap(env, cr.up, cr.id, inc, body);
@@ -546,6 +550,11 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
       if (part) return okm("(sent a photo for a scheduled post)", part);
     }
     const f = fileOf(body);
+    if (!inc.text.trim() && f && !inc.edited) {
+      await kvSet(env, "tap_file", JSON.stringify({ kind: cr.kind, f }));
+      const s = fileButtons(cr.kind === "photo" ? "photo" : "document");
+      return okm(`(sent ${cr.kind === "photo" ? "a photo" : "a file"})`, { text: s.kind === "screen" ? s.text : "", markup: s.kind === "screen" ? s.markup : undefined });
+    }
     const what = cr.kind === "photo" ? "a photo" : `a file (${f?.name ?? "document"})`;
     const text = await fileAnswer(env, cr.kind, f, inc.text, start);
     // the file's words stay in the cloud: the laptop only learns that a file was asked about
@@ -635,7 +644,9 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
           console.log("answer not recorded", String(e));
         }
         const text = `☁️ ${out}`;
-        const sent = await tgSend(env, text, aid ? feedbackKeyboard(aid) : undefined);
+        const fbk = aid ? feedbackKeyboard(aid) : undefined;
+        const related = relatedRows(inc.text);
+        const sent = await tgSend(env, text, related.length ? afterMarkup(related, fbk) : fbk);
         if (sent) await logCloudReply(env, updateId, inc.edited ? `(edited) ${inc.text}` : inc.text, text);
         if (sent) {
           // both sides remember this exchange: the laptop pulls it with its next sync
@@ -756,6 +767,72 @@ async function keepPlot(env: Env, caption: string, answer: string): Promise<stri
 }
 
 const plotDeps = (env: Env): PlotDeps => ({ kvGet: (k) => kvGet(env, k), kvSet: (k, v) => kvSet(env, k, v), now });
+
+/** A tap in the button menu (tapmenu.ts). Screens replace the message that was tapped, so the chat stays short;
+ *  a finished job runs its command and adds next-step, Back and Home buttons under the answer. */
+async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, updateId: number, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
+  const wait = JSON.parse((await kvGet(env, "tap_wait")) || "null") as { job: string; picks: Pick[] } | null;
+  const held = JSON.parse((await kvGet(env, "tap_typed")) || "null") as { job: string; typed: Typed } | null;
+  let data = arg.trim();
+  let typed: Typed = held?.typed ?? {};
+  const typedVal = data.match(/^typed\s+([\s\S]+)$/)?.[1];
+  if (typedVal !== undefined) {
+    if (!wait) return okm(inc.text, { text: "I lost track of that question. Tap the job again." });
+    typed = held?.job === wait.job ? { ...held.typed } : {};
+    typed[wait.picks.length] = typedVal.slice(0, 200);
+    await kvSet(env, "tap_typed", JSON.stringify({ job: wait.job, typed }));
+    data = `s:${wait.job}:${[...wait.picks, "t"].join(".")}`;
+  } else if (/^j:/.test(data)) {
+    await kvSet(env, "tap_typed", "null"); // a fresh start of a job forgets values typed for an earlier one
+    typed = {};
+  }
+  const r: TapResult = tapScreen(data, typed);
+  const msg = body?.callback_query?.message;
+  const show = async (text: string, markup: any) => {
+    if (inc.callback && msg?.message_id) {
+      await tgAnswerCallback(env, inc.callback, "");
+      const base = { chat_id: msg.chat?.id, message_id: msg.message_id, reply_markup: lookMarkup(markup), disable_web_page_preview: true };
+      let res = await tgCall(env, "editMessageText", { ...base, text: look(text), parse_mode: "HTML" });
+      if (res.status === 400) res = await tgCall(env, "editMessageText", { ...base, text: plainLook(text) });
+      if (res.ok) {
+        await logCloudReply(env, updateId, inc.text, text.slice(0, 1500));
+        return true;
+      }
+    }
+    return okm(inc.text, { text, markup });
+  };
+  switch (r.kind) {
+    case "screen":
+      return show(r.text, r.markup);
+    case "prompt":
+      return okm(inc.text, { text: PROMPTS[r.which].text, markup: promptMarkup(r.which) });
+    case "other":
+      await kvSet(env, "tap_wait", JSON.stringify({ job: r.job.id, picks: r.picks }));
+      if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
+      return okm(inc.text, { text: r.text, markup: r.markup });
+    case "file": {
+      const saved = JSON.parse((await kvGet(env, "tap_file")) || "null") as { kind: "photo" | "doc"; f: any } | null;
+      if (!saved) return okm(inc.text, { text: "Send the photo or file again, then tap what to do with it." });
+      if (inc.callback) await tgAnswerCallback(env, inc.callback, "Reading it…");
+      const text = await fileAnswer(env, saved.kind, saved.f, fileCaption(r.which, r.index), start);
+      return okm(`(a ${saved.kind === "photo" ? "photo" : "file"}, tapped: ${fileCaption(r.which, r.index) || "answer it"})`, { text });
+    }
+    case "run": {
+      await kvSet(env, "tap_wait", "null");
+      const c = r.command;
+      let out: Out;
+      if (/^\/status\b/i.test(c)) out = await cloudCommand(env, { op: "status" }, inc, updateId);
+      else {
+        const cc = parseCloudCommand(c);
+        const lc = cc ? null : parseLearnCommand(c);
+        if (cc && cc.op !== "tap") out = await cloudCommand(env, cc, { ...inc, text: c }, updateId);
+        else if (lc) out = await learnCommand(env, lc, { ...inc, text: c });
+        else out = { text: `Tap to send: ${c}` };
+      }
+      return okm(c, { ...out, markup: afterMarkup(r.after, out.markup) });
+    }
+  }
+}
 
 /** When the caption names a mouza ("khatian mouza Badda, dag 12"), the acquired-land warning goes first. */
 async function landWarning(env: Env, caption: string): Promise<string> {

@@ -50,7 +50,11 @@ describe("ZeroBrain's look in Telegram", () => {
       expect(/^\S+ [\p{L}\p{N}]/u.test(l), l).toBe(true);
       expect(l.length, l).toBeLessThanOrEqual(22);
     }
-    expect(new Set(labels.filter((l) => !l.startsWith("📑")).map((l) => l.split(" ")[0])).size).toBe(labels.filter((l) => !l.startsWith("📑")).length);
+    // one meaning per symbol within each keyboard (the older More keyboard shares 🧠 and 🧑‍💼 with the areas)
+    for (const k of [(MENU_KEYBOARD as any).keyboard.flat(), (PROPERTY_KEYBOARD as any).inline_keyboard.flat(), (MORE_KEYBOARD as any).inline_keyboard.flat()]) {
+      const ls = k.map((b: any) => b.text).filter((l: string) => !l.startsWith("📑"));
+      expect(new Set(ls.map((l: string) => l.split(" ")[0])).size).toBe(ls.length);
+    }
     for (const [old, cmd] of [["🧠 Learn", "/learn"], ["Status", "/status"], ["👍 Good", "/good"], ["💻 Laptop on?", "/status"], ["🛠 Do a task", "/prompt work"]]) {
       const u: any = { message: { text: old } };
       expect(rewriteTaps(u)).toBe(true);

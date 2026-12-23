@@ -171,7 +171,7 @@ export function plainLook(text: string): string {
 const ICON_WORD: Record<string, string> = { "🗑": "Delete", "❌": "Remove", "▶": "Start", "⏸": "Pause", "⏹": "Stop", "✅": "Done", "➕": "Add", "🔁": "Retry", "↩": "Undo", "✏": "Edit", "🔒": "Close", "🔓": "Reopen" };
 
 /** The symbols a button may carry, one meaning each (see buttons.ts). Any other emoji on a button is taken off. */
-export const BUTTON_SYMBOLS = ["📅", "⏰", "🔎", "🏠", "🛠", "💻", "👍", "👎", "☰", "🗓", "🌅", "☀", "🔔", "🧠", "✅", "📸", "🗂", "🧑‍💼", "🤖", "📍", "🗺", "🧊", "🎬", "⚙", "🧾", "🏦", "📈", "📏", "📐", "💼", "📑", "✍", "🚗", "⚖", "📜"];
+export const BUTTON_SYMBOLS = ["📅", "⏰", "🔎", "🏠", "🛠", "💻", "👍", "👎", "☰", "🗓", "🌅", "☀", "🔔", "🧠", "✅", "📸", "🗂", "🧑‍💼", "🤖", "📍", "🗺", "🧊", "🎬", "⚙", "🧾", "🏦", "📈", "📏", "📐", "💼", "📑", "✍", "🚗", "⚖", "📜", "📣", "🎙", "✏"];
 
 /** The symbol a label starts with, without its variation mark, or "". */
 function leadSymbol(t: string): string {

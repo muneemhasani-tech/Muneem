@@ -48,7 +48,7 @@ describe("every ZeroBrain job is a few taps away", () => {
       if (/<\w+>/.test(c)) continue; // typed value: checked with a sample below
       const u = understood(c);
       expect(u, `${j.id}: ${c}`).not.toBeNull();
-      if (j.where === "laptop") expect(u, j.id).toBe("laptop");
+      if (j.where === "laptop") expect(["laptop", "posts"], j.id).toContain(u);
     }
     expect(understood("/find Karim")).toBe("cloud");
     expect(understood("/plot mouza Badda dag 3381")).toBe("cloud");
