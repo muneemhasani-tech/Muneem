@@ -22,27 +22,33 @@ export const promptBtn = (label: string, which: PromptKind): Btn => [label, `p:$
 
 // ---------- the menu keyboard ----------
 
+// Each button does one useful thing, says it in plain words, and carries one symbol that means only that
+// (the symbols are listed in style.ts BUTTON_SYMBOLS; any other emoji on a button is taken off when it is sent).
 const MENU: Array<Array<[string, string]>> = [
   [
-    ["👍", "/good"],
-    ["👎", "/bad"],
-    ["Today", "/today"],
+    ["📅 My day", "/today"],
+    ["⏰ Reminders", "/reminders"],
+    ["🔎 Search", "/prompt find"],
   ],
   [
-    ["Reminders", "/reminders"],
-    ["Find", "/prompt find"],
-    ["Status", "/status"],
+    ["🏠 Property", "/property"],
+    ["🛠 Do a task", "/prompt work"],
+    ["💻 Laptop on?", "/status"],
   ],
   [
-    ["Learn", "/learn"],
-    ["Tests", "/eval"],
-    ["More", "/more"],
+    ["👍 Good answer", "/good"],
+    ["👎 Wrong answer", "/bad"],
+    ["☰ More", "/more"],
   ],
 ];
-// labels of the earlier menu, still on phones until /menu is sent again
+/** Bumped when the menu changes: the next cloud reply sends the new buttons to the phone by itself. */
+export const MENU_VERSION = "2026-12-23";
+// labels of earlier menus, still on phones until the new one arrives
 const OLD_MENU: Array<[string, string]> = [
   ["👍 Good", "/good"], ["👎 Bad", "/bad"], ["📅 Today", "/today"], ["⏰ Reminders", "/reminders"], ["🔎 Find", "/prompt find"],
   ["📊 Status", "/status"], ["🧠 Learn", "/learn"], ["🧪 Tests", "/eval"], ["☰ More", "/more"],
+  ["👍", "/good"], ["👎", "/bad"], ["Today", "/today"], ["Reminders", "/reminders"], ["Find", "/prompt find"],
+  ["Status", "/status"], ["Learn", "/learn"], ["Tests", "/eval"], ["More", "/more"],
 ];
 const MENU_MAP = new Map([...MENU.flat(), ...OLD_MENU].map(([label, cmd]) => [label, cmd]));
 
@@ -52,26 +58,37 @@ export const MENU_KEYBOARD: Markup = {
   resize_keyboard: true,
   input_field_placeholder: "Ask anything, or tap a button",
 };
-export const MENU_TEXT = "Your buttons are under the chat.\n\n• 👍 and 👎: rate my last answer\n• The rest: open things without typing\n\n_Send /menu if they disappear._";
+export const MENU_TEXT = [
+  "Your buttons are under the chat.",
+  "",
+  "• 📅 My day: today's meetings and reminders",
+  "• ⏰ Reminders: see them, add one, or delete one",
+  "• 🔎 Search: find anything from past chats and notes",
+  "• 🏠 Property: costs, loans, papers and listings",
+  "• 🛠 Do a task: tell me a job and I do it step by step",
+  "• 💻 Laptop on? Check that your laptop is running me",
+  "• 👍 Good answer and 👎 Wrong answer: rate my last answer so I learn",
+  "• ☰ More: your week, the morning brief, Instagram, hiring and the rest",
+  "",
+  "_Send /menu if the buttons disappear._",
+].join("\n");
 
 export const MORE_KEYBOARD = kb([
-  [cmdBtn("This week", "/week"), cmdBtn("Tomorrow", "/tomorrow")],
-  [cmdBtn("Brief now", "/brief now"), promptBtn("New reminder", "remind")],
-  [cmdBtn("Laptop alerts", "/alerts"), cmdBtn("Brief settings", "/brief")],
-  [cmdBtn("Lessons", "/learn lessons"), cmdBtn("Learning help", "/learn help")],
-  [promptBtn("Cloud job", "work"), cmdBtn("Engines", "/engines")],
-  [cmdBtn("Hiring", "/hire"), cmdBtn("Property tools", "/property")],
-  [cmdBtn("Instagram", "/ig"), cmdBtn("Post queue", "/queue")],
-  [cmdBtn("Pins and map", "/pins"), cmdBtn("3D tours", "/tour")],
-  [cmdBtn("Video edits", "/edit"), cmdBtn("Lesson scores", "/edit status")],
+  [cmdBtn("🗓 This week", "/week"), cmdBtn("🌅 Tomorrow", "/tomorrow")],
+  [cmdBtn("☀️ Morning brief", "/brief now"), cmdBtn("🔔 Laptop alerts", "/alerts")],
+  [cmdBtn("🧠 What I learned", "/learn"), cmdBtn("✅ Check my answers", "/eval")],
+  [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗂 Post queue", "/queue")],
+  [cmdBtn("🧑‍💼 Hiring", "/hire"), cmdBtn("🤖 AI engines", "/engines")],
+  [cmdBtn("📍 Saved places", "/pins"), cmdBtn("🧊 3D tours", "/tour")],
+  [cmdBtn("🎬 Video edits", "/edit"), cmdBtn("⚙️ Brief settings", "/brief")],
 ]);
 
 export const PROPERTY_KEYBOARD = kb([
-  [promptBtn("Registration cost", "cost"), promptBtn("Loan payment", "emi")],
-  [promptBtn("Rental yield", "yield"), promptBtn("Price per unit", "rate")],
-  [promptBtn("Convert area", "units"), promptBtn("MRA fee", "fee")],
-  [cmdBtn("Land papers", "/docs land"), cmdBtn("Flat papers", "/docs flat"), cmdBtn("Building papers", "/docs building")],
-  [promptBtn("Write a listing", "listing"), cmdBtn("Nearby places", "/place")],
+  [promptBtn("🧾 Registration cost", "cost"), promptBtn("🏦 Loan payment", "emi")],
+  [promptBtn("📈 Rental income", "yield"), promptBtn("📏 Price per sqft", "rate")],
+  [promptBtn("📐 Katha to sqft", "units"), promptBtn("💼 MRA fee", "fee")],
+  [cmdBtn("📑 Land papers", "/docs land"), cmdBtn("📑 Flat papers", "/docs flat"), cmdBtn("📑 Building papers", "/docs building")],
+  [promptBtn("✍️ Write a listing", "listing"), cmdBtn("🗺 Nearby places", "/place")],
 ]);
 
 // ---------- one-line prompts ----------
@@ -126,17 +143,17 @@ export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
 
 // ---------- inline buttons for each kind of answer ----------
 
-export const AGENDA_BUTTONS = kb([[cmdBtn("Today", "/today"), cmdBtn("Tomorrow", "/tomorrow"), cmdBtn("Week", "/week")]]);
-export const BRIEF_BUTTONS = kb([[cmdBtn("Week", "/week"), cmdBtn("Reminders", "/reminders"), cmdBtn("Learn", "/learn")]]);
-export const ALERT_BUTTONS = kb([[cmdBtn("Status", "/status"), cmdBtn("Alerts off", "/alerts off")]]);
+export const AGENDA_BUTTONS = kb([[cmdBtn("📅 Today", "/today"), cmdBtn("🌅 Tomorrow", "/tomorrow"), cmdBtn("🗓 This week", "/week")]]);
+export const BRIEF_BUTTONS = kb([[cmdBtn("🗓 This week", "/week"), cmdBtn("⏰ Reminders", "/reminders"), cmdBtn("🧠 What I learned", "/learn")]]);
+export const ALERT_BUTTONS = kb([[cmdBtn("💻 Laptop on?", "/status"), cmdBtn("🔔 Stop laptop alerts", "/alerts off")]]);
 export const FEEDBACK_FIX_BUTTONS = kb([[promptBtn("Tell me the right answer", "fix")]]);
-export const EVAL_BUTTONS = kb([[cmdBtn("Run tests", "/eval run"), cmdBtn("List", "/eval list"), promptBtn("Add test", "evaladd")]]);
+export const EVAL_BUTTONS = kb([[cmdBtn("✅ Check now", "/eval run"), cmdBtn("See questions", "/eval list"), promptBtn("Add a question", "evaladd")]]);
 
 export function remindersButtons(ids: number[]): Markup | undefined {
   const rows: Btn[][] = [];
   const del = ids.slice(0, 12).map((id) => cmdBtn(`Remove #${id}`, `/unremind ${id}`));
   for (let i = 0; i < del.length; i += 4) rows.push(del.slice(i, i + 4));
-  rows.push([promptBtn("New reminder", "remind")]);
+  rows.push([promptBtn("⏰ New reminder", "remind")]);
   return kb(rows);
 }
 export function firedReminderButtons(id: number): Markup | undefined {
@@ -149,7 +166,7 @@ export function learnButtons(on: boolean, canUndo: boolean): Markup | undefined 
   const row2: Btn[] = [];
   if (canUndo) row2.push(cmdBtn("Undo last change", "/learn undo"));
   row2.push(cmdBtn(on ? "Pause learning" : "Resume learning", on ? "/learn off" : "/learn on"));
-  return kb([[cmdBtn("Lessons", "/learn lessons"), cmdBtn("Learn now", "/learn now"), cmdBtn("Claude teaches", "/teach")], [cmdBtn("Tests", "/eval"), ...row2]]);
+  return kb([[cmdBtn("See lessons", "/learn lessons"), cmdBtn("Learn now", "/learn now"), cmdBtn("Claude teaches", "/teach")], [cmdBtn("✅ Check my answers", "/eval"), ...row2]]);
 }
 export function lessonsButtons(topics: string[]): Markup | undefined {
   const rows: Btn[][] = [];
@@ -161,7 +178,7 @@ export function evalListButtons(ids: number[]): Markup | undefined {
   const rows: Btn[][] = [];
   const del = ids.slice(0, 12).map((id) => cmdBtn(`Delete #${id}`, `/eval del ${id}`));
   for (let i = 0; i < del.length; i += 4) rows.push(del.slice(i, i + 4));
-  rows.push([cmdBtn("Run tests", "/eval run"), promptBtn("Add test", "evaladd")]);
+  rows.push([cmdBtn("✅ Check now", "/eval run"), promptBtn("Add a question", "evaladd")]);
   return kb(rows);
 }
 

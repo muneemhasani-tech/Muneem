@@ -157,7 +157,10 @@ fn icon_word(c: char) -> Option<&'static str> {
     })
 }
 
-/// A button label in ZeroBrain's style: words, no emoji in front. The rating thumbs stay: they are the button.
+/// The symbols a button may carry, one meaning each (the same list as BUTTON_SYMBOLS in edge/src/style.ts).
+pub const BUTTON_SYMBOLS: &[&str] = &["📅", "⏰", "🔎", "🏠", "🛠", "💻", "👍", "👎", "☰", "🗓", "🌅", "☀", "🔔", "🧠", "✅", "📸", "🗂", "🧑‍💼", "🤖", "📍", "🗺", "🧊", "🎬", "⚙", "🧾", "🏦", "📈", "📏", "📐", "💼", "📑", "✍"];
+
+/// A button label in ZeroBrain's style: plain words, led by one symbol from BUTTON_SYMBOLS when it has one.
 pub fn button_label(s: &str) -> String {
     let t = s.trim();
     let thumbs = |x: &str| x == "👍" || x == "👎";
@@ -173,6 +176,10 @@ pub fn button_label(s: &str) -> String {
     let rest = strip_lead_emoji(t);
     let rest = rest.trim();
     if rest.len() == t.len() {
+        return t.to_string();
+    }
+    let sym: String = t[..t.len() - strip_lead_emoji(t).trim_start().len()].trim().replace('\u{FE0F}', "");
+    if !rest.is_empty() && BUTTON_SYMBOLS.contains(&sym.as_str()) {
         return t.to_string();
     }
     let word = t.chars().next().and_then(icon_word);
@@ -375,7 +382,9 @@ mod tests {
 
     #[test]
     fn buttons_are_words() {
-        assert_eq!(button_label("🏠 Property tools"), "Property tools");
+        assert_eq!(button_label("🏠 Property tools"), "🏠 Property tools");
+        assert_eq!(button_label("⏰ Remind"), "⏰ Remind");
+        assert_eq!(button_label("🎉 Hired"), "Hired");
         assert_eq!(button_label("🗑 #12"), "Delete #12");
         assert_eq!(button_label("⏸ khatian"), "Pause khatian");
         assert_eq!(button_label("▶️ Learn now"), "Learn now");

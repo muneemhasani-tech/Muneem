@@ -29,24 +29,33 @@ describe("ZeroBrain's look in Telegram", () => {
     expect(look(`${long}\nmore`)).toBe(`${long}\nmore`);
     expect(look("• 1. not a label: fine")).toContain("• ");
   });
-  it("writes buttons as words, keeping the rating thumbs", () => {
-    expect(buttonLabel("🏠 Property tools")).toBe("Property tools");
+  it("writes buttons as words led by one symbol that means that thing", () => {
+    expect(buttonLabel("🏠 Property tools")).toBe("🏠 Property tools");
+    expect(buttonLabel("☀️ Morning brief")).toBe("☀️ Morning brief");
     expect(buttonLabel("🗑 #12")).toBe("Delete #12");
     expect(buttonLabel("🗑")).toBe("Delete");
     expect(buttonLabel("⏸ khatian")).toBe("Pause khatian");
     expect(buttonLabel("▶️ Learn now")).toBe("Learn now");
+    expect(buttonLabel("🎉 Hired")).toBe("Hired");
     expect(buttonLabel("👍")).toBe("👍");
     expect(buttonLabel("✅ 👎")).toBe("✓ 👎");
     expect(buttonLabel("+1 hour")).toBe("+1 hour");
     const m = lookMarkup({ inline_keyboard: [[{ text: "🔄 Refresh", callback_data: "c:/x" }]] });
     expect(m.inline_keyboard[0][0]).toEqual({ text: "Refresh", callback_data: "c:/x" });
   });
-  it("has no emoji on the menus but the thumbs, and old menu labels still work", () => {
-    const labels = [...(MENU_KEYBOARD as any).keyboard.flat(), ...[MORE_KEYBOARD, PROPERTY_KEYBOARD].flatMap((k: any) => k.inline_keyboard.flat())].map((b: any) => b.text);
-    for (const l of labels) expect(l === "👍" || l === "👎" || !/\p{Extended_Pictographic}/u.test(l), l).toBe(true);
-    const u: any = { message: { text: "🧠 Learn" } };
-    expect(rewriteTaps(u)).toBe(true);
-    expect(u.message.text).toBe("/learn");
+  it("every menu button has one allowed symbol and a plain name, and old labels still work", () => {
+    const labels: string[] = [...(MENU_KEYBOARD as any).keyboard.flat(), ...[MORE_KEYBOARD, PROPERTY_KEYBOARD].flatMap((k: any) => k.inline_keyboard.flat())].map((b: any) => b.text);
+    for (const l of labels) {
+      expect(buttonLabel(l), l).toBe(l);
+      expect(/^\S+ [\p{L}\p{N}]/u.test(l), l).toBe(true);
+      expect(l.length, l).toBeLessThanOrEqual(22);
+    }
+    expect(new Set(labels.filter((l) => !l.startsWith("📑")).map((l) => l.split(" ")[0])).size).toBe(labels.filter((l) => !l.startsWith("📑")).length);
+    for (const [old, cmd] of [["🧠 Learn", "/learn"], ["Status", "/status"], ["👍 Good", "/good"], ["💻 Laptop on?", "/status"], ["🛠 Do a task", "/prompt work"]]) {
+      const u: any = { message: { text: old } };
+      expect(rewriteTaps(u)).toBe(true);
+      expect(u.message.text).toBe(cmd);
+    }
   });
   it("matches a reply to a prompt as Telegram shows it after styling", () => {
     const u: any = { message: { text: "5 katha", reply_to_message: { from: { is_bot: true }, text: plainLook(PROMPTS.units.text) } } };

@@ -170,12 +170,23 @@ export function plainLook(text: string): string {
 // A button whose emoji was its verb keeps the verb as a word ("🗑 #12" -> "Delete #12").
 const ICON_WORD: Record<string, string> = { "🗑": "Delete", "❌": "Remove", "▶": "Start", "⏸": "Pause", "⏹": "Stop", "✅": "Done", "➕": "Add", "🔁": "Retry", "↩": "Undo", "✏": "Edit", "🔒": "Close", "🔓": "Reopen" };
 
-/** A button label in ZeroBrain's style: words, no emoji in front. The rating thumbs stay: they are the button. */
+/** The symbols a button may carry, one meaning each (see buttons.ts). Any other emoji on a button is taken off. */
+export const BUTTON_SYMBOLS = ["📅", "⏰", "🔎", "🏠", "🛠", "💻", "👍", "👎", "☰", "🗓", "🌅", "☀", "🔔", "🧠", "✅", "📸", "🗂", "🧑‍💼", "🤖", "📍", "🗺", "🧊", "🎬", "⚙", "🧾", "🏦", "📈", "📏", "📐", "💼", "📑", "✍"];
+
+/** The symbol a label starts with, without its variation mark, or "". */
+function leadSymbol(t: string): string {
+  const rest = stripLeadEmoji(t);
+  return rest === t ? "" : t.slice(0, t.length - rest.trimStart().length).trim().replace(/\uFE0F/g, "");
+}
+
+/** A button label in ZeroBrain's style: plain words, led by one symbol from BUTTON_SYMBOLS when it has one. */
 export function buttonLabel(s: string): string {
   const t = s.trim();
   if (/^(?:✓\s*)?(?:👍|👎)$/u.test(t)) return t;
   const thumb = t.match(/^✅\uFE0F?\s*(👍|👎)$/u);
   if (thumb) return `✓ ${thumb[1]}`;
+  const sym = leadSymbol(t);
+  if (sym && BUTTON_SYMBOLS.includes(sym) && stripLeadEmoji(t).trim()) return t;
   const rest = stripLeadEmoji(t).trim();
   if (rest === t) return t;
   const icon = t.slice(0, t.length - stripLeadEmoji(t).trimStart().length).trim().replace(/\uFE0F/g, "");

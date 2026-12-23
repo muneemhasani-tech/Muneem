@@ -9,8 +9,8 @@ no decoration. Telegram has no colours or fonts of its own, so the look comes fr
 2. **Fact rows get a bold label**: `• Stamp duty: ৳1.8 lakh` shows the label in bold, like the site's fact rows.
 3. **Quiet notes**: sources and caveats close the message in italics.
 4. **No emoji at the start of a line.** They were decoration. Emoji inside a sentence (yours or a client's) stay.
-5. **Buttons are words**: "Property tools", "Delete #12", "Pause learning". The 👍 and 👎 rating buttons stay,
-   because the thumbs are the button.
+5. **Buttons are a plain name led by one symbol that means only that thing** ("📅 My day", "💻 Laptop on?").
+   The symbols are a fixed list (BUTTON_SYMBOLS); any other emoji on a button is taken off when it is sent.
 6. Rule lines go, and empty lines never pile up.
 7. The engines are asked to write in the same style (lead with the answer, bold labels, no emoji, no headings).
 
@@ -43,8 +43,22 @@ After (bold and italics as Telegram shows them):
 
 ## The menu
 
-The menu under the chat now reads: 👍 · 👎 · Today / Reminders · Find · Status / Learn · Tests · More.
-Phones keep the old menu until /menu is sent once; the old buttons still work meanwhile.
+| Button | What it does |
+|---|---|
+| 📅 My day | Today's meetings and reminders |
+| ⏰ Reminders | See them, add one, or delete one |
+| 🔎 Search | Find anything from past chats and notes |
+| 🏠 Property | Registration cost, loan, rental income, price per sqft, katha to sqft, MRA fee, papers, listings |
+| 🛠 Do a task | Tell ZeroBrain a job; it plans it and does it step by step |
+| 💻 Laptop on? | Whether the laptop is running ZeroBrain |
+| 👍 Good answer / 👎 Wrong answer | Rate the last answer, so it learns tonight |
+| ☰ More | This week, tomorrow, morning brief, laptop alerts, what it learned, check its answers, Instagram, post queue, hiring, AI engines, saved places, 3D tours, video edits, brief settings |
+
+Before: 👍 Good · 👎 Bad · 📅 Today / ⏰ Reminders · 🔎 Find · 📊 Status / 🧠 Learn · 🧪 Tests · ☰ More.
+"Learn" and "Tests" moved into More as "🧠 What I learned" and "✅ Check my answers".
+
+When the menu changes (MENU_VERSION), the next reply brings the new buttons to the phone by itself, once.
+The old buttons keep working until then.
 
 ## Going live
 

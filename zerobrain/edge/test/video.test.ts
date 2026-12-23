@@ -37,7 +37,7 @@ describe("parseEdit", () => {
   it("is a cloud command with buttons", () => {
     expect(parseCloudCommand("/edit run r s")).toEqual({ op: "edit", arg: "run r s" });
     expect(parseCloudCommand("/video")).toEqual({ op: "edit", arg: "" });
-    expect(JSON.stringify(MORE_KEYBOARD)).toContain('"c:/edit status"');
+    expect(JSON.stringify(MORE_KEYBOARD)).toContain('"c:/edit"');
   });
 });
 

@@ -113,6 +113,7 @@ import {
   EVAL_BUTTONS,
   FEEDBACK_FIX_BUTTONS,
   MENU_KEYBOARD,
+  MENU_VERSION,
   MENU_TEXT,
   MORE_KEYBOARD,
   PROPERTY_KEYBOARD,
@@ -514,6 +515,10 @@ async function answer(env: Env, updateId: number, inc: Incoming, start: number, 
     const okm = async (question: string, out: Out) => {
       if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
       const sent = await tgSend(env, out.text, out.markup);
+      // a changed menu reaches the phone by itself, once, after the next reply
+      if (sent && !(cr.kind === "cloud" && cr.cmd.op === "menu") && (await kvGet(env, "menu_version")) !== MENU_VERSION) {
+        if (await tgSend(env, MENU_TEXT.replace("Your buttons are under the chat.", "Your buttons are new. Here is what each one does."), MENU_KEYBOARD)) await kvSet(env, "menu_version", MENU_VERSION);
+      }
       // applicants' details stay out of the log the laptop's memory reads
       if (sent) await logCloudReply(env, updateId, question, out.private ? "(hiring details, kept out of memory)" : out.text.slice(0, 1500));
       return sent;
@@ -902,9 +907,10 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
     case "schedule":
       return scheduleCommand(schedDeps(env), cmd.arg, null, inc.edited);
     case "menu":
+      await kvSet(env, "menu_version", MENU_VERSION);
       return { text: MENU_TEXT, markup: MENU_KEYBOARD };
     case "more":
-      return { text: "☰ More:", markup: MORE_KEYBOARD };
+      return { text: "More things I can do. Tap one.", markup: MORE_KEYBOARD };
     case "status":
       return { text: statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)), markup: ALERT_BUTTONS };
     case "prompt":

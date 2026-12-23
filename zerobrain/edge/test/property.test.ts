@@ -21,7 +21,7 @@ import {
   type PropDeps,
 } from "../src/property";
 import { parseCloudCommand } from "../src/extras";
-import { MORE_KEYBOARD, PROMPTS, PROPERTY_KEYBOARD, rewriteTaps } from "../src/buttons";
+import { PROMPTS, PROPERTY_KEYBOARD, rewriteTaps } from "../src/buttons";
 
 let deps: PropDeps;
 beforeEach(() => {
@@ -170,7 +170,9 @@ describe("commands and buttons", () => {
     expect(parseCloudCommand("/listing 3 bed")).toEqual({ op: "listing", arg: "3 bed" });
   });
   it("has buttons, and a reply to a prompt becomes the command", () => {
-    expect(JSON.stringify(MORE_KEYBOARD)).toContain('"c:/property"');
+    const m: any = { message: { text: "🏠 Property" } };
+    expect(rewriteTaps(m)).toBe(true);
+    expect(m.message.text).toBe("/property");
     const kb = JSON.stringify(PROPERTY_KEYBOARD);
     for (const p of ["p:cost", "p:emi", "p:yield", "p:rate", "p:units", "p:fee", "p:listing", "c:/docs land"]) expect(kb).toContain(`"${p}"`);
     const u: any = { message: { text: "1.2cr flat 1450 sqft", reply_to_message: { from: { is_bot: true }, text: PROMPTS.cost.text } } };

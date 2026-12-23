@@ -28,6 +28,12 @@ check("key in the URL path is not accepted any more", (await fetch(`${W}/bot${KE
 check("/health without the key -> 401", (await fetch(`${W}/health`)).status === 401);
 await sleep(5200); // laptop "seen" by the 401? no: rejected before marking; wait out any earlier session
 
+// a changed menu reaches the phone by itself after the next reply, once
+await hook(msg("/reminders")); let s0 = await settle(2);
+check("the new menu arrives by itself after the next reply", s0.length === 2 && s0[1].startsWith("Your buttons are new"), JSON.stringify(s0));
+await hook(msg("/reminders")); s0 = await settle(1);
+check("...and only once", s0.length === 1, JSON.stringify(s0));
+
 let r = await hook(msg("what is stamp duty?"));
 let s = await settle();
 check("laptop off: question answered in cloud", r.status === 200 && s.length === 1 && s[0].startsWith("answer to: what is stamp duty?"), JSON.stringify(s));
@@ -356,7 +362,7 @@ check("a reply to the loan box works out the payment", f.length === 1 && f[0].te
 
 check("replies go out in ZeroBrain's look: HTML, bold point, bold labels, no emoji in front", f.length === 1 && f[0].parse_mode === "HTML" && f[0].html.startsWith("<b>৳66,") && f[0].html.includes("• <b>Down payment:</b>") && !/^\p{Extended_Pictographic}/u.test(f[0].text), JSON.stringify(f));
 await tap("c:/property"); f = await settleFull();
-check("buttons are words", f.length === 1 && f[0].markup.inline_keyboard.flat().every((b) => !/\p{Extended_Pictographic}/u.test(b.text)), JSON.stringify(f));
+check("buttons are a symbol and plain words", f.length === 1 && f[0].markup.inline_keyboard.flat().every((b) => /^\S+ [\p{L}\p{N}]/u.test(b.text)), JSON.stringify(f));
 
 await pull(0); // the laptop polls again (the test run above took longer than LAPTOP_TIMEOUT_S)
 const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
