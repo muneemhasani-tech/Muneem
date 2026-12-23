@@ -71,7 +71,7 @@ describe("/landcheck", () => {
   it("reads the plot details", () => {
     expect(parseLandAsk("mouza Purbachal dag 3381")).toMatchObject({ mouza: "Purbachal", dag: "3381" });
     expect(parseLandAsk("khatian no. 1245")).toMatchObject({ khatian: "1245" });
-    expect(parseLandAsk("developer Assure Group")).toMatchObject({ developer: "Assure Group" });
+    expect(parseLandAsk("project Sunvalley Housing")).toMatchObject({ project: "Sunvalley Housing" });
   });
   it("gives four free steps with the real sites, tailored to the dag", () => {
     const t = landcheckCommand("mouza Purbachal dag 3381").text;
@@ -82,13 +82,28 @@ describe("/landcheck", () => {
     expect(look(t)).toMatch(/^<b>/);
     expect(readingGrade(t)).toBeLessThanOrEqual(8);
   });
-  it("points a developer or project check to RAJUK's lists", () => {
-    const t = landcheckCommand("developer Assure").text;
-    expect(t).toMatch(/registered developers/);
+  it("points a project check to RAJUK's lists", () => {
+    const t = landcheckCommand("project Sunvalley").text;
+    expect(t).toMatch(/approved private housing projects/);
     expect(t).toMatch(/rajuk\.gov\.bd/);
   });
   it("is a cloud command with a button", () => {
     expect(parseCloudCommand("/khatian 1245")).toEqual({ op: "landcheck", arg: "1245" });
     expect(JSON.stringify(PROPERTY_KEYBOARD)).toContain("Check land records");
+  });
+});
+
+import { isLandDocCaption, landDocQuestion } from "../src/landcheck";
+describe("reading a land record or DAP report", () => {
+  it("knows the captions", () => {
+    for (const c of ["khatian", "Khatian owner Abdul Karim", "dap", "porcha", "খতিয়ান", "land record"]) expect(isLandDocCaption(c), c).toBe(true);
+    for (const c of ["what is this", "floor plan", "dapper"]) expect(isLandDocCaption(c), c).toBe(false);
+  });
+  it("asks the reader to compare with the deed details and answer plainly", () => {
+    const q = landDocQuestion("khatian owner Abdul Karim, dag 3381, 8.25 decimal");
+    expect(q).toMatch(/The buyer was told: owner Abdul Karim, dag 3381, 8\.25 decimal/);
+    expect(q).toMatch(/never guess/);
+    expect(q).toMatch(/Next step:/);
+    expect(landDocQuestion("dap")).toMatch(/flood flow zone/);
   });
 });

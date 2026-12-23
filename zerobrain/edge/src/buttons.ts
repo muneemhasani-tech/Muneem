@@ -115,7 +115,7 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   units: { text: "Reply with a number and a unit, for example: 5 katha", command: "/units", placeholder: "5 katha" },
   fee: { text: "Reply with the deal value, for example: 1.2cr (add nrb for the NRB bundle)", command: "/fee", placeholder: "1.2cr" },
   visits: { text: "Reply with the places, split by commas. The first one is where you start. For example: MRA office Bashundhara, Gulshan 2, Banani Road 11", command: "/visits", placeholder: "Bashundhara office, Gulshan 2, Banani 11" },
-  landcheck: { text: "Reply with what you know about the plot, for example: mouza Purbachal dag 3381 (or: developer Assure, or: project Sunvalley)", command: "/landcheck", placeholder: "mouza Purbachal dag 3381" },
+  landcheck: { text: "Reply with what you know about the plot, for example: mouza Purbachal dag 3381 (or: project Sunvalley)", command: "/landcheck", placeholder: "mouza Purbachal dag 3381" },
   invest: { text: "Reply with the price and the monthly rent, for example: 1.4cr rent 45k", command: "/invest", placeholder: "1.4cr rent 45k" },
   listing: { text: "Reply with the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing", command: "/listing", placeholder: "3 bed, Block D, 1,650 sqft, 1.4cr" },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },

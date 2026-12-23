@@ -19,8 +19,8 @@ Checked 23 Dec 2026, public pages only, no sign-in anywhere.
 
 ## What ZeroBrain does now (no sign-in, no scraping)
 
-- `/landcheck mouza Purbachal dag 3381` (also `/khatian`, `/dap`, and the "📜 Check land records" button): the four free steps, tailored to what he typed, with the links. `/landcheck developer X` or `project X` points to RAJUK's lists.
-- He sends back a photo of the khatian or the DAP report and ZeroBrain reads it with the file reader it already has.
+- `/landcheck mouza Purbachal dag 3381` (also `/khatian`, `/dap`, and the "📜 Check land records" button): the four free steps, tailored to what he typed, with the links. `/landcheck project X` points to RAJUK's approved project and acquisition lists. (Developer checks were dropped on his word: nothing to gain.)
+- He sends back a photo or PDF captioned `khatian ...` (or `porcha`, `namjari`, `খতিয়ান`) or `dap ...`, with the deed details after it. ZeroBrain reads it with a land-records question: owners and shares, dags and areas, land class, khas or acquisition notes; for DAP, the zone, what may be built, FAR or height, road width and warnings such as flood flow zone or water body. It says which deed details match and which don't, with one next step.
 - The sandbox's land paper check (`edge/sandbox/realtor.ts` `checkLand`) compares the deed to the record once both are typed in. It goes live when the khatian photo can be turned into fields.
 
 ## Options for more (each needs his say)

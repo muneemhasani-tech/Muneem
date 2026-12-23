@@ -13,7 +13,7 @@ import { checkAnswer, stripThought } from "./figures";
 import { rewritePlainWords } from "./plainwords";
 import { look, lookMarkup, plainLook } from "./style";
 import { investCommand, visitsCommand } from "./realtor";
-import { landcheckCommand } from "./landcheck";
+import { isLandDocCaption, landDocQuestion, landcheckCommand } from "./landcheck";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
   ALLOWED_UPDATES,
@@ -743,13 +743,14 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
     if (kind === "photo") {
       const bytes = await tgFile(env, f, MAX_PHOTO_BYTES);
       if (isFloorPlanCaption(caption)) return await floorPlanAnswer(spatialDeps(env), toBase64(bytes));
+      if (isLandDocCaption(caption)) return await askAboutPhoto(env, landDocQuestion(caption), bytes, start);
       return `🖼 ${await askAboutPhoto(env, caption.trim() || PHOTO_DEFAULT_Q, bytes, start)}`;
     }
     const bytes = await tgFile(env, f, MAX_DOC_BYTES);
     const raw = isPlainTextFile(f) ? new TextDecoder().decode(bytes) : await toText(env, f.name, f.mime, bytes);
     const doc = clipDoc(redactSecrets(raw, secretsOf(env)));
     if (!doc.text) throw new Error("the file has no readable text (a scanned PDF? send it as a photo instead)");
-    const q = caption.trim() || DOC_DEFAULT_Q;
+    const q = isLandDocCaption(caption) ? landDocQuestion(caption) : caption.trim() || DOC_DEFAULT_Q;
     // a document is text by now: its kind comes from the question and the file together (a long file is `long`)
     const prompt = `File: ${f.name}\n<<<\n${doc.text}\n>>>\n\nQuestion: ${q}`;
     const out = await askLLM(env, [{ role: "system", content: FILE_SYSTEM }, { role: "user", content: prompt }], start, kindOf(prompt, false));

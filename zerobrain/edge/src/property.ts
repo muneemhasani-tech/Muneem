@@ -22,7 +22,7 @@ export const PROPERTY_HELP = `🏠 Property tools (cloud, laptop on or off):
 /listing 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing – a post ready to share
 /visits office, Gulshan 2, Banani Road 11 – the best order for site visits, with drive times
 /invest 1.4cr rent 45k – whether buying or renting comes out ahead over 10 years
-/landcheck mouza Purbachal dag 3381 – free steps to check the owner, recent sales and what can be built (also: developer X, project X)`;
+/landcheck mouza Purbachal dag 3381 – free steps to check the owner, recent sales and what can be built (also: project X)`;
 
 // ---------- money and numbers ----------
 
