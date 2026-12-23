@@ -10,6 +10,7 @@
 //   buttons for the laptop. Bigger asks become cloud jobs, done step by step by the cron (work.ts).
 
 import { checkAnswer, stripThought } from "./figures";
+import { rewritePlainWords } from "./plainwords";
 import { look, lookMarkup, plainLook } from "./style";
 import {
   ALLOWED_UPDATES,
@@ -1403,7 +1404,8 @@ async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise
   }
   if (typeof u?.update_id !== "number") return new Response("ok");
   // a menu tap or a reply to one of the bot's one-line prompts becomes the command it stands for
-  rewriteTaps(u);
+  // plain words ("remind me in 2 hours to ...", "what's on today") become the command they mean
+  if (!rewriteTaps(u)) rewritePlainWords(u);
   // his reply to an Instagram draft's Edit prompt becomes /ig send <id> <his words>
   rewriteIgEdit(u);
   const inc = extractOwner(u, Number(env.TELEGRAM_USER_ID));

@@ -70,6 +70,8 @@ export const MENU_TEXT = [
   "• 👍 Good answer and 👎 Wrong answer: rate my last answer so I learn",
   "• ☰ More: your week, the morning brief, Instagram, hiring and the rest",
   "",
+  "No need for slash commands: just type \"remind me in 2 hours to call Karim\", \"what's on today\", \"is my laptop on\" or \"search my notes for Karim\".",
+  "",
   "_Send /menu if the buttons disappear._",
 ].join("\n");
 
