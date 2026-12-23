@@ -32,22 +32,28 @@ FEATURES = {
 
 
 def wsl(script, timeout=1800):
-    r = subprocess.run(["wsl", "-u", "muneem", "-e", "bash", "-s"], input=script.replace("\r", ""), capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd="D:\\")
-    return r.returncode, r.stdout, r.stderr
+    # bytes, not text: on Windows a text pipe turns every "\n" into "\r\n", which bash then reads as part of commands
+    r = subprocess.run(["wsl", "-u", "muneem", "-e", "bash", "-s"], input=script.replace("\r", "").encode("utf-8"),
+                       capture_output=True, timeout=timeout, cwd="D:\\")
+    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
 def run_suite(suite, label, learn):
     out = f"{WSL_OUT}/results/{label}"
+    wsl(f"mkdir -p {WSL_OUT}/results")
     learn_flag = "--learn on" if learn else ""
     code, so, se = wsl(f"""
 cd {WSL_REPO}
 ./target-next/release/zb-eval --env .env --questions {suite} --models gemini-3.5-flash-lite --mode grounded \\
   --data-dir /home/muneem/zb/data --memory /home/muneem/zb/memory/AGENT_MEMORY.md \\
   --embed-base http://127.0.0.1:8081/v1 --embed-transport wincurl --embed-model embeddinggemma --embed-style gemma \\
-  --out {out} --delay 4 {learn_flag} >/dev/null 2>&1
+  --out {out} --delay 4 {learn_flag} > {out}.log 2>&1
 cat $(ls -t {out}/*.jsonl | head -1)
 """)
+    if not so.strip():
+        so = ""
+        _, log, _ = wsl(f"tail -5 {out}.log")
+        se = log + se
     rows = [json.loads(l) for l in so.splitlines() if l.startswith("{")]
     if not rows:
         sys.exit(f"zb-eval gave no rows: {se[-400:]}")

@@ -31,12 +31,7 @@ fn persistent(memory: &Option<PathBuf>) -> String {
     memory
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| {
-            let a = t.find("## Persistent Context")?;
-            let rest = &t[a..];
-            let end = rest[3..].find("\n## ").map(|i| i + 3).unwrap_or(rest.len());
-            Some(rest[..end].chars().take(4000).collect::<String>())
-        })
+        .and_then(|t| zerobrain::brain::context::persistent_section(&t).map(|p| p.chars().take(4000).collect::<String>()))
         .map(|p| format!("## Persistent Context (owner-curated, trusted)\n{}", p.trim()))
         .unwrap_or_default()
 }

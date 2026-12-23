@@ -234,12 +234,7 @@ impl Daemon {
     fn persistent_context(&self) -> String {
         std::fs::read_to_string(&self.cfg.memory_path)
             .ok()
-            .and_then(|t| {
-                let a = t.find("## Persistent Context")?;
-                let rest = &t[a..];
-                let end = rest[3..].find("\n## ").map(|i| i + 3).unwrap_or(rest.len());
-                Some(clip(&rest[..end], 4000))
-            })
+            .and_then(|t| crate::brain::context::persistent_section(&t).map(|p| clip(p, 4000)))
             .unwrap_or_default()
     }
 
