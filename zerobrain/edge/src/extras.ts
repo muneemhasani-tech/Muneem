@@ -197,12 +197,14 @@ export type CloudCmd =
   | { op: "invest"; arg: string }
   | { op: "landcheck"; arg: string }
   | { op: "plot"; arg: string }
+  | { op: "calendarlink"; arg: string }
   /** only from a 📊 Status button (a typed /status keeps going to the laptop first) */
   | { op: "status" };
 
 /** Commands the cloud always answers itself, laptop on or off. */
 export function parseCloudCommand(text: string): CloudCmd | null {
   const t = text.trim();
+  if (GOOGLE_ICAL_RE.test(t)) return { op: "calendarlink", arg: t };
   const m = t.match(/^\/([a-z]+)(?:@\S+)?(?:\s+([\s\S]*))?$/i);
   if (!m) return null;
   const arg = (m[2] ?? "").trim();
@@ -304,6 +306,9 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "landcheck", arg };
     case "plot":
       return { op: "plot", arg };
+    case "calendar":
+    case "linkcalendar":
+      return { op: "calendarlink", arg };
     case "snooze": {
       const [n, ...rest] = arg.split(/\s+/);
       const id = Number((n ?? "").replace(/^#/, ""));
@@ -666,8 +671,28 @@ export function localMidnight(ms: number, off: number): number {
   return fromLocal(p.y, p.mo, p.d, 0, 0, off);
 }
 
-export const CALENDAR_SETUP =
-  "📅 Your calendar is not linked yet. In Google Calendar: Settings > your calendar > Integrate calendar > copy the 'Secret address in iCal format'. Then on your computer, in zerobrain/edge: npx wrangler secret put CALENDAR_ICS_URL (and the same with -c wrangler.live.toml for the live bot), and paste the link. It stays private: only the Worker can read it.";
+export const CALENDAR_SETUP = [
+  "📅 Your calendar isn't linked yet. It takes one minute, from your phone:",
+  "",
+  "1. In your phone's browser, open calendar.google.com and switch to the desktop site.",
+  "2. Tap Settings (the gear), then your calendar's name on the left, then Integrate calendar.",
+  "3. Copy the Secret address in iCal format.",
+  "4. Send that link to me here.",
+  "",
+  "I'll check it works, save it, and delete your message so the link stays private.",
+].join("\n");
+
+/** A Google Calendar secret iCal address, pasted on its own. */
+export const GOOGLE_ICAL_RE = /^https:\/\/calendar\.google\.com\/calendar\/ical\/[^\s/]+\/private-[^\s/]+\/basic\.ics$/i;
+
+/** "/calendar <link>" or the bare link: link it. "/calendar off": unlink. "/calendar": how to. */
+export function calendarArg(arg: string): { kind: "setup" } | { kind: "off" } | { kind: "link"; url: string } | { kind: "bad" } {
+  const a = arg.trim();
+  if (!a) return { kind: "setup" };
+  if (/^(off|unlink|remove|stop)$/i.test(a)) return { kind: "off" };
+  if (GOOGLE_ICAL_RE.test(a) || /^https:\/\/\S+\.ics(\?\S*)?$/i.test(a)) return { kind: "link", url: a };
+  return { kind: "bad" };
+}
 
 // ---------- morning brief ----------
 

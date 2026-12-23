@@ -68,6 +68,7 @@ import {
   clipDoc,
   cloudRoute,
   eventsBetween,
+  calendarArg,
   fileOf,
   findTerms,
   fmtDay,
@@ -529,7 +530,8 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
         if (await tgSend(env, MENU_TEXT.replace("Your buttons are under the chat.", "Your buttons are new. Here is what each one does."), MENU_KEYBOARD)) await kvSet(env, "menu_version", MENU_VERSION);
       }
       // applicants' details stay out of the log the laptop's memory reads
-      if (sent) await logCloudReply(env, updateId, question, out.private ? "(hiring details, kept out of memory)" : out.text.slice(0, 1500));
+      const asked = cr.kind === "cloud" && cr.cmd.op === "calendarlink" ? "/calendar (link kept private)" : question;
+      if (sent) await logCloudReply(env, updateId, asked, out.private ? "(hiring details, kept out of memory)" : out.text.slice(0, 1500));
       return sent;
     };
     // /schedule may carry the photo or video itself, so it gets the whole update
@@ -885,13 +887,46 @@ async function fileAnswer(env: Env, kind: "photo" | "doc", f: FileRef | null, ca
   }
 }
 
-async function calendarEvents(env: Env) {
-  const url = env.CALENDAR_ICS_URL;
+async function calendarUrl(env: Env): Promise<string | null> {
+  return env.CALENDAR_ICS_URL || (await kvGet(env, "calendar_ics"));
+}
+
+async function calendarEvents(env: Env, override?: string) {
+  const url = override ?? (await calendarUrl(env));
   if (!url || !/^https:\/\//i.test(url)) return null;
   const r = await fetch(url, { cf: { cacheTtl: 300 } } as any);
   if (!r.ok) throw new Error(`the calendar link answered HTTP ${r.status}`);
   const text = await r.text();
   return parseIcs(text.slice(0, 5_000_000), tzOff(env));
+}
+
+/** /calendar <secret iCal link>: test it, keep it in kv (never in the log), and delete his message holding it. */
+async function linkCalendar(env: Env, arg: string, updateId: number): Promise<string> {
+  const a = calendarArg(arg);
+  if (a.kind === "setup") return (await calendarUrl(env)) ? "📅 Your calendar is linked. Try /today or /week. To unlink it, send /calendar off." : CALENDAR_SETUP;
+  if (a.kind === "off") {
+    await env.DB.prepare("DELETE FROM kv WHERE k = 'calendar_ics'").run();
+    return env.CALENDAR_ICS_URL ? "I removed the link you sent, but a link set on the computer is still in use." : "📅 Your calendar is unlinked. I deleted the link.";
+  }
+  if (a.kind === "bad") return "That doesn't look like a calendar link. It should start with https:// and end with .ics.\n\n" + CALENDAR_SETUP;
+  // take the link out of his chat and out of the stored message, whatever happens next
+  try {
+    const row = await env.DB.prepare("SELECT body FROM updates WHERE update_id = ?").bind(updateId).first<{ body: string }>();
+    const m = JSON.parse(row?.body || "{}")?.message;
+    if (m?.message_id) await tgCall(env, "deleteMessage", { chat_id: m.chat?.id, message_id: m.message_id });
+    await env.DB.prepare("UPDATE updates SET body = '{}' WHERE update_id = ?").bind(updateId).run();
+  } catch (e) {
+    console.log("calendar scrub:", String(e).slice(0, 120));
+  }
+  try {
+    const ev = await calendarEvents(env, a.url);
+    const start = localMidnight(now(), tzOff(env));
+    const week = ev ? eventsBetween(ev, start, start + 7 * 86_400_000, tzOff(env)).length : 0;
+    await kvSet(env, "calendar_ics", a.url);
+    return `📅 Your calendar is linked. You have ${week} event${week === 1 ? "" : "s"} in the next 7 days. Try /today.\n\nI deleted your message with the link, so it stays private.`;
+  } catch (e) {
+    return `I couldn't open that link: ${String((e as Error)?.message ?? e).slice(0, 120)}. Copy the Secret address in iCal format again and send it. I deleted your message.`;
+  }
 }
 
 async function agenda(env: Env, from: number, days: number): Promise<string | null> {
@@ -1079,6 +1114,8 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
         return { text: "I'll read RAJUK's acquired land list again in the next few minutes, and tell you when it's done." };
       }
       return landcheckCommand(cmd.arg, await loadAcquired((k) => kvGet(env, k)));
+    case "calendarlink":
+      return { text: await linkCalendar(env, cmd.arg, updateId) };
     case "plot":
       return plotCommand(plotDeps(env), cmd.arg, await loadAcquired((k) => kvGet(env, k)), parseLandAsk);
     case "schedule":

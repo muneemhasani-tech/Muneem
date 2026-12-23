@@ -264,3 +264,21 @@ describe("/find", () => {
     expect(s.startsWith("…") && s.endsWith("…")).toBe(true);
   });
 });
+
+import { calendarArg, CALENDAR_SETUP, GOOGLE_ICAL_RE } from "../src/extras";
+describe("linking the calendar from Telegram", () => {
+  const link = "https://calendar.google.com/calendar/ical/abc%40gmail.com/private-0123456789abcdef/basic.ics";
+  it("takes the bare link or /calendar <link>", () => {
+    expect(GOOGLE_ICAL_RE.test(link)).toBe(true);
+    expect(parseCloudCommand(link)).toEqual({ op: "calendarlink", arg: link });
+    expect(parseCloudCommand(`/calendar ${link}`)).toEqual({ op: "calendarlink", arg: link });
+    expect(calendarArg(link)).toEqual({ kind: "link", url: link });
+    expect(calendarArg("off")).toEqual({ kind: "off" });
+    expect(calendarArg("")).toEqual({ kind: "setup" });
+    expect(calendarArg("http://x.ics")).toEqual({ kind: "bad" });
+  });
+  it("explains the steps without the computer", () => {
+    expect(CALENDAR_SETUP).not.toMatch(/wrangler|computer/);
+    expect(CALENDAR_SETUP).toMatch(/Send that link to me here/);
+  });
+});
