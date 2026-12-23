@@ -4,6 +4,7 @@ pub mod email;
 pub mod email_read;
 pub mod memory_recall;
 pub mod memory_write;
+pub mod notebook;
 pub mod path_policy;
 pub mod read_file;
 pub mod schedule_job;
@@ -89,6 +90,7 @@ mod policy_coverage {
             Arc::new(email::EmailSendTool::new(Arc::new(NoMail), "a@b.co".into(), 1)),
             Arc::new(email_read::EmailReadTool { source: Arc::new(NoSource) }),
             Arc::new(browser::BrowserReadTool::new(vec![])),
+            Arc::new(notebook::NotebookTool { cfg: notebook::NotebookConfig { bin: "nlm".into(), notebooks: String::new(), tags: "mra".into(), timeout_s: 1 } }),
             Arc::new(computer::ComputerRunTool::new(vec![], d.path().into(), d.path().into(), vec![], false, 1)),
         ];
         let b = Broker::standard();

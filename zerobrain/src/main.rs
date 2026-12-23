@@ -104,6 +104,9 @@ async fn main() -> Result<()> {
     if !cfg.browser_domains.is_empty() {
         tools.push(Arc::new(zerobrain::tools::browser::BrowserReadTool::new(cfg.browser_domains.clone())));
     }
+    if let Some(n) = &cfg.notebooklm {
+        tools.push(Arc::new(zerobrain::tools::notebook::NotebookTool { cfg: n.clone() }));
+    }
     let agent = Arc::new(Agent::with_approval_store(llm_light, tools, cfg.secrets(), cfg.data_dir.join("approvals.json")));
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());

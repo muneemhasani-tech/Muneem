@@ -45,6 +45,8 @@ pub struct Config {
     pub computer_run: Option<ComputerRunConfig>,
     /// Domains `browser_read` may fetch (exact or subdomain). Empty = the tool is not installed.
     pub browser_domains: Vec<String>,
+    /// `notebook_ask` settings (NOTEBOOKLM_BIN and friends); `None` = the tool is not installed.
+    pub notebooklm: Option<crate::tools::notebook::NotebookConfig>,
     /// Where skill folders live (default `<data dir>/skills`).
     pub skills_dir: PathBuf,
     /// Receive Telegram messages from the zerobrain-edge Worker instead of Telegram itself
@@ -185,6 +187,15 @@ impl Config {
         } else {
             None
         };
+        let notebooklm = match opt("NOTEBOOKLM_BIN", "").trim() {
+            "" => None,
+            bin => Some(crate::tools::notebook::NotebookConfig {
+                bin: bin.to_string(),
+                notebooks: opt("NOTEBOOKLM_NOTEBOOKS", ""),
+                tags: opt("NOTEBOOKLM_TAGS", "mra"),
+                timeout_s: opt("NOTEBOOKLM_TIMEOUT_S", "90").trim().parse::<u64>().unwrap_or(90).clamp(10, 300),
+            }),
+        };
         let browser_domains = opt("BROWSER_ALLOWED_DOMAINS", "")
             .split(',')
             .map(|d| d.trim().trim_start_matches('.').to_lowercase())
@@ -268,6 +279,7 @@ impl Config {
             imap,
             computer_run,
             browser_domains,
+            notebooklm,
             edge,
             shared_memory,
             teach_at: match opt("TEACH_AT", "21:00").trim().to_lowercase().as_str() {

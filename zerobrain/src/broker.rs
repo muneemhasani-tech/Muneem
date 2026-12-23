@@ -84,6 +84,7 @@ impl Broker {
             ("memory_write", Tier::Auto, false), // persisted text is later trusted in prompts: owner turns only
             ("memory_recall", Tier::Auto, false), // read-only, but private memory: owner turns only
             ("browser_read", Tier::Auto, false),
+            ("notebook_ask", Tier::Auto, false), // his NotebookLM: read-only, owner turns only
             ("email_read", Tier::Auto, false),
             ("agent_status_read", Tier::Auto, false),
             ("email_send", Tier::Approve, false),

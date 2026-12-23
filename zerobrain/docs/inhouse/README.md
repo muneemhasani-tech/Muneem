@@ -29,3 +29,11 @@ with the laptop off. Nothing here is built yet. The detail is in the three plans
   where free-tier audio may be used by Google.
 - Hiring uses only people who applied, or public data a site allows. No scraping of LinkedIn or Facebook, no
   bought lists, no cold messages. Applicant data goes only to engines that say they don't train on it.
+
+## NotebookLM (laptop only)
+
+`notebook_ask` lets the laptop bot ask the owner's NotebookLM notebooks (his real-estate knowledge bases) through the
+`nlm` tool on Windows (`src/tools/notebook.rs`). WSL starts `nlm.exe` directly, so it uses the sign-in from `nlm login`.
+Settings in `.env`: `NOTEBOOKLM_BIN=/mnt/c/Users/<you>/.local/bin/nlm.exe` (empty = off), `NOTEBOOKLM_TAGS=mra`
+(notebooks tagged with `nlm tag`), or `NOTEBOOKLM_NOTEBOOKS=<names or ids>`, and `NOTEBOOKLM_TIMEOUT_S=90`.
+When the Google sign-in runs out the bot says to run `nlm login` again. The cloud never has this tool.
