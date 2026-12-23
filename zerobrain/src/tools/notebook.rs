@@ -33,13 +33,15 @@ pub struct NotebookTool {
 /// What every notebook is told before the question.
 pub const FACTS_ONLY: &str = "Answer ONLY with facts, figures, rules, fees, dates or names that are written in the sources, \
 each with its citation. No opinions, ideas, advice, estimates, projections or offers of more help. \
-If the sources do not state the answer, reply exactly: NOT IN SOURCES.\nQuestion: ";
+If the sources do not state the answer, reply exactly: NOT IN SOURCES. Question: ";
 
 /// Notebooks asked at once (each is a Windows process).
 const PARALLEL: usize = 4;
 
+/// One line: a Windows program started from WSL gets nothing at all when an argument holds a line break.
 fn clean_question(question: &str) -> String {
-    question.chars().filter(|c| !c.is_control() || *c == '\n').take(600).collect::<String>().trim().to_string()
+    let flat: String = question.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(600).collect()
 }
 
 /// `Label=id,id2` → [(label, id)]; a bare id is its own label.
@@ -292,6 +294,10 @@ mod tests {
         let long = "x".repeat(2000);
         assert_eq!(query_args("a", &long, 60)[3].len(), FACTS_ONLY.len() + 600);
         assert!(!query_args("a", "a\u{0007}b", 60)[3].contains('\u{0007}'));
+        // never a line break in what nlm.exe gets (it answers nothing then)
+        assert!(!query_args("a", "line one\nline two\r\n", 60)[3].contains(['\n', '\r']));
+        assert!(query_args("a", "line one\nline two", 60)[3].ends_with("line one line two"));
+        assert!(!nlm_args(&cfg("nlm", ""), "a\nb")[4].contains('\n'));
     }
 
     #[test]
