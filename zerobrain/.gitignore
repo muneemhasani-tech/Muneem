@@ -18,3 +18,5 @@ desktop/premiere/recipes/*
 !desktop/premiere/*/README.md
 desktop/premiere/progress.json
 desktop/premiere/needs_claude.json
+# CodeGraph code map (local index, rebuilt by codegraph init/sync)
+.codegraph/

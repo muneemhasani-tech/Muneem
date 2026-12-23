@@ -63,6 +63,8 @@ pub struct Config {
     pub swarm: crate::swarm::SwarmMode,
     /// Most sub-agents one headless run may have working at once (SWARM_MAX_AGENTS, 1..=8, default 5).
     pub swarm_max_agents: usize,
+    /// Code map for Claude Code jobs (CodeGraph, MIT): off unless CODEGRAPH=on. See src/codemap.rs.
+    pub codemap: Option<crate::codemap::CodeMap>,
     /// Fast Brain loads a small memory preload and looks up the rest with `memory_recall` (RECALL_ON_DEMAND, default true).
     pub recall_on_demand: bool,
     /// A second free provider tried after every LLM_MODEL / LLM_MODEL_LIGHT model fails or runs out of quota
@@ -290,6 +292,7 @@ impl Config {
             teach_timeout_secs: num("TEACH_TIMEOUT_SECS", "900")?.max(60) as u64,
             swarm: crate::swarm::SwarmMode::parse(&opt("SWARM", "on"))?,
             swarm_max_agents: num("SWARM_MAX_AGENTS", "5")?.clamp(1, 8) as usize,
+            codemap: crate::codemap::CodeMap::from_settings(&opt("CODEGRAPH", "off"), &opt("CODEGRAPH_BIN", "codegraph"))?,
             recall_on_demand: !matches!(opt("RECALL_ON_DEMAND", "true").trim().to_lowercase().as_str(), "false" | "0" | "no" | "off"),
             backup_llm,
             engine_env,

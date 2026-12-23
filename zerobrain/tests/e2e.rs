@@ -649,3 +649,34 @@ async fn swarm_off_runs_claude_exactly_as_before() {
     let args = std::fs::read_to_string(e.ws.join("args.txt")).unwrap();
     assert!(!args.contains("--agents") && !args.contains(",Agent") && !args.contains("Splitting work"));
 }
+
+#[tokio::test]
+async fn code_map_is_handed_to_claude_only_when_on_and_the_folder_is_indexed() {
+    let rec = r#"printf '%s\n' "$@" > "$(dirname "$0")/claude-args"; "#.to_string() + COMPLETE;
+    // a stand-in for codegraph that records how it was called
+    let dir = tempfile::tempdir().unwrap();
+    let cg = stub(dir.path(), "codegraph", r#"echo "$@" >> "$(dirname "$0")/cg-calls""#);
+    let e = setup_with(true, &rec, 30, &[("CODEGRAPH", "on"), ("CODEGRAPH_BIN", cg.to_str().unwrap())]);
+    std::fs::create_dir_all(e.ws.join(".codegraph")).unwrap();
+    e.daemon.handle_text("/code tidy the reminders code").await;
+    let id = only_task_id(&e.bridge);
+    e.daemon.process().await.unwrap();
+    wait_terminal(&e.bridge, &id).await;
+    assert_eq!(status_of(&e.bridge, &id), Status::Completed);
+    let args = std::fs::read_to_string(e.root.join("claude-args")).unwrap();
+    assert!(args.contains("--mcp-config"), "{args}");
+    assert!(args.contains("\"--no-telemetry\""), "{args}");
+    assert!(args.contains("mcp__codegraph"), "{args}");
+    assert!(args.contains("codegraph_explore"), "the job is told to ask the map first: {args}");
+    let calls = std::fs::read_to_string(dir.path().join("cg-calls")).unwrap();
+    assert!(calls.starts_with("sync "), "the map is refreshed before the job: {calls}");
+
+    // without an index the job runs exactly as before
+    let e2 = setup_with(true, &rec, 30, &[("CODEGRAPH", "on"), ("CODEGRAPH_BIN", cg.to_str().unwrap())]);
+    e2.daemon.handle_text("/code tidy the reminders code").await;
+    let id2 = only_task_id(&e2.bridge);
+    e2.daemon.process().await.unwrap();
+    wait_terminal(&e2.bridge, &id2).await;
+    let args2 = std::fs::read_to_string(e2.root.join("claude-args")).unwrap();
+    assert!(!args2.contains("--mcp-config") && !args2.contains("mcp__codegraph"), "{args2}");
+}

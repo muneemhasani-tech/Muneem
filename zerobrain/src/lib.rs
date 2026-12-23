@@ -2,6 +2,7 @@ pub mod agent;
 pub mod agent_guard;
 pub mod brain;
 pub mod broker;
+pub mod codemap;
 pub mod config;
 pub mod daemon;
 pub mod dispatch;

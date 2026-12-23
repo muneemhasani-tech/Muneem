@@ -145,8 +145,16 @@ impl Executor {
         if agents.is_some() {
             std::fs::create_dir_all(artifacts.join("routines"))?;
         }
-        let system = format!("{PROTOCOL}{}", crate::swarm::playbook(swarm, self.cfg.swarm_max_agents));
+        // code map (CodeGraph) when it is on and this folder was indexed: fewer files read for the same job
+        let map = self.cfg.codemap.as_ref().filter(|_| crate::codemap::CodeMap::indexed(&ws));
+        if let Some(m) = map {
+            if let Err(e) = m.sync(&ws).await {
+                eprintln!("code map not refreshed: {e}");
+            }
+        }
+        let system = format!("{PROTOCOL}{}{}", crate::swarm::playbook(swarm, self.cfg.swarm_max_agents), if map.is_some() { crate::codemap::MAP_NOTE } else { "" });
         let tools = if agents.is_some() { format!("{},Agent", self.cfg.allowed_tools) } else { self.cfg.allowed_tools.clone() };
+        let tools = if map.is_some() { crate::codemap::CodeMap::tools(&tools) } else { tools };
         let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
         cmd.arg("-p").arg(&prompt)
             .arg("--append-system-prompt").arg(&system)
@@ -160,6 +168,9 @@ impl Executor {
                 // only the lead coordinates: sub-agents cannot start their own sub-agents
                 .env("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1")
                 .env("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", self.cfg.swarm_max_agents.to_string());
+        }
+        if let Some(m) = map {
+            cmd.arg("--mcp-config").arg(m.mcp_config(&ws));
         }
         if let Some(b) = &self.cfg.claude_max_budget_usd {
             cmd.arg("--max-budget-usd").arg(b);
