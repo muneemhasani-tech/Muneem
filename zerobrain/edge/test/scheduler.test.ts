@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { d1 } from "./d1";
 import { bodyOf, graphErr, mockFetch, res, type Call } from "./fetchmock";
 import { cloudRoute, parseCloudCommand, tzOffsetMinutes } from "../src/extras";
+import { Budget, refreshToken } from "../src/instagram";
 import {
   AUTO,
   R2_SETUP,
@@ -18,6 +19,7 @@ import {
   postingCheck,
   serveMedia,
   albumPart,
+  threadsLength,
   type SchedDeps,
   type SchedEnv,
 } from "../src/scheduler";
@@ -40,7 +42,7 @@ const ENV: SchedEnv = {
 const TOKENS = [IG_TOKEN, FB_TOKEN, TH_TOKEN, LI_TOKEN];
 const IG = "https://graph.instagram.com/v25.0";
 const FB = "https://graph.facebook.com/v25.0";
-const TH = "https://graph.threads.net/v1.0";
+const TH = "https://graph.threads.com/v1.0"; // the host in Meta's Threads docs (24 Dec 2026)
 const T0 = Date.UTC(2026, 11, 19, 6, 0); // Saturday 19 Dec 2026, 12:00 in Dhaka
 const OFF = tzOffsetMinutes("+06:00");
 const IMG = "https://cdn.example.com/listing.jpg";
@@ -293,9 +295,9 @@ describe("publishing at the time", () => {
   it("respects Threads' 250 a day from what this queue published", async () => {
     for (let i = 0; i < 250; i++) await DB.prepare("INSERT INTO sched_results (post_id, platform, step, done_at) VALUES (?, 'threads', 'done', ?)").bind(1000 + i, T0 - 3_600_000).run();
     await scheduleOk(deps(), "now threads Over the limit", null);
-    const calls = mockFetch([]);
+    const calls = mockFetch([]); // Threads' own limit read gets no answer, so this queue's count decides
     await tick();
-    expect(calls).toHaveLength(0);
+    expect(calls.map((c) => c.url.split("?")[0])).toEqual([`${TH}/TH1/threads_publishing_limit`]);
     expect((await DB.prepare("SELECT err FROM sched_results WHERE post_id = 1").first()).err).toContain("limit");
   });
 
@@ -303,6 +305,7 @@ describe("publishing at the time", () => {
     await scheduleOk(deps(), "now fb threads li Open house (Saturday) #MRA", null);
     const calls = mockFetch([
       [`POST ${FB}/PAGE1/feed`, () => graphErr(400, 100, "(#100) Invalid parameter")],
+      [`GET ${TH}/TH1/threads_publishing_limit?`, () => res({ data: [{ quota_usage: 3, config: { quota_total: 250, quota_duration: 86400 } }] })],
       [`POST ${TH}/TH1/threads_publish`, () => res({ id: "THPOST1" })],
       [`POST ${TH}/TH1/threads`, () => res({ id: "THC1" })],
       [`GET ${TH}/THC1?`, () => res({ status: "FINISHED" })],
@@ -524,6 +527,7 @@ describe("/queue check: tests the keys, posts nothing", () => {
       [`GET ${FB}/me?`, () => graphErr(400, 190, `Error validating access token ${FB_TOKEN}`)],
       [`GET ${IG}/me?`, () => res({ user_id: "1789", username: "mra.realestate" })],
       [`GET ${TH}/me?`, () => res({ id: "TH1", username: "mra.threads" })],
+      [`GET ${TH}/TH1/threads_publishing_limit?`, () => res({ data: [{ quota_usage: 2, config: { quota_total: 250 } }] })],
       ["GET https://api.linkedin.com/v2/userinfo", () => res({ name: "MRA" })],
     ]);
     const text = await postingCheck(deps());
@@ -555,3 +559,180 @@ describe("all = the connected platforms, LinkedIn left out", () => {
     expect(text).not.toContain("LinkedIn");
   });
 });
+
+describe("Threads, checked against Meta's Threads docs (24 Dec 2026)", () => {
+  const LIMIT_OK: [string, () => Response] = [`GET ${TH}/TH1/threads_publishing_limit?`, () => res({ data: [{ quota_usage: 0, config: { quota_total: 250 } }] })];
+  const kindsOf = (calls: Call[]) => calls.map((c) => `${c.method} ${c.url.split("?")[0]}`);
+
+  it("counts an emoji as its UTF-8 bytes toward the 500, and refuses more than 5 links", () => {
+    expect(threadsLength("Open house")).toBe(10);
+    expect(threadsLength("🏠")).toBe(4);
+    expect(threadsLength("👍🏽")).toBe(8); // thumbs up plus a skin tone
+    expect(threadsLength("ঢাকা")).toBe(4); // Bangla letters count one each
+    expect(checkPost(["threads"], "x".repeat(496) + "🏠", [], ENV)).toEqual([]);
+    expect(checkPost(["threads"], "x".repeat(497) + "🏠", [], ENV)).toEqual(["Threads takes at most 500 characters; this caption has 501 (Threads counts each emoji as 4 or more)."]);
+    expect(checkPost(["instagram"], "x".repeat(497) + "🏠", [{ kind: "image" }], ENV)).toEqual([]); // only Threads counts this way
+    const links = (n: number) => Array.from({ length: n }, (_, i) => `https://mra.example/p${i}`).join(" ");
+    expect(checkPost(["threads"], `See ${links(5)} https://mra.example/p0`, [], ENV)).toEqual([]); // a repeated link counts once
+    expect(checkPost(["threads"], `See ${links(6)}`, [], ENV)).toEqual(["Threads takes at most 5 links in a post; this caption has 6."]);
+  });
+
+  it("photo and video: the documented container parameters, then status, then threads_publish and the link", async () => {
+    await scheduleOk(deps(), `now threads\nNew listing\n${IMG}`, null);
+    await scheduleOk(deps(), `now threads\nTour\n${VID}`, null);
+    let n = 0;
+    const calls = mockFetch([
+      LIMIT_OK,
+      [`POST ${TH}/TH1/threads_publish`, (c) => res({ id: `P${new URLSearchParams(c.body).get("creation_id")}` })],
+      [`POST ${TH}/TH1/threads`, () => res({ id: `C${++n}` })],
+      [`GET ${TH}/C`, () => res({ status: "FINISHED" })],
+      [`GET ${TH}/PC`, (c) => res({ permalink: `https://www.threads.com/@mra/post/${c.url.split("?")[0].split("/").pop()}` })],
+    ]);
+    await tick();
+    expect(posts(calls).map(bodyOf)).toEqual([
+      { media_type: "IMAGE", image_url: IMG, text: "New listing", access_token: TH_TOKEN },
+      { media_type: "VIDEO", video_url: VID, text: "Tour", access_token: TH_TOKEN },
+    ]);
+    await tick();
+    expect(posts(calls).slice(2).map(bodyOf)).toEqual([
+      { creation_id: "C1", access_token: TH_TOKEN },
+      { creation_id: "C2", access_token: TH_TOKEN },
+    ]);
+    expect(sent.filter((s) => s.text.startsWith("📣")).map((s) => s.text.split("\n")[1])).toEqual(["✅ Threads: https://www.threads.com/@mra/post/PC1", "✅ Threads: https://www.threads.com/@mra/post/PC2"]);
+    for (const c of calls) expect(c.url.startsWith(`${TH}/`)).toBe(true);
+    noLeaks(calls);
+  });
+
+  it("carousel: items with is_carousel_item, then one CAROUSEL container with the caption", async () => {
+    await scheduleOk(deps(), `now threads\nTwo rooms\nmedia: ${IMG}, https://cdn.example.com/b.jpg`, null);
+    let n = 0;
+    const calls = mockFetch([LIMIT_OK, [`POST ${TH}/TH1/threads`, () => res({ id: `K${++n}` })]]);
+    await tick();
+    await tick();
+    expect(posts(calls).map(bodyOf)).toEqual([
+      { media_type: "IMAGE", image_url: IMG, is_carousel_item: "true", access_token: TH_TOKEN },
+      { media_type: "IMAGE", image_url: "https://cdn.example.com/b.jpg", is_carousel_item: "true", access_token: TH_TOKEN },
+      { media_type: "CAROUSEL", children: "K1,K2", text: "Two rooms", access_token: TH_TOKEN },
+    ]);
+    expect(await result("threads")).toMatchObject({ step: "wait", container_id: "K3" });
+  });
+
+  it("a 20-item carousel with videos finishes across ticks instead of waiting forever for a big enough tick", async () => {
+    const urls = Array.from({ length: 20 }, (_, i) => `https://cdn.example.com/v${i}.mp4`);
+    await scheduleOk(deps(), `now threads\nBig tour\nmedia: ${urls.join(", ")}`, null);
+    let n = 0;
+    const calls = mockFetch([
+      LIMIT_OK,
+      [`POST ${TH}/TH1/threads_publish`, () => res({ id: "BIG1" })],
+      [`POST ${TH}/TH1/threads`, (c) => res({ id: new URLSearchParams(c.body).get("media_type") === "CAROUSEL" ? "CAR" : `K${++n}` })],
+      [`GET ${TH}/BIG1?`, () => res({ permalink: "https://www.threads.com/@mra/post/BIG1" })],
+      [`GET ${TH}/`, () => res({ status: "FINISHED" })],
+    ]);
+    for (let i = 0; i < 8 && !sent.some((s) => s.text.startsWith("📣")); i++) await tick();
+    const items = posts(calls).map(bodyOf).filter((b) => b.is_carousel_item);
+    expect(items.map((b) => b.video_url)).toEqual(urls); // each made once, in order
+    const car = posts(calls).map(bodyOf).find((b) => b.media_type === "CAROUSEL");
+    expect(car.children.split(",")).toHaveLength(20);
+    expect(posts(calls).filter((c) => c.url.endsWith("/threads_publish"))).toHaveLength(1);
+    expect(sent.at(-1)!.text).toContain("✅ Threads: https://www.threads.com/@mra/post/BIG1");
+  });
+
+  it("a video that Threads can't process fails with Threads' own reason", async () => {
+    await scheduleOk(deps(), `now threads\nTour\n${VID}`, null);
+    mockFetch([LIMIT_OK, [`POST ${TH}/TH1/threads`, () => res({ id: "C1" })], [`GET ${TH}/C1?`, () => res({ status: "ERROR", error_message: "INVALID_DURATION" })]]);
+    await tick();
+    await tick();
+    expect(sent.at(-1)!.text).toContain("❌ Threads: Threads could not use the post (INVALID_DURATION).");
+  });
+
+  it("an unclear threads_publish answer is checked on the container next tick, and never published twice", async () => {
+    await scheduleOk(deps(), "now threads Text only", null);
+    let status = "FINISHED";
+    const calls = mockFetch([
+      LIMIT_OK,
+      [`POST ${TH}/TH1/threads_publish`, () => ((status = "PUBLISHED"), graphErr(500, 2, "Service temporarily unavailable"))],
+      [`POST ${TH}/TH1/threads`, () => res({ id: "C1" })],
+      [`GET ${TH}/C1?`, () => res({ status })],
+    ]);
+    await tick(); // container
+    await tick(); // FINISHED, publish: no clear answer (but it went out)
+    expect(await result("threads")).toMatchObject({ step: "verify" });
+    await tick(); // the container says PUBLISHED
+    expect(posts(calls).filter((c) => c.url.endsWith("/threads_publish"))).toHaveLength(1);
+    expect(await result("threads")).toMatchObject({ step: "done" });
+  });
+
+  it("Threads' own count of the last 24 hours is asked first; a full quota waits and makes no container", async () => {
+    await scheduleOk(deps(), "now threads Over Threads' limit", null);
+    const calls = mockFetch([[`GET ${TH}/TH1/threads_publishing_limit?`, () => res({ data: [{ quota_usage: 250, config: { quota_total: 250 } }] })]]);
+    await tick();
+    expect(kindsOf(calls)).toEqual([`GET ${TH}/TH1/threads_publishing_limit`]);
+    expect(new URL(calls[0].url).searchParams.get("fields")).toBe("quota_usage,config");
+    expect((await result("threads")).err).toContain("limit");
+  });
+
+  it("guardrails: an unapproved or paused Threads post makes no Threads call at all", async () => {
+    await scheduleCommand(deps(), "now threads Not approved", null);
+    const calls = mockFetch([[/./, () => res({ id: "SHOULD_NOT_HAPPEN" })]]);
+    await tick();
+    await tick();
+    expect(calls.filter((c) => c.url.startsWith(TH_HOST_URL))).toHaveLength(0);
+    await queueCommand(deps(), "pause");
+    await queueCommand(deps(), "ok 1");
+    await tick();
+    await tick();
+    expect(calls.filter((c) => c.url.startsWith(TH_HOST_URL))).toHaveLength(0);
+    expect((await DB.prepare("SELECT state FROM sched_posts WHERE id = 1").first()).state).toBe("queued");
+  });
+
+  it("the token is refreshed on graph.threads.com with th_refresh_token, a day after it is first seen", async () => {
+    const d = deps();
+    const calls = mockFetch([[`GET https://graph.threads.com/refresh_access_token?`, () => res({ access_token: "THTOKEN_fresh_0009abc", token_type: "bearer", expires_in: 5_184_000 })]]);
+    await refreshToken(d, "threads", new Budget(5));
+    expect(calls).toHaveLength(0);
+    T += 86_400_000 + 1;
+    await refreshToken(d, "threads", new Budget(5));
+    expect(kindsOf(calls)).toEqual(["GET https://graph.threads.com/refresh_access_token"]);
+    expect(new URL(calls[0].url).searchParams.get("grant_type")).toBe("th_refresh_token");
+    expect(sent).toHaveLength(0);
+  });
+
+  describe("/queue check for Threads (GET requests only)", () => {
+    const only = { IG_ACCESS_TOKEN: "", FB_PAGE_TOKEN: "", LINKEDIN_TOKEN: "" };
+    it("the right account and a key that may post: says so, with the 24 hour count", async () => {
+      const calls = mockFetch([
+        [`GET ${TH}/me?`, () => res({ id: "TH1", username: "mra.threads" })],
+        [`GET ${TH}/TH1/threads_publishing_limit?`, () => res({ data: [{ quota_usage: 4, config: { quota_total: 250, quota_duration: 86400 } }] })],
+      ]);
+      const text = await postingCheck(deps(only));
+      expect(text).toContain("✅ Threads: connected to @mra.threads. It can post (4 of 250 posts used in the last 24 hours). I renew the key by myself every week.");
+      expect(calls.every((c) => c.method === "GET" && c.url.startsWith(`${TH}/`))).toBe(true);
+      expect(text).not.toContain(TH_TOKEN);
+    });
+    it("a key for another account: names the id to set", async () => {
+      mockFetch([[`GET ${TH}/me?`, () => res({ id: "17841400000000001", username: "someone.else" })]]);
+      const text = await postingCheck(deps(only));
+      expect(text).toContain("❌ Threads: the key is for @someone.else, whose id is 17841400000000001, but THREADS_USER_ID is set to TH1.");
+      expect(text).toContain("npx wrangler secret put THREADS_USER_ID -c wrangler.live.toml");
+    });
+    it("a key without threads_content_publish can't post; no answer means it can't confirm", async () => {
+      mockFetch([
+        [`GET ${TH}/me?`, () => res({ id: "TH1", username: "mra.threads" })],
+        [`GET ${TH}/TH1/threads_publishing_limit?`, () => graphErr(403, 10, "Application does not have permission for this action")],
+      ]);
+      expect(await postingCheck(deps(only))).toContain("❌ Threads: connected to @mra.threads, but the key can't post (it needs threads_content_publish).");
+      mockFetch([
+        [`GET ${TH}/me?`, () => res({ id: "TH1", username: "mra.threads" })],
+        [`GET ${TH}/TH1/threads_publishing_limit?`, () => graphErr(503, 2, "Service temporarily unavailable")],
+      ]);
+      expect(await postingCheck(deps(only))).toContain("🟡 Threads: connected to @mra.threads, but I couldn't confirm it may post");
+    });
+    it("a refused key says to make a new one", async () => {
+      mockFetch([[`GET ${TH}/me?`, () => graphErr(400, 190, `Error validating access token ${TH_TOKEN}`)]]);
+      const text = await postingCheck(deps(only));
+      expect(text).toContain("❌ Threads: the key was refused (expired or wrong). Make a new one.");
+      expect(text).not.toContain(TH_TOKEN);
+    });
+  });
+});
+const TH_HOST_URL = "https://graph.threads";

@@ -216,7 +216,7 @@ export class Stop extends Error {}
 export type TokenPlatform = "instagram" | "threads";
 const TOKEN_CFG: Record<TokenPlatform, { secret: "IG_ACCESS_TOKEN" | "THREADS_TOKEN"; name: string; refreshUrl: (t: string) => string }> = {
   instagram: { secret: "IG_ACCESS_TOKEN", name: "Instagram", refreshUrl: (t) => `${IG_HOST}/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(t)}` },
-  threads: { secret: "THREADS_TOKEN", name: "Threads", refreshUrl: (t) => `https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(t)}` },
+  threads: { secret: "THREADS_TOKEN", name: "Threads", refreshUrl: (t) => `https://graph.threads.com/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(t)}` },
 };
 
 async function aesKey(secret: string) {

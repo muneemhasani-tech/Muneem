@@ -94,7 +94,7 @@ const NEEDS: Partial<Record<Platform, Array<[keyof SchedEnv, string]>>> = {
     ["FB_PAGE_TOKEN", "a Page token with pages_manage_posts, from Graph API Explorer: a long-lived user token, then /me/accounts"],
   ],
   threads: [
-    ["THREADS_USER_ID", "your Threads user id, from GET graph.threads.net/v1.0/me"],
+    ["THREADS_USER_ID", "your Threads user id, from GET graph.threads.com/v1.0/me"],
     ["THREADS_TOKEN", "the long-lived Threads token from your Meta app"],
   ],
   linkedin: [
@@ -183,6 +183,27 @@ export function isManual(p: Platform, kind: PostKind): boolean {
   return p === "x" || p === "tiktok" || (p === "linkedin" && (kind === "video" || kind === "carousel"));
 }
 
+/** Threads counts an emoji as its UTF-8 bytes toward the 500 (its docs: "the number of UTF-8 bytes"), every other
+ *  character as one. Emoji parts (joiners, skin tones, flag letters, the emoji style mark) are counted the same way,
+ *  so a caption is never let through that Threads would refuse. */
+const EMOJI_PART = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d\ufe0f\u20e3]/u;
+export function threadsLength(s: string): number {
+  let n = 0;
+  for (const ch of s) n += EMOJI_PART.test(ch) ? new TextEncoder().encode(ch).length : 1;
+  return n;
+}
+/** Threads refuses a post with more than 5 different links (since 22 Dec 2025, at container creation). */
+export const THREADS_MAX_LINKS = 5;
+function threadsTextErrors(caption: string): string[] {
+  const errs: string[] = [];
+  const max = CAPTION_MAX.threads!;
+  const n = threadsLength(caption);
+  if (n > max) errs.push(`Threads takes at most ${max} characters; this caption has ${n}${n !== [...caption].length ? " (Threads counts each emoji as 4 or more)" : ""}.`);
+  const links = new Set((caption.match(/\b(?:https?:\/\/|www\.)[^\s]+/gi) ?? []).map((u) => u.toLowerCase().replace(/[.,!?)]+$/, "")));
+  if (links.size > THREADS_MAX_LINKS) errs.push(`Threads takes at most ${THREADS_MAX_LINKS} links in a post; this caption has ${links.size}.`);
+  return errs;
+}
+
 /** What each platform refuses, checked before anything is queued, so a post never fails at 9 AM for a reason
  *  that was knowable at 1 AM. */
 export function checkPost(platforms: Platform[], caption: string, media: Array<{ kind: MediaKind }>, env: SchedEnv): string[] {
@@ -191,7 +212,8 @@ export function checkPost(platforms: Platform[], caption: string, media: Array<{
   if (!caption && !media.length) errs.push("There is nothing to post: add a caption, a photo or a video.");
   for (const p of platforms) {
     const max = CAPTION_MAX[p];
-    if (max && [...caption].length > max) errs.push(`${NAMES[p]} takes at most ${max} characters; this caption has ${[...caption].length}.`);
+    if (p === "threads") errs.push(...threadsTextErrors(caption));
+    else if (max && [...caption].length > max) errs.push(`${NAMES[p]} takes at most ${max} characters; this caption has ${[...caption].length}.`);
     if (p === "instagram" && kind === "text") errs.push("Instagram needs a photo or a video.");
     if (p === "instagram" && media.length > 10) errs.push("Instagram carousels take at most 10 items.");
     if (p === "threads" && media.length > 20) errs.push("Threads carousels take at most 20 items.");
@@ -635,34 +657,71 @@ async function fbStep(c: Ctx, r: Res): Promise<Res> {
 }
 
 // ----- Threads: container, status, threads_publish (the token goes in the form body, as its docs show) -----
+// Host and steps as in developers.facebook.com/docs/threads/posts (read 24 Dec 2026): POST /{id}/threads makes a
+// container, Meta asks for about 30 seconds before POST /{id}/threads_publish, and GET /{container}?fields=status
+// says IN_PROGRESS, FINISHED, PUBLISHED, ERROR or EXPIRED. Publishing a container that is already PUBLISHED gives
+// back the same post, but an unclear answer is still checked on the container first, never published blind.
 
-const TH = "https://graph.threads.net/v1.0";
-const TH_TOKEN_HELP = "Make a new long-lived Threads token and run: npx wrangler secret put THREADS_TOKEN";
+export const TH_HOST = "https://graph.threads.com";
+const TH = `${TH_HOST}/v1.0`;
+const TH_TOKEN_HELP = "Make a new long-lived Threads token and run, in zerobrain/edge: npx wrangler secret put THREADS_TOKEN -c wrangler.live.toml";
 async function threadsStep(c: Ctx, r: Res): Promise<Res> {
   const token = (await currentToken(c.d.DB, c.d.env, "threads"))!;
   const uid = c.d.env.THREADS_USER_ID!.trim();
   const now = c.d.now();
   const post = (path: string, form: Record<string, string>) => api(c, `${TH}${path}`, { method: "POST", form: { ...form, access_token: token } });
   const get = (path: string, fields: string) => api(c, `${TH}${path}?${new URLSearchParams({ fields, access_token: token })}`, { method: "GET" });
+  const item = (m: Ctx["media"][number]): Record<string, string> => (m.kind === "video" ? { media_type: "VIDEO", video_url: m.public } : { media_type: "IMAGE", image_url: m.public });
   if (r.step === "start") {
-    if (c.budget.left < (c.kind === "carousel" ? c.media.length + 1 : 1)) return r;
-    if ((await publishedToday(c, "threads")) >= DAILY_LIMIT.threads) return atLimit(r, now);
-    const item = (m: Ctx["media"][number]): Record<string, string> => (m.kind === "video" ? { media_type: "VIDEO", video_url: m.public } : { media_type: "IMAGE", image_url: m.public });
-    let form: Record<string, string>;
-    if (c.kind === "text") form = { media_type: "TEXT", text: c.post.caption };
-    else if (c.kind !== "carousel") form = { ...item(c.media[0]), text: c.post.caption };
-    else {
-      const kids: string[] = [];
-      for (const m of c.media) {
-        const k = await post(`/${uid}/threads`, { ...item(m), is_carousel_item: "true" });
-        if (!k.ok) return onError(r, k, now, true, TH_TOKEN_HELP);
-        kids.push(String(k.data.id));
-      }
-      form = { media_type: "CAROUSEL", children: kids.join(","), text: c.post.caption };
+    const made = (r.children ?? "").split(",").filter(Boolean);
+    if (!made.length) {
+      // Threads' own count of the last 24 hours (250 posts, a carousel is one); this queue's count if it doesn't answer
+      if (c.budget.left < 2) return r;
+      const lim = await get(`/${uid}/threads_publishing_limit`, "quota_usage,config");
+      const row = lim.data?.data?.[0];
+      const full = lim.ok && row ? Number(row.quota_usage) >= Number(row.config?.quota_total ?? DAILY_LIMIT.threads) : (await publishedToday(c, "threads")) >= DAILY_LIMIT.threads;
+      if (full) return atLimit(r, now);
     }
-    const res = await post(`/${uid}/threads`, form);
-    if (!res.ok) return onError(r, res, now, true, TH_TOKEN_HELP);
-    return { ...r, step: "wait", container_id: String(res.data.id), attempts: 0, next_at: now + MIN, err: null };
+    if (c.kind !== "carousel") {
+      if (!c.budget.left) return r;
+      const form: Record<string, string> = c.kind === "text" ? { media_type: "TEXT", text: c.post.caption } : { ...item(c.media[0]), text: c.post.caption };
+      const res = await post(`/${uid}/threads`, form);
+      if (!res.ok) return onError(r, res, now, true, TH_TOKEN_HELP);
+      return { ...r, step: "wait", container_id: String(res.data.id), attempts: 0, next_at: now + MIN, err: null };
+    }
+    // Carousel items (2 to 20) are made over as many ticks as the call budget needs; each is saved as it is made.
+    // An item container is not public, so one made twice (a tick that died halfway) does no harm.
+    const kids = [...made];
+    while (kids.length < c.media.length && c.budget.left > 0) {
+      const k = await post(`/${uid}/threads`, { ...item(c.media[kids.length]), is_carousel_item: "true" });
+      if (!k.ok) return onError({ ...r, children: kids.join(",") || null }, k, now, true, TH_TOKEN_HELP);
+      kids.push(String(k.data.id));
+    }
+    if (kids.length < c.media.length) return { ...r, children: kids.join(",") || null, next_at: now, err: null };
+    return { ...r, step: "kids", children: kids.join(","), ext_id: null, attempts: 0, next_at: c.media.some((m) => m.kind === "video") ? now + MIN : now, err: null };
+  }
+  if (r.step === "kids") {
+    // video items must finish processing before the carousel is made; photos are ready at once. ext_id holds how
+    // many items are already confirmed, so a 20-video carousel moves forward even when one tick can't check them all.
+    const kids = (r.children ?? "").split(",").filter(Boolean);
+    let ok = Number(r.ext_id ?? 0) || 0;
+    while (ok < kids.length) {
+      if (c.media[ok]?.kind !== "video") {
+        ok++;
+        continue;
+      }
+      if (c.budget.left < 2) return { ...r, ext_id: String(ok), next_at: now };
+      const s = await get(`/${kids[ok]}`, "status,error_message");
+      if (!s.ok) return onError({ ...r, ext_id: String(ok) }, s, now, true, TH_TOKEN_HELP);
+      const st = String(s.data?.status ?? "");
+      if (st === "ERROR" || st === "EXPIRED") return { ...r, step: "failed", ext_id: null, err: `Threads could not process carousel item ${ok + 1} (${s.data?.error_message ?? st}).` };
+      if (st !== "FINISHED") return { ...thWaitMore(r, now, 10), ext_id: String(ok) };
+      ok++;
+    }
+    if (!c.budget.left) return { ...r, ext_id: String(ok), next_at: now };
+    const res = await post(`/${uid}/threads`, { media_type: "CAROUSEL", children: kids.join(","), text: c.post.caption });
+    if (!res.ok) return onError({ ...r, ext_id: String(ok) }, res, now, true, TH_TOKEN_HELP);
+    return { ...r, step: "wait", container_id: String(res.data.id), ext_id: null, attempts: 0, next_at: now + MIN, err: null };
   }
   if (r.step === "wait" || r.step === "verify") {
     if (c.budget.left < 3) return r;
@@ -671,7 +730,7 @@ async function threadsStep(c: Ctx, r: Res): Promise<Res> {
     const st = String(s.data?.status ?? "");
     if (st === "PUBLISHED") return { ...r, step: "done", err: null };
     if (st === "ERROR" || st === "EXPIRED") return { ...r, step: "failed", err: `Threads could not use the post (${s.data?.error_message ?? st}).` };
-    if (st !== "FINISHED") return waitMore(r, now, 10);
+    if (st !== "FINISHED") return thWaitMore(r, now, c.kind === "text" ? 5 : 10);
     const pub = await post(`/${uid}/threads_publish`, { creation_id: String(r.container_id) });
     if (!pub.ok) {
       if (pub.err!.kind === "transient") return { ...r, step: "verify", next_at: now + MIN, err: "checking whether it went out" };
@@ -682,6 +741,11 @@ async function threadsStep(c: Ctx, r: Res): Promise<Res> {
     return { ...r, step: "done", ext_id: id, permalink: link?.ok ? (link.data?.permalink ?? null) : null, err: null };
   }
   return r;
+}
+/** Status checks once a minute: 5 tries for text, 10 when there is a photo or video to process. */
+function thWaitMore(r: Res, now: number, max: number): Res {
+  if (r.attempts + 1 >= max) return { ...r, step: "failed", err: `still processing after ${max} minutes; Threads may need a smaller file (photos: JPEG or PNG up to 8 MB; videos: MP4 or MOV up to 5 minutes and 1 GB)` };
+  return { ...r, attempts: r.attempts + 1, next_at: now + MIN };
 }
 
 // ----- LinkedIn personal profile: Posts API -----
@@ -916,10 +980,25 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
     lines.push(r.ok ? `✅ Instagram: connected to @${r.data?.username ?? "your account"}.` : `❌ Instagram: ${why(r)}.`);
   }
 
+  // Threads: the key must be for the account in THREADS_USER_ID, and able to post. Threads' own publishing-limit
+  // read needs threads_content_publish, so a good answer there shows the key may post, without posting anything.
   if (missingLine("threads", env)) lines.push("⚪ Threads: not connected yet.");
   else {
-    const r = await get(`https://graph.threads.net/v1.0/me?${new URLSearchParams({ fields: "id,username", access_token: th! })}`);
-    lines.push(r.ok ? `✅ Threads: connected to @${r.data?.username ?? "your account"}.` : `❌ Threads: ${why(r)}.`);
+    const uid = env.THREADS_USER_ID!.trim();
+    const q = (path: string, fields: string) => get(`${TH}${path}?${new URLSearchParams({ fields, access_token: th! })}`);
+    const me = await q("/me", "id,username");
+    const who = `@${String(me.data?.username ?? "your account").slice(0, 40)}`;
+    if (!me.ok) lines.push(`❌ Threads: ${why(me)}.`);
+    else if (String(me.data?.id ?? "") !== uid)
+      lines.push(`❌ Threads: the key is for ${who}, whose id is ${String(me.data?.id ?? "?").slice(0, 30)}, but THREADS_USER_ID is set to ${uid.slice(0, 30)}. In zerobrain/edge run: npx wrangler secret put THREADS_USER_ID -c wrangler.live.toml and paste ${String(me.data?.id ?? "the id").slice(0, 30)}.`);
+    else {
+      const lim = await q(`/${uid}/threads_publishing_limit`, "quota_usage,config");
+      const row = lim.ok ? lim.data?.data?.[0] : null;
+      const renew = sealKeySet(env) ? " I renew the key by myself every week." : "";
+      if (row) lines.push(`✅ Threads: connected to ${who}. It can post (${Number(row.quota_usage) || 0} of ${Number(row.config?.quota_total) || DAILY_LIMIT.threads} posts used in the last 24 hours).${renew}`);
+      else if (lim.err?.kind === "client" || lim.err?.kind === "token") lines.push(`❌ Threads: connected to ${who}, but the key can't post (it needs threads_content_publish). Make a new key with that permission ticked.`);
+      else lines.push(`🟡 Threads: connected to ${who}, but I couldn't confirm it may post (${why(lim)}).`);
+    }
   }
 
   if (!missingLine("linkedin", env)) {
@@ -931,6 +1010,9 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
   lines.push("", `🔒 Every post waits for your ✅ Approve tap.${(await paused(d.DB)) ? " ⏸ Everything is paused now." : ""}`);
   return lines.join("\n");
 }
+
+/** Refreshed Threads and Instagram keys are kept sealed with SOCIAL_KEY (or WEBHOOK_SECRET); without one they aren't renewed. */
+const sealKeySet = (env: SchedEnv) => !!(env.SOCIAL_KEY?.trim() || env.WEBHOOK_SECRET?.trim());
 
 export const SOCIAL_HELP =
   "\n\n📸 Instagram replies (laptop on or off):\n/ig: status; /ig rules; /ig add <keyword> | <reply> | <link>; /ig off <keyword>; /ig leads; /ig drafts\n🗓 Post queue:\n/schedule <when> <platforms> <caption>: send a photo or video with this as its caption, or put a public media link on its own line (ig, fb, threads, li, x, tiktok, all)\n/queue: what's waiting, with Approve, Post now, Move and Delete\n/queue check: tests the keys, posts nothing\n/queue pause, /queue resume: stop or restart all posting";
