@@ -392,8 +392,9 @@ impl Teacher {
             let brains = crate::opencode::order(&self.cfg.opencode_brains, true, &eng.stats("code", router), router);
             let secs = self.cfg.teach_timeout_secs;
             let reap = self.cfg.runner_reap_bin.clone();
-            let ran = crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, Some(&reqwest::Client::new()), |cmd| async move {
-                crate::executor::output_reaped(cmd, secs, reap.as_deref()).await
+            let ran = crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, Some(&reqwest::Client::new()), |cmd| {
+                let reap = reap.clone();
+                async move { crate::executor::output_reaped(cmd, secs, reap.as_deref()).await }
             })
             .await;
             let _ = std::fs::remove_dir_all(&dir);
