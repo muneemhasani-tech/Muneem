@@ -6,6 +6,7 @@
 // - Facebook Page: /feed, /photos, or /videos; several photos are uploaded unpublished, then attached to one post.
 // - Threads: a container, a status check, threads_publish.
 // - LinkedIn (his personal profile): the Posts API, images through initializeUpload.
+// - YouTube: one video through a resumable upload session (youtube.ts); the privacy is his /queue youtube setting.
 // - X and TikTok are not auto-posted (X has no free tier; TikTok needs an audit): he gets the caption ready to copy.
 // Nothing is published that he did not schedule himself, and every queued post shows its exact text and time.
 //
@@ -16,18 +17,19 @@
 import type { Markup } from "./buttons";
 import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
+import { ytCardLine, ytCheckLine, ytCheckPost, ytMissingLine, ytPrivacyCommand, ytSecrets, ytStep, type YtEnv } from "./youtube";
 import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
 
-export type Platform = "instagram" | "facebook" | "threads" | "linkedin" | "x" | "tiktok";
-export const PLATFORMS: Platform[] = ["instagram", "facebook", "threads", "linkedin", "x", "tiktok"];
+export type Platform = "instagram" | "facebook" | "threads" | "linkedin" | "x" | "tiktok" | "youtube";
+export const PLATFORMS: Platform[] = ["instagram", "facebook", "threads", "linkedin", "x", "tiktok", "youtube"];
 /** What "all" means: the platforms ZeroBrain can publish to itself. */
 /** What "all" means: the platforms posted for him. LinkedIn is left out at his request (24 Dec 2026); it still
  *  works when he names it. */
 export const AUTO: Platform[] = ["instagram", "facebook", "threads"];
-export const NAMES: Record<Platform, string> = { instagram: "Instagram", facebook: "Facebook", threads: "Threads", linkedin: "LinkedIn", x: "X", tiktok: "TikTok" };
+export const NAMES: Record<Platform, string> = { instagram: "Instagram", facebook: "Facebook", threads: "Threads", linkedin: "LinkedIn", x: "X", tiktok: "TikTok", youtube: "YouTube" };
 const ALIASES: Record<string, Platform> = {
   ig: "instagram",
   insta: "instagram",
@@ -43,6 +45,9 @@ const ALIASES: Record<string, Platform> = {
   tw: "x",
   tiktok: "tiktok",
   tt: "tiktok",
+  // YouTube (youtube.ts): video only, and not part of "all" (a text or photo post would be refused there)
+  yt: "youtube",
+  youtube: "youtube",
 };
 
 /** Posts per 24 hours, from the platforms' docs as read for the plan (19 Dec 2026). Instagram's guide gives both
@@ -56,7 +61,7 @@ const CAPTION_MAX: Partial<Record<Platform, number>> = { instagram: 2200, thread
 export const SCHED_TICK_CALLS = 14;
 const RETRY_MIN = [1, 5, 15];
 
-export interface SchedEnv extends IgEnv {
+export interface SchedEnv extends IgEnv, YtEnv {
   FB_PAGE_ID?: string;
   FB_PAGE_TOKEN?: string;
   THREADS_USER_ID?: string;
@@ -105,6 +110,7 @@ const NEEDS: Partial<Record<Platform, Array<[keyof SchedEnv, string]>>> = {
 /** One line saying which secret is missing and how to set it, or null when the platform is ready. */
 export function missingLine(p: Platform, env: SchedEnv): string | null {
   if (p === "instagram" && igReady(env)) return null; // its own key, or the Facebook Page key
+  if (p === "youtube") return ytMissingLine(env);
   const miss = (NEEDS[p] ?? []).filter(([k]) => !String(env[k] ?? "").trim());
   if (!miss.length) return null;
   return `${NAMES[p]} needs ${miss.map(([k]) => k).join(" and ")}: in zerobrain/edge run npx wrangler secret put ${miss[0][0]} (${miss[0][1]})${miss.length > 1 ? `, and the same for ${miss[1][0]} (${miss[1][1]})` : ""}.`;
@@ -124,7 +130,7 @@ export interface Parsed {
   all?: true;
 }
 export const SCHEDULE_USAGE =
-  "Usage: /schedule <when> <platforms> then the caption.\nExamples:\n/schedule tomorrow 9am ig fb New listing in Bashundhara\n/schedule fri 18:30 all\nYour caption here\n/schedule in 2h threads li Short text post\nSend a photo or video with this as its caption, or put a public media link on its own line. Platforms: ig, fb, threads, li, x, tiktok, all.";
+  "Usage: /schedule <when> <platforms> then the caption.\nExamples:\n/schedule tomorrow 9am ig fb New listing in Bashundhara\n/schedule fri 18:30 all\nYour caption here\n/schedule in 2h threads li Short text post\nSend a photo or video with this as its caption, or put a public media link on its own line. Platforms: ig, fb, threads, li, x, tiktok, yt (one video), all.";
 
 export const urlKind = (u: string): MediaKind => (/\.(mp4|mov|m4v)(\?|#|$)/i.test(u) ? "video" : "image");
 const isMediaUrl = (s: string) => /^https:\/\/\S+$/i.test(s);
@@ -198,6 +204,7 @@ export function checkPost(platforms: Platform[], caption: string, media: Array<{
     if (p === "threads" && media.length > 20) errs.push("Threads carousels take at most 20 items.");
     if (p === "facebook" && kind === "carousel" && media.some((m) => m.kind === "video")) errs.push("Facebook gets either photos or one video in a post, not both.");
     if (p === "tiktok" && kind !== "video") errs.push("TikTok needs a video.");
+    if (p === "youtube") errs.push(...ytCheckPost(caption, media));
     if (!isManual(p, kind)) {
       const miss = missingLine(p, env);
       if (miss) errs.push(miss);
@@ -339,6 +346,11 @@ function postText(p: Post, media: MediaRow[], off: number): string {
     .join("\n");
 }
 
+/** YouTube's title and privacy under a post's text, so the Approve tap covers them. */
+async function ytLine(DB: D1Database, p: Post): Promise<string> {
+  return platformsOf(p).includes("youtube") ? `\n${await ytCardLine(DB, p.caption)}` : "";
+}
+
 export async function scheduleCommand(d: SchedDeps, arg: string, update: any, edited = false): Promise<Out> {
   await schedSchema(d.DB);
   if (edited) return { text: "Edits don't change the queue. Use /queue to move or delete a post, then schedule it again." };
@@ -369,7 +381,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   const group = update?.message?.media_group_id ? String(update.message.media_group_id) : null;
   const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, ?, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, ?, ?, ?, ?)").bind(row!.id, m.url ?? null, m.r2_key ?? null, m.kind, m.mime).run();
-  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
+  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off)}${await ytLine(d.DB, row!)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
 }
 
@@ -402,6 +414,8 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   await schedSchema(d.DB);
   const word = arg.trim().toLowerCase();
   if (word === "check") return { text: await postingCheck(d) };
+  const yt = arg.trim().match(/^(?:yt|youtube)\b\s*(.*)$/i);
+  if (yt) return { text: await ytPrivacyCommand(d.DB, yt[1]) };
   if (word === "pause" || word === "stop") {
     await setPaused(d.DB, true);
     return { text: "⏸ Everything is paused: no posts (even approved ones) and no replies go out until you send /queue resume.", markup: kb([[cmdBtn("▶️ Resume", "/queue resume")]]) };
@@ -421,7 +435,7 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   switch (op) {
     case "": {
       const media = await mediaOfPost(d.DB, id);
-      return { text: `${postText(post, media, d.off)}${post.state === "review" ? `\n\n${NEEDS_OK}` : ""}`, markup: buttonsFor(post) };
+      return { text: `${postText(post, media, d.off)}${await ytLine(d.DB, post)}${post.state === "review" ? `\n\n${NEEDS_OK}` : ""}`, markup: buttonsFor(post) };
     }
     case "ok":
     case "approve":
@@ -766,7 +780,7 @@ async function ctxFor(d: SchedDeps, budget: Budget, post: Post): Promise<Ctx | s
   const origin = rows.some((m) => m.r2_key) ? await d.origin() : "";
   if (origin === null) return "I don't know this Worker's public address for the media link: set the PUBLIC_URL var.";
   const media = rows.map((m) => ({ ...m, public: m.url ?? `${origin!.replace(/\/$/, "")}/m/${m.r2_key}` }));
-  const secrets = tokensOf(d.env, await currentToken(d.DB, d.env, "instagram"), await currentToken(d.DB, d.env, "threads"));
+  const secrets = [...tokensOf(d.env, await currentToken(d.DB, d.env, "instagram"), await currentToken(d.DB, d.env, "threads")), ...ytSecrets(d.env)];
   return { d, budget, post, media, kind: postKind(rows), secrets };
 }
 
@@ -783,6 +797,8 @@ async function stepOne(c: Ctx, r: Res): Promise<Res> {
       return threadsStep(c, r);
     case "linkedin":
       return liStep(c, r);
+    case "youtube":
+      return ytStep({ DB: c.d.DB, env: c.d.env, now: c.d.now(), budget: c.budget, caption: c.post.caption, media: c.media, send: (t) => c.d.send(t) }, r);
     default:
       return manualStep(c, r);
   }
@@ -929,10 +945,11 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
     lines.push(r.ok ? `✅ LinkedIn: connected as ${r.data?.name ?? "you"}.` : `❌ LinkedIn: ${why(r)}.`);
   }
 
+  lines.push(await ytCheckLine(d.DB, env));
   lines.push("📋 X and TikTok: I send you the text at the time, and you post it yourself.");
   lines.push("", `🔒 Every post waits for your ✅ Approve tap.${(await paused(d.DB)) ? " ⏸ Everything is paused now." : ""}`);
   return lines.join("\n");
 }
 
 export const SOCIAL_HELP =
-  "\n\n📸 Instagram replies (laptop on or off):\n/ig: status; /ig rules; /ig add <keyword> | <reply> | <link>; /ig off <keyword>; /ig leads; /ig drafts\n🗓 Post queue:\n/schedule <when> <platforms> <caption>: send a photo or video with this as its caption, or put a public media link on its own line (ig, fb, threads, li, x, tiktok, all)\n/queue: what's waiting, with Approve, Post now, Move and Delete\n/queue check: tests the keys, posts nothing\n/queue pause, /queue resume: stop or restart all posting";
+  "\n\n📸 Instagram replies (laptop on or off):\n/ig: status; /ig rules; /ig add <keyword> | <reply> | <link>; /ig off <keyword>; /ig leads; /ig drafts\n🗓 Post queue:\n/schedule <when> <platforms> <caption>: send a photo or video with this as its caption, or put a public media link on its own line (ig, fb, threads, li, x, tiktok, yt, all; yt takes one video, the first caption line is its title)\n/queue: what's waiting, with Approve, Post now, Move and Delete\n/queue check: tests the keys, posts nothing\n/queue youtube: private, unlisted or public for new YouTube videos (private until you choose)\n/queue pause, /queue resume: stop or restart all posting";
