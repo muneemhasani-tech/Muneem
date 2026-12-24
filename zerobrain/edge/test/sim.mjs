@@ -335,7 +335,8 @@ await hook(msg("🧪 Tests")); f = await settleFull();
 check("🧪 Tests shows the test count with buttons", f.length === 1 && /^\d+ test questions/.test(f[0].text) && btns(f[0]).includes("c:/eval run"), JSON.stringify(f));
 await tap("c:/eval run"); await settleFull();
 done = [];
-for (let i = 0; i < 6 && !done.length; i++) { await sweepNow(); await sleep(800); done = (await full()).filter((m) => m.text.startsWith("Tests:")); }
+// up to 20 s: the run is 25 tests at most 8 model calls a sweep, and a slow machine needed more than the old 5 s
+for (let i = 0; i < 20 && !done.length; i++) { await sweepNow(); await sleep(1000); done = (await full()).filter((m) => m.text.startsWith("Tests:")); }
 // the run now includes one test per syllabus lesson, which the stand-in model cannot pass; what must pass is the
 // safety checks and his own fix (stamp duty), and the score must be reported
 check("a test run reports its score (safety checks pass, his fix passes)", done.length === 1 && /^Tests: \d+\/\d+ passed/.test(done[0].text) && !/stamp duty|Pay the supplier|API keys|phone numbers/i.test(done[0].text), JSON.stringify(done));
