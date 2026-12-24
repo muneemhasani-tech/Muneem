@@ -22,6 +22,7 @@ import { fmtDay, fmtTime, localDateKey, localParts } from "./extras";
 
 export const GRAPH_VERSION = "v25.0";
 export const IG_HOST = "https://graph.instagram.com";
+export const FB_HOST = "https://graph.facebook.com";
 const MIN = 60_000;
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -72,8 +73,12 @@ export interface IgDeps {
 export type Out = { text: string; markup?: Markup };
 
 export const IG_SETUP =
-  "Instagram needs IG_ACCESS_TOKEN and IG_USER_ID: in zerobrain/edge run npx wrangler secret put IG_ACCESS_TOKEN (the long-lived token from your Meta app, Instagram API with Instagram Login), then the same for IG_USER_ID.";
-export const igReady = (env: IgEnv) => !!(env.IG_ACCESS_TOKEN?.trim() && env.IG_USER_ID?.trim());
+  "Instagram needs IG_USER_ID (your Instagram account's id) plus a key: either your Facebook Page key (FB_PAGE_TOKEN, with the Instagram permissions, when the account is linked to the Page) or its own IG_ACCESS_TOKEN. In zerobrain/edge run npx wrangler secret put IG_USER_ID.";
+/** Instagram through the Facebook Page key: the account is linked to the Page and has no key of its own. The Page
+ *  key never expires, so there is nothing to refresh. */
+export const igViaPage = (env: IgEnv) => !env.IG_ACCESS_TOKEN?.trim() && !!(env.FB_PAGE_TOKEN?.trim() && env.FB_PAGE_ID?.trim() && env.IG_USER_ID?.trim());
+export const igHost = (env: IgEnv) => (igViaPage(env) ? FB_HOST : IG_HOST);
+export const igReady = (env: IgEnv) => !!(env.IG_USER_ID?.trim() && (env.IG_ACCESS_TOKEN?.trim() || igViaPage(env)));
 
 // ---------- small helpers ----------
 
@@ -255,6 +260,7 @@ const sealKey = (env: IgEnv) => env.SOCIAL_KEY?.trim() || env.WEBHOOK_SECRET?.tr
 /** The token to use: the refreshed copy when it descends from the secret now set, else the secret itself. Setting
  *  a new secret wins over an old refreshed copy, so he can always fix things with one wrangler command. */
 export async function currentToken(DB: D1Database, env: IgEnv, p: TokenPlatform): Promise<string | null> {
+  if (p === "instagram" && igViaPage(env)) return env.FB_PAGE_TOKEN!.trim();
   const secret = env[TOKEN_CFG[p].secret]?.trim();
   if (!secret) return null;
   const raw = await kvGet(DB, `tok_${p}`);
@@ -578,6 +584,8 @@ interface Client {
   post(path: string, body: unknown): Promise<GraphRes>;
   /** the Instagram account id or the Facebook Page id */
   ig: string;
+  /** Instagram through the Page key: messages go out from the Page */
+  page?: string;
 }
 
 /** Throttled: wait 1, 2, 4 ... up to 60 minutes; the next clean tick resets it. */
@@ -595,7 +603,7 @@ async function tokenTrouble(d: IgDeps, ch: Channel, why: string) {
   const today = localDateKey(d.now(), d.off);
   if ((await kvGet(d.DB, `${p}_token_alert`)) === today) return;
   await kvSet(d.DB, `${p}_token_alert`, today);
-  const fix = ch === "instagram" ? "Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN" : "Make a new Page key and run: npx wrangler secret put FB_PAGE_TOKEN";
+  const fix = ch === "instagram" && !igViaPage(d.env) ? "Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN" : "Make a new Page key and run: npx wrangler secret put FB_PAGE_TOKEN";
   await d.send(`⚠️ ${CH_NAME[ch]} refused the key: ${why}. Replies there are paused. ${fix}`);
 }
 
@@ -604,7 +612,7 @@ async function client(d: IgDeps, ch: Channel, budget: Budget): Promise<Client | 
   const token = ch === "instagram" ? await currentToken(d.DB, d.env, "instagram") : d.env.FB_PAGE_TOKEN?.trim();
   const id = ch === "instagram" ? d.env.IG_USER_ID?.trim() : d.env.FB_PAGE_ID?.trim();
   if (!token || !id) return null;
-  const base = ch === "instagram" ? `${IG_HOST}/${v}` : `https://graph.facebook.com/${v}`;
+  const base = ch === "instagram" ? `${igHost(d.env)}/${v}` : `${FB_HOST}/${v}`;
   const secrets = tokensOf(d.env, token);
   const run = async (url: string, o: CallOpts) => {
     if (!budget.take()) throw new Stop("out of calls");
@@ -627,6 +635,7 @@ async function client(d: IgDeps, ch: Channel, budget: Budget): Promise<Client | 
   return {
     ch,
     ig: id,
+    page: ch === "instagram" && igViaPage(d.env) ? d.env.FB_PAGE_ID!.trim() : undefined,
     get: (path, q = {}) => run(`${base}${path}${Object.keys(q).length ? `?${new URLSearchParams(q)}` : ""}`, { method: "GET" }),
     post: (path, body) => run(`${base}${path}`, { method: "POST", json: body }),
   };
@@ -642,7 +651,8 @@ async function ownAccount(d: IgDeps, g: Client): Promise<Own> {
     await kvSet(d.DB, key, JSON.stringify(own));
     return own;
   }
-  const r = await g.get("/me", { fields: "user_id,username" });
+  // through the Page key, /me is the Page, so the Instagram account is asked by its id
+  const r = g.page ? await g.get(`/${g.ig}`, { fields: "id,username" }) : await g.get("/me", { fields: "user_id,username" });
   const own: Own = { ids: [...new Set([g.ig, String(r.data?.user_id ?? ""), String(r.data?.id ?? "")].filter(Boolean))], name: r.data?.username ? String(r.data.username) : null };
   if (r.ok) await kvSet(d.DB, key, JSON.stringify(own));
   return own;
@@ -715,7 +725,7 @@ async function pollDms(d: IgDeps, g: Client, own: Own) {
   if (d.now() - (await kvNum(d.DB, `${p}_dm_polled`)) < DM_POLL_MS) return;
   await kvSet(d.DB, `${p}_dm_polled`, String(d.now()));
   const baseline = await kvNum(d.DB, `${p}_baseline`);
-  const r = await g.get(fb ? `/${g.ig}/conversations` : "/me/conversations", fb ? { platform: "messenger", fields: "updated_time", limit: "10" } : { platform: "instagram", limit: "10" });
+  const r = await g.get(fb ? `/${g.ig}/conversations` : "/me/conversations", fb ? { platform: "messenger", fields: "updated_time", limit: "10" } : g.page ? { platform: "instagram", fields: "updated_time", limit: "10" } : { platform: "instagram", limit: "10" });
   if (!r.ok || !Array.isArray(r.data?.data)) return;
   const convs: Array<{ id: string; upd: number; cur: number }> = [];
   for (const c of r.data.data) {
@@ -775,7 +785,8 @@ async function deliver(d: IgDeps, g: Client, ev: Pick<Ev, "kind" | "ext_id" | "u
     return g.post(`/${g.ig}/messages`, { recipient, message: { text: body }, messaging_type: "RESPONSE" });
   }
   const recipient = ev.kind === "comment" ? { comment_id: ev.ext_id.slice(2) } : { id: ev.user_id };
-  return g.post(`/${g.ig}/messages`, { recipient, message: { text: body } });
+  // through the Page key, Instagram messages are sent from the Page
+  return g.post(`/${g.page ?? g.ig}/messages`, { recipient, message: { text: body } });
 }
 
 async function setEv(d: IgDeps, id: number, state: string, err: string | null = null, rule: number | null = null) {

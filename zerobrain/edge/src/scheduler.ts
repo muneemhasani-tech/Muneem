@@ -16,7 +16,7 @@
 import type { Markup } from "./buttons";
 import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
-import { Budget, GRAPH_VERSION, IG_HOST, Stop, call, currentToken, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
+import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -104,6 +104,7 @@ const NEEDS: Partial<Record<Platform, Array<[keyof SchedEnv, string]>>> = {
 };
 /** One line saying which secret is missing and how to set it, or null when the platform is ready. */
 export function missingLine(p: Platform, env: SchedEnv): string | null {
+  if (p === "instagram" && igReady(env)) return null; // its own key, or the Facebook Page key
   const miss = (NEEDS[p] ?? []).filter(([k]) => !String(env[k] ?? "").trim());
   if (!miss.length) return null;
   return `${NAMES[p]} needs ${miss.map(([k]) => k).join(" and ")}: in zerobrain/edge run npx wrangler secret put ${miss[0][0]} (${miss[0][1]})${miss.length > 1 ? `, and the same for ${miss[1][0]} (${miss[1][1]})` : ""}.`;
@@ -526,7 +527,7 @@ const atLimit = (r: Res, now: number): Res => ({ ...r, next_at: now + 30 * MIN, 
 // ----- Instagram: containers, then status, then media_publish -----
 
 function igBase(c: Ctx) {
-  return `${IG_HOST}/${c.d.env.META_GRAPH_VERSION || GRAPH_VERSION}`;
+  return `${igHost(c.d.env)}/${c.d.env.META_GRAPH_VERSION || GRAPH_VERSION}`;
 }
 const IG_TOKEN_HELP = "Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN";
 
@@ -912,8 +913,9 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
 
   if (missingLine("instagram", env)) lines.push("⚪ Instagram: not connected yet.");
   else {
-    const r = await get(`${IG_HOST}/${v}/me?fields=user_id,username`, ig!);
-    lines.push(r.ok ? `✅ Instagram: connected to @${r.data?.username ?? "your account"}.` : `❌ Instagram: ${why(r)}.`);
+    const via = igViaPage(env);
+    const r = via ? await get(`${FB_HOST}/${v}/${env.IG_USER_ID!.trim()}?fields=id,username`, ig!) : await get(`${igHost(env)}/${v}/me?fields=user_id,username`, ig!);
+    lines.push(r.ok ? `✅ Instagram: connected to @${r.data?.username ?? "your account"}${via ? ", through your Facebook Page key" : ""}.` : `❌ Instagram: ${why(r)}${via ? " (it uses your Facebook Page key: the key needs instagram_basic and instagram_content_publish, and the account must be linked to the Page)" : ""}.`);
   }
 
   if (missingLine("threads", env)) lines.push("⚪ Threads: not connected yet.");

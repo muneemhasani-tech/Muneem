@@ -243,6 +243,36 @@ describe("publishing at the time", () => {
     noLeaks(calls);
   });
 
+  it("Instagram through the Facebook Page key: the same steps at graph.facebook.com, with the Page key", async () => {
+    const d = deps({ IG_ACCESS_TOKEN: "" }); // no Instagram key: the account is linked to the Page
+    await scheduleOk(d, `now ig\nNew listing\n${IMG}`, null);
+    const calls = mockFetch([
+      [`GET ${FB}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 0, config: { quota_total: 100 } }] })],
+      [`POST ${FB}/1789/media_publish`, () => res({ id: "IGPOST1" })],
+      [`POST ${FB}/1789/media`, () => res({ id: "CONT1" })],
+      [`GET ${FB}/CONT1?`, () => res({ status_code: "FINISHED", id: "CONT1" })],
+      [`GET ${FB}/IGPOST1?`, () => res({ permalink: "https://www.instagram.com/p/abc/", id: "IGPOST1" })],
+    ]);
+    for (let i = 0; i < 3; i++) await tick(d);
+    expect(posts(calls).map((c) => c.url)).toEqual([`${FB}/1789/media`, `${FB}/1789/media_publish`]);
+    expect(calls.every((c) => c.url.startsWith("https://graph.facebook.com/"))).toBe(true);
+    expect(calls.every((c) => c.headers.authorization === `Bearer ${FB_TOKEN}`)).toBe(true);
+    expect(sent.at(-1)!.text).toContain("✅ Instagram: https://www.instagram.com/p/abc/");
+    noLeaks(calls);
+  });
+  it("/queue check reads the Instagram account through the Page key, and never calls graph.instagram.com", async () => {
+    const calls = mockFetch([
+      [`GET ${FB}/me?fields=id,name`, () => res({ id: "PAGE1", name: "MRA Real Estate" })],
+      [`GET ${FB}/debug_token?`, () => res({ data: { is_valid: true, expires_at: 0, scopes: ["pages_manage_posts"] } })],
+      [`GET ${FB}/1789?fields=id,username`, () => res({ id: "1789", username: "mra.realestate" })],
+    ]);
+    const text = await postingCheck(deps({ IG_ACCESS_TOKEN: "", THREADS_TOKEN: "", LINKEDIN_TOKEN: "" }));
+    expect(text).toContain("✅ Instagram: connected to @mra.realestate, through your Facebook Page key.");
+    expect(calls.some((c) => c.url.includes("graph.instagram.com"))).toBe(false);
+    expect(missingLine("instagram", { IG_USER_ID: "1789", FB_PAGE_ID: "PAGE1", FB_PAGE_TOKEN: FB_TOKEN })).toBeNull();
+    expect(missingLine("instagram", { FB_PAGE_ID: "PAGE1", FB_PAGE_TOKEN: FB_TOKEN })).toContain("IG_USER_ID");
+  });
+
   it("Instagram reel and carousel use the documented container parameters", async () => {
     await scheduleOk(deps(), `now ig\nTour\n${VID}`, null);
     await scheduleOk(deps(), `now ig\nTwo rooms\nmedia: ${IMG}, https://cdn.example.com/b.jpg`, null);
@@ -487,7 +517,7 @@ describe("guardrails: nothing is published without his Approve tap", () => {
 });
 
 describe("/queue check: tests the keys, posts nothing", () => {
-  const only = { IG_ACCESS_TOKEN: "", THREADS_TOKEN: "", LINKEDIN_TOKEN: "" };
+  const only = { IG_ACCESS_TOKEN: "", IG_USER_ID: "", THREADS_TOKEN: "", LINKEDIN_TOKEN: "" };
   it("a good Page key: connected, can post, never expires; only GET requests, no key in any text or URL", async () => {
     const calls = mockFetch([
       [`GET ${FB}/me?fields=id,name`, () => res({ id: "PAGE1", name: "MRA Real Estate" })],
@@ -538,11 +568,11 @@ describe("/queue check: tests the keys, posts nothing", () => {
 
 describe("all = the connected platforms, LinkedIn left out", () => {
   it("drops what is not connected and says so; refuses when nothing is", async () => {
-    const out = await scheduleCommand(deps({ IG_ACCESS_TOKEN: "", THREADS_TOKEN: "" }), "tomorrow 9am all Open house Saturday", null);
+    const out = await scheduleCommand(deps({ IG_ACCESS_TOKEN: "", IG_USER_ID: "", THREADS_TOKEN: "" }), "tomorrow 9am all Open house Saturday", null);
     expect(out.text).toContain("on Facebook. text only.");
     expect(out.text).toContain("(Not connected, so left out: Instagram, Threads.)");
     expect(out.text).not.toContain("LinkedIn");
-    const none = await scheduleCommand(deps({ IG_ACCESS_TOKEN: "", THREADS_TOKEN: "", FB_PAGE_TOKEN: "" }), "tomorrow 9am all Hi", null);
+    const none = await scheduleCommand(deps({ IG_ACCESS_TOKEN: "", IG_USER_ID: "", THREADS_TOKEN: "", FB_PAGE_TOKEN: "" }), "tomorrow 9am all Hi", null);
     expect(none.text).toBe("Not queued: none of your platforms is connected yet. /queue check shows what is.");
   });
   it("the check leaves LinkedIn out unless it is connected, and says when it can't confirm the key", async () => {
@@ -550,7 +580,7 @@ describe("all = the connected platforms, LinkedIn left out", () => {
       [`GET ${FB}/me?`, () => res({ id: "PAGE1", name: "MRA Real Estate" })],
       [`GET ${FB}/debug_token?`, () => graphErr(500, 2, "Service temporarily unavailable")],
     ]);
-    const text = await postingCheck(deps({ IG_ACCESS_TOKEN: "", THREADS_TOKEN: "", LINKEDIN_TOKEN: "" }));
+    const text = await postingCheck(deps({ IG_ACCESS_TOKEN: "", IG_USER_ID: "", THREADS_TOKEN: "", LINKEDIN_TOKEN: "" }));
     expect(text).toContain(`🟡 Facebook: connected to the Page "MRA Real Estate", but I couldn't confirm it may post`);
     expect(text).not.toContain("LinkedIn");
   });
