@@ -3,7 +3,7 @@
 # itself back if the new build does not start. Run from WSL in the repo: deploy/go-live.sh (add --yes to skip the
 # one question before anything live changes). docs/GO_LIVE.md has the same steps by hand.
 set -euo pipefail
-BRANCH=claude/zerobrain-next-10
+BRANCH=claude/lead-verifier-build-spec-ryd2i6   # the repo's default branch (PR #6 and #7 were merged into it)
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOG="${ZB_LOG:-$HOME/zb/zerobrain.log}"
 YES="${1:-}"

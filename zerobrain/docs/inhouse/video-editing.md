@@ -78,7 +78,7 @@ the same server Claude uses); Python 3.9+; this repo on the Mac. Then, in Termin
 
 ```
 git clone https://github.com/muneemhasani-tech/Muneem.git ~/Muneem   # or git pull if it's there
-cd ~/Muneem && git checkout claude/zerobrain-next-10
+cd ~/Muneem && git checkout claude/lead-verifier-build-spec-ryd2i6
 cd zerobrain/desktop && python3 -m premiere doctor
 ```
 

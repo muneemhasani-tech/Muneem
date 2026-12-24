@@ -10,7 +10,7 @@ sudo systemctl stop zerobrain
 cp target/release/zerobrain ~/zerobrain.backup
 cp .env ~/zerobrain.env.backup
 git fetch origin
-git checkout claude/zerobrain-next-10
+git checkout claude/lead-verifier-build-spec-ryd2i6
 git pull
 cargo build --release
 ```
@@ -29,7 +29,7 @@ The log should say it is receiving messages through zerobrain-edge.
 
 ```
 cd <your Muneem folder>/zerobrain/edge
-git fetch origin && git checkout claude/zerobrain-next-10 && git pull
+git fetch origin && git checkout claude/lead-verifier-build-spec-ryd2i6 && git pull
 npm install
 npx wrangler deploy -c wrangler.live.toml
 ```
