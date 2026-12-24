@@ -179,6 +179,12 @@ export interface Env {
   LINKEDIN_TOKEN?: string;
   LINKEDIN_PERSON_URN?: string;
   LINKEDIN_VERSION?: string;
+  /** TikTok (tiktok.ts): drafts to his TikTok inbox once all three secrets are set; TIKTOK_POST_MODE = "direct" and TIKTOK_PRIVACY switch to Direct Post. */
+  TIKTOK_CLIENT_KEY?: string;
+  TIKTOK_CLIENT_SECRET?: string;
+  TIKTOK_REFRESH_TOKEN?: string;
+  TIKTOK_POST_MODE?: string;
+  TIKTOK_PRIVACY?: string;
   /** Optional secret that encrypts refreshed tokens in D1 (WEBHOOK_SECRET is used without it). */
   SOCIAL_KEY?: string;
   META_GRAPH_VERSION?: string;
@@ -220,7 +226,7 @@ const ANSWER_BUDGET_MS = 25_000;
 const FALLBACK_RESERVE_MS = 8_000;
 
 // Secrets set from Windows PowerShell arrive with a trailing CR/LF; none of them may contain whitespace.
-const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "IG_ACCESS_TOKEN", "IG_USER_ID", "FB_PAGE_ID", "FB_PAGE_TOKEN", "THREADS_USER_ID", "THREADS_TOKEN", "LINKEDIN_TOKEN", "LINKEDIN_PERSON_URN", "SOCIAL_KEY"] as const;
+const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "IG_ACCESS_TOKEN", "IG_USER_ID", "FB_PAGE_ID", "FB_PAGE_TOKEN", "THREADS_USER_ID", "THREADS_TOKEN", "LINKEDIN_TOKEN", "LINKEDIN_PERSON_URN", "SOCIAL_KEY", "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN"] as const;
 export function cleanEnv(env: Env): Env {
   const out: Env = { ...env };
   for (const k of SECRET_KEYS) {
@@ -338,7 +344,7 @@ async function ensureSchema(env: Env) {
   schemaReady = true;
 }
 
-const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? "", env.GROQ_API_KEY ?? "", env.OPENROUTER_API_KEY ?? "", env.IG_ACCESS_TOKEN ?? "", env.FB_PAGE_TOKEN ?? "", env.THREADS_TOKEN ?? "", env.LINKEDIN_TOKEN ?? ""];
+const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? "", env.GROQ_API_KEY ?? "", env.OPENROUTER_API_KEY ?? "", env.IG_ACCESS_TOKEN ?? "", env.FB_PAGE_TOKEN ?? "", env.THREADS_TOKEN ?? "", env.LINKEDIN_TOKEN ?? "", env.TIKTOK_CLIENT_KEY ?? "", env.TIKTOK_CLIENT_SECRET ?? "", env.TIKTOK_REFRESH_TOKEN ?? ""];
 
 async function nextRev(env: Env): Promise<number> {
   const r = await env.DB.prepare("INSERT INTO kv (k, v) VALUES ('mem_rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1 RETURNING v").first<{ v: string }>();
