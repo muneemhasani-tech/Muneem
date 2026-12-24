@@ -106,10 +106,10 @@ const NEEDS: Partial<Record<Platform, Array<[keyof SchedEnv, string]>>> = {
 export function missingLine(p: Platform, env: SchedEnv): string | null {
   const miss = (NEEDS[p] ?? []).filter(([k]) => !String(env[k] ?? "").trim());
   if (!miss.length) return null;
-  return `${NAMES[p]} needs ${miss.map(([k]) => k).join(" and ")}: in zerobrain/edge run npx wrangler secret put ${miss[0][0]} (${miss[0][1]})${miss.length > 1 ? `, and the same for ${miss[1][0]} (${miss[1][1]})` : ""}.`;
+  return `${NAMES[p]} needs ${miss.map(([k]) => k).join(" and ")}: in zerobrain/edge run npx wrangler secret put ${miss[0][0]} -c wrangler.live.toml (${miss[0][1]})${miss.length > 1 ? `, and the same for ${miss[1][0]} (${miss[1][1]})` : ""}.`;
 }
 export const R2_SETUP =
-  "Photos and videos sent here need the R2 bucket: create one in Cloudflare (R2 > Create bucket), uncomment the MEDIA binding in wrangler.toml and deploy. Or put a public image or video link on its own line instead.";
+  "Photos and videos sent here need the R2 bucket: create one in Cloudflare (R2 > Create bucket), uncomment the MEDIA binding in zerobrain/edge/wrangler.live.toml and deploy. Or put a public image or video link on its own line instead.";
 
 // ---------- reading /schedule (pure) ----------
 
@@ -377,7 +377,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   if (tm) media.unshift({ kind: tm.kind, mime: tm.mime });
   const errs = checkPost(p.platforms, p.caption, media, d.env);
   if (tm && !d.env.MEDIA) errs.push(R2_SETUP);
-  if (tm && !(await d.origin())) errs.push("I don't know this Worker's public address yet: set the PUBLIC_URL var in wrangler.toml to your workers.dev address.");
+  if (tm && !(await d.origin())) errs.push("I don't know this Worker's public address yet: set the PUBLIC_URL var in zerobrain/edge/wrangler.live.toml to your workers.dev address.");
   if (p.due < d.now() - MIN) errs.push("That time has already passed.");
   if (errs.length) return { text: `Not queued:\n${errs.join("\n")}` };
   if (tm) {
@@ -550,7 +550,7 @@ const atLimit = (r: Res, now: number): Res => ({ ...r, next_at: now + 30 * MIN, 
 function igBase(c: Ctx) {
   return `${IG_HOST}/${c.d.env.META_GRAPH_VERSION || GRAPH_VERSION}`;
 }
-const IG_TOKEN_HELP = "Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN";
+const IG_TOKEN_HELP = "Make a new long-lived token in your Meta app and run, in zerobrain/edge: npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml";
 
 async function igStep(c: Ctx, r: Res): Promise<Res> {
   const token = (await currentToken(c.d.DB, c.d.env, "instagram"))!;
@@ -627,7 +627,7 @@ function waitMore(r: Res, now: number, max: number): Res {
 
 // ----- Facebook Page -----
 
-const FB_TOKEN_HELP = "Make a new Page token and run: npx wrangler secret put FB_PAGE_TOKEN";
+const FB_TOKEN_HELP = "Make a new Page token and run, in zerobrain/edge: npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml";
 async function fbStep(c: Ctx, r: Res): Promise<Res> {
   const v = c.d.env.META_GRAPH_VERSION || GRAPH_VERSION;
   const page = c.d.env.FB_PAGE_ID!.trim();
@@ -750,7 +750,7 @@ function thWaitMore(r: Res, now: number, max: number): Res {
 
 // ----- LinkedIn personal profile: Posts API -----
 
-const LI_TOKEN_HELP = "LinkedIn tokens last 60 days: make a new one in your LinkedIn app and run: npx wrangler secret put LINKEDIN_TOKEN";
+const LI_TOKEN_HELP = "LinkedIn tokens last 60 days: make a new one in your LinkedIn app and run, in zerobrain/edge: npx wrangler secret put LINKEDIN_TOKEN -c wrangler.live.toml";
 export const LINKEDIN_VERSION = "202610";
 /** LinkedIn's commentary is "little text": these characters must be escaped or the post is cut or refused. */
 export const liEscape = (s: string) => s.replace(/[\\|{}@\[\]()<>#*_~]/g, (ch) => `\\${ch}`);

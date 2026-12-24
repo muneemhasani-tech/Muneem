@@ -72,7 +72,7 @@ export interface IgDeps {
 export type Out = { text: string; markup?: Markup };
 
 export const IG_SETUP =
-  "Instagram needs IG_ACCESS_TOKEN and IG_USER_ID: in zerobrain/edge run npx wrangler secret put IG_ACCESS_TOKEN (the long-lived token from your Meta app, Instagram API with Instagram Login), then the same for IG_USER_ID.";
+  "Instagram needs IG_ACCESS_TOKEN and IG_USER_ID: in zerobrain/edge run npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml (the long-lived token from your Meta app, Instagram API with Instagram Login), then the same for IG_USER_ID.";
 export const igReady = (env: IgEnv) => !!(env.IG_ACCESS_TOKEN?.trim() && env.IG_USER_ID?.trim());
 
 // ---------- small helpers ----------
@@ -304,7 +304,7 @@ export async function refreshToken(d: { DB: D1Database; env: IgEnv; now(): numbe
   await kvSet(d.DB, metaKey, JSON.stringify({ ...meta, tried: t, alerted: today }));
   if (meta.alerted !== today)
     await d.send(
-      `⚠️ I could not refresh your ${cfg.name} token: ${why}. It keeps working until it expires (60 days after it was made). To fix it, make a new long-lived token in your Meta app and run: npx wrangler secret put ${cfg.secret}`,
+      `⚠️ I could not refresh your ${cfg.name} token: ${why}. It keeps working until it expires (60 days after it was made). To fix it, make a new long-lived token in your Meta app and run, in zerobrain/edge: npx wrangler secret put ${cfg.secret} -c wrangler.live.toml`,
     );
 }
 
@@ -595,7 +595,7 @@ async function tokenTrouble(d: IgDeps, ch: Channel, why: string) {
   const today = localDateKey(d.now(), d.off);
   if ((await kvGet(d.DB, `${p}_token_alert`)) === today) return;
   await kvSet(d.DB, `${p}_token_alert`, today);
-  const fix = ch === "instagram" ? "Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN" : "Make a new Page key and run: npx wrangler secret put FB_PAGE_TOKEN";
+  const fix = ch === "instagram" ? "Make a new long-lived token in your Meta app and run, in zerobrain/edge: npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml" : "Make a new Page key and run, in zerobrain/edge: npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml";
   await d.send(`⚠️ ${CH_NAME[ch]} refused the key: ${why}. Replies there are paused. ${fix}`);
 }
 

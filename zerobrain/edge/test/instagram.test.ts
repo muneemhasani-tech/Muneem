@@ -349,7 +349,7 @@ describe("rate limits, unclear answers and tokens", () => {
     const alerts = sent.filter((s) => s.text.includes("Instagram refused the key"));
     expect(alerts).toHaveLength(1);
     expect(alerts[0].text).toContain("[hidden]");
-    expect(alerts[0].text).toContain("npx wrangler secret put IG_ACCESS_TOKEN");
+    expect(alerts[0].text).toContain("npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml");
     noLeaks();
   });
 
@@ -385,7 +385,7 @@ describe("rate limits, unclear answers and tokens", () => {
     const alerts = sent.filter((s) => s.text.startsWith("⚠️ I could not refresh your Instagram token"));
     expect(alerts).toHaveLength(1);
     expect(alerts[0].text).toContain("Session has expired");
-    expect(alerts[0].text).toContain("npx wrangler secret put IG_ACCESS_TOKEN");
+    expect(alerts[0].text).toContain("npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml");
     noLeaks();
   });
 });

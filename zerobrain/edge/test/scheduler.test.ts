@@ -133,7 +133,7 @@ describe("reading /schedule in his time zone (Asia/Dhaka via TZ_OFFSET)", () => 
     expect(checkPost(["instagram"], "hi", [], ENV)).toEqual(["Instagram needs a photo or a video."]);
     expect(checkPost(["threads"], "x".repeat(501), [], ENV)).toEqual(["Threads takes at most 500 characters; this caption has 501."]);
     expect(checkPost(["x", "tiktok"], "hi", [{ kind: "video" }], {})).toEqual([]); // copy-ready: no secret needed
-    expect(missingLine("facebook", { FB_PAGE_ID: "1" })).toBe("Facebook needs FB_PAGE_TOKEN: in zerobrain/edge run npx wrangler secret put FB_PAGE_TOKEN (a Page token with pages_manage_posts, from Graph API Explorer: a long-lived user token, then /me/accounts).");
+    expect(missingLine("facebook", { FB_PAGE_ID: "1" })).toBe("Facebook needs FB_PAGE_TOKEN: in zerobrain/edge run npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml (a Page token with pages_manage_posts, from Graph API Explorer: a long-lived user token, then /me/accounts).");
     expect(missingLine("linkedin", ENV)).toBeNull();
     expect(liEscape("Call (now) #MRA")).toBe("Call \\(now\\) \\#MRA");
   });
@@ -360,7 +360,7 @@ describe("publishing at the time", () => {
     mockFetch([["POST https://api.linkedin.com/rest/posts", () => res({ message: `Invalid access token ${LI_TOKEN}`, status: 401 }, 401)]]);
     await tick();
     const t = sent.at(-1)!.text;
-    expect(t).toContain("npx wrangler secret put LINKEDIN_TOKEN");
+    expect(t).toContain("npx wrangler secret put LINKEDIN_TOKEN -c wrangler.live.toml");
     expect(t).toContain("[hidden]");
     noLeaks([]);
   });
@@ -736,3 +736,16 @@ describe("Threads, checked against Meta's Threads docs (24 Dec 2026)", () => {
   });
 });
 const TH_HOST_URL = "https://graph.threads";
+
+describe("setup messages name the live Worker", () => {
+  it("every 'wrangler secret put' the bot tells him says -c wrangler.live.toml (plain wrangler.toml is another Worker)", async () => {
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const dir = new URL("../src/", import.meta.url);
+    const bad: string[] = [];
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".ts")))
+      for (const line of readFileSync(new URL(f, dir), "utf8").split("\n"))
+        if (/secret put/.test(line) && !/-c wrangler\.live\.toml/.test(line)) bad.push(`${f}: ${line.trim().slice(0, 120)}`);
+    expect(bad).toEqual([]);
+    expect(missingLine("threads", {})).toContain("npx wrangler secret put THREADS_USER_ID -c wrangler.live.toml");
+  });
+});
