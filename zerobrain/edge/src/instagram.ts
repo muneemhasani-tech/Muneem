@@ -73,7 +73,7 @@ export interface IgDeps {
 export type Out = { text: string; markup?: Markup };
 
 export const IG_SETUP =
-  "Instagram needs IG_USER_ID (your Instagram account's id) plus a key: either your Facebook Page key (FB_PAGE_TOKEN, with the Instagram permissions, when the account is linked to the Page) or its own IG_ACCESS_TOKEN. In zerobrain/edge run npx wrangler secret put IG_USER_ID.";
+  "Instagram needs IG_USER_ID (your Instagram account's id) plus a key: either your Facebook Page key (FB_PAGE_TOKEN, with the Instagram permissions, when the account is linked to the Page) or its own IG_ACCESS_TOKEN. In zerobrain/edge run npx wrangler secret put IG_USER_ID -c wrangler.live.toml.";
 /** Instagram through the Facebook Page key: the account is linked to the Page and has no key of its own. The Page
  *  key never expires, so there is nothing to refresh. */
 export const igViaPage = (env: IgEnv) => !env.IG_ACCESS_TOKEN?.trim() && !!(env.FB_PAGE_TOKEN?.trim() && env.FB_PAGE_ID?.trim() && env.IG_USER_ID?.trim());
@@ -221,7 +221,7 @@ export class Stop extends Error {}
 export type TokenPlatform = "instagram" | "threads";
 const TOKEN_CFG: Record<TokenPlatform, { secret: "IG_ACCESS_TOKEN" | "THREADS_TOKEN"; name: string; refreshUrl: (t: string) => string }> = {
   instagram: { secret: "IG_ACCESS_TOKEN", name: "Instagram", refreshUrl: (t) => `${IG_HOST}/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(t)}` },
-  threads: { secret: "THREADS_TOKEN", name: "Threads", refreshUrl: (t) => `https://graph.threads.net/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(t)}` },
+  threads: { secret: "THREADS_TOKEN", name: "Threads", refreshUrl: (t) => `https://graph.threads.com/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(t)}` },
 };
 
 async function aesKey(secret: string) {
@@ -310,7 +310,7 @@ export async function refreshToken(d: { DB: D1Database; env: IgEnv; now(): numbe
   await kvSet(d.DB, metaKey, JSON.stringify({ ...meta, tried: t, alerted: today }));
   if (meta.alerted !== today)
     await d.send(
-      `⚠️ I could not refresh your ${cfg.name} token: ${why}. It keeps working until it expires (60 days after it was made). To fix it, make a new long-lived token in your Meta app and run: npx wrangler secret put ${cfg.secret}`,
+      `⚠️ I could not refresh your ${cfg.name} token: ${why}. It keeps working until it expires (60 days after it was made). To fix it, make a new long-lived token in your Meta app and run, in zerobrain/edge: npx wrangler secret put ${cfg.secret} -c wrangler.live.toml`,
     );
 }
 
@@ -603,7 +603,7 @@ async function tokenTrouble(d: IgDeps, ch: Channel, why: string) {
   const today = localDateKey(d.now(), d.off);
   if ((await kvGet(d.DB, `${p}_token_alert`)) === today) return;
   await kvSet(d.DB, `${p}_token_alert`, today);
-  const fix = ch === "instagram" && !igViaPage(d.env) ? "Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN" : "Make a new Page key and run: npx wrangler secret put FB_PAGE_TOKEN";
+  const fix = ch === "instagram" && !igViaPage(d.env) ? "Make a new long-lived token in your Meta app and run, in zerobrain/edge: npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml" : "Make a new Page key and run, in zerobrain/edge: npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml";
   await d.send(`⚠️ ${CH_NAME[ch]} refused the key: ${why}. Replies there are paused. ${fix}`);
 }
 
