@@ -145,9 +145,13 @@ describe("ask mode (the default): every reply waits for his Send", () => {
     await igCommand(deps(), "send 1");
     expect(posts(calls).map(bodyOf)).toEqual([{ recipient: { id: "PSID9" }, message: { text: "Thanks! He will confirm that for you personally today." }, messaging_type: "RESPONSE" }]);
   });
-  it("Instagram is in ask mode by default too: a keyword comment waits for Send", async () => {
-    await DB.prepare("INSERT INTO kv (k, v) VALUES ('ig_baseline', ?)").bind(String(T0 - 3_600_000)).run();
+  it("Instagram is off by default too; /ig ig on puts it in ask mode, where a keyword comment waits for Send", async () => {
     const IG = "https://graph.instagram.com/v25.0";
+    const ig = { FB_PAGE_TOKEN: "", IG_ACCESS_TOKEN: "IGTOKEN_test_0001xyz", IG_USER_ID: "1789" };
+    const before = mockFetch([[/./, () => res({})]]);
+    await igTick(deps(ig));
+    expect(before).toHaveLength(0); // off: nothing is read at all
+    expect((await igCommand(deps(ig), "ig on")).text).toContain("Instagram replies are on, in ask mode");
     const calls = mockFetch([
       [`GET ${IG}/me?`, () => res({ user_id: "1789", username: "mra" })],
       [`GET ${IG}/1789/media?`, () => res({ data: [{ id: "M1", timestamp: iso(T0) }] })],
@@ -156,7 +160,7 @@ describe("ask mode (the default): every reply waits for his Send", () => {
       [/./, () => res({})],
     ]);
     T = T0 + 60_000;
-    await igTick(deps({ FB_PAGE_TOKEN: "", IG_ACCESS_TOKEN: "IGTOKEN_test_0001xyz", IG_USER_ID: "1789" }));
+    await igTick(deps(ig));
     expect(posts(calls)).toHaveLength(0);
     expect(sent.some((s) => s.text.startsWith("✍️ Draft #1: @buyer commented on Instagram"))).toBe(true);
   });

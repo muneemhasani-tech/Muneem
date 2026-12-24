@@ -392,7 +392,7 @@ export type IgCmd =
   | { op: "usage"; msg: string };
 
 export const IG_USAGE =
-  "Replies on Instagram and Facebook (/inbox works too):\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send\n/ig fb on, /ig fb off: Facebook replies (ask mode: each reply waits for your Send)\n/ig fb auto: keyword replies go by themselves; /ig fb ask: back behind your Send\n/ig pause, /ig resume: stop or restart every post and reply";
+  "Replies on Instagram and Facebook (/inbox works too):\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send\n/ig ig on, /ig fb on: Instagram or Facebook replies on (ask mode: each reply waits for your Send); /ig ig off, /ig fb off\n/ig ig auto, /ig fb auto: keyword replies go by themselves; /ig ig ask, /ig fb ask: back behind your Send\n/ig pause, /ig resume: stop or restart every post and reply";
 
 export function parseIgCommand(arg: string): IgCmd {
   const t = arg.trim();
@@ -563,11 +563,11 @@ export async function setPaused(DB: D1Database, on: boolean) {
   if (!on) await kvSet(DB, "posting_paused", "0");
 }
 export type Mode = "off" | "ask" | "auto";
-/** Instagram: on (ask) once connected unless he turned it off; Facebook: off until he turns it on. */
+/** Every channel is off until he turns it on (/ig ig on, /ig fb on); on means ask mode. */
 export async function modeOf(DB: D1Database, ch: Channel): Promise<Mode> {
   const v = await kvGet(DB, `inbox_${ch}`);
   if (v === "off" || v === "ask" || v === "auto") return v;
-  return ch === "instagram" ? "ask" : "off";
+  return "off"; // nothing is read or answered anywhere until he switches it on
 }
 
 class Paused extends Error {}
