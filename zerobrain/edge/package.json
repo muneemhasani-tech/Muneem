@@ -1,0 +1,25 @@
+{
+  "name": "zerobrain-edge",
+  "version": "1.0.0",
+  "description": "Cloudflare Worker: always-on Telegram receiver for zerobrain (answers with Gemini while the laptop is off)",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "test": "vitest run",
+    "sim": "node test/sim.mjs",
+    "deploy": "wrangler deploy"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.172.1"
+  },
+  "private": true
+}

@@ -1,0 +1,35 @@
+{
+  "name": "mra-written-posts",
+  "version": 2,
+  "desc": "MRA's daily written posts: 5 for X, 5 for Threads, 3 for LinkedIn. Rules are enforced by code; drafts that break them are replaced.",
+  "kind": "native:posts",
+  "phrases": ["today's posts", "todays posts", "give me posts", "give me posts for mra", "written posts for mra", "mra posts"],
+  "schedule": { "days": "daily", "time": "15:00", "tz_offset_minutes": 360, "catchup_minutes": 30 },
+  "params": {
+    "brand": "MRA Real Estate",
+    "platforms": [
+      { "key": "x", "label": "X", "count": 5, "max_chars": 220, "shape": "x", "hashtags": "allowed" },
+      { "key": "threads", "label": "Threads", "count": 5, "max_chars": 500, "shape": "threads", "hashtags": "none" },
+      { "key": "linkedin", "label": "LinkedIn", "count": 3, "max_chars": 3000, "shape": "linkedin" }
+    ],
+    "banned": [
+      "do your due diligence", "proper due diligence", "premium", "verify", "factors", "developer markup", "markup",
+      "ripped off", "cheated", "guarantee", "will double", "rajuk approved", "rajuk-approved", "clean title",
+      "passionate", "synergy", "leverage", "world-class", "cutting-edge"
+    ],
+    "hedges": [],
+    "allowed_phrases": ["Rates can change. Verify before you pay."],
+    "disclaimer": "Rates can change. Verify before you pay.",
+    "cta_required": ["mrarealestatebd.com"],
+    "extra_rules": [
+      "Every post ends with a call to action: mrarealestatebd.com/property-calculator.html (free property value check) or mrarealestatebd.com. Plain URL, no ManyChat keywords on these platforms.",
+      "Prices are asking or quoted prices only, rounded, one number per sentence, written like 'BDT 60 lakh' or '1.1 crore'. Use only the area benchmarks in your instructions; never invent a price.",
+      "Any tax rate, fee or legal figure must be followed by the exact sentence 'Rates can change. Verify before you pay.' If unsure, leave the figure out.",
+      "No guaranteed returns, no price predictions, nothing about prices rising or doubling.",
+      "Developers are described neutrally. Say 'cash vs installment', never markup, ripped off or cheated.",
+      "No client names. A story is either anonymised or starts with 'Imagine'."
+    ],
+    "repeat_days": 21,
+    "repair_rounds": 2
+  }
+}

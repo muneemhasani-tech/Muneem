@@ -1,0 +1,92 @@
+===== price (reading grade 4.9) =====
+A fair price in Bashundhara is about ৳11,893 per sqft.
+
+• Usual range: ৳11,200 to ৳12,385 per sqft
+• Based on: 9 listings
+• This one: ৳11,034 per sqft, below the usual range
+
+I left out 1 listing that looked far off.
+
+===== match (reading grade 6.4) =====
+2 buyers have new listings that fit.
+
+• Rahim Uddin: 4 bed flat in Aftabnagar, ৳1.39 crore (7 more fit too)
+• Karim Chowdhury: 5 katha plot in Purbachal, ৳2.5 crore (1 more fits too)
+
+===== nudge (reading grade 4.4) =====
+3 leads have gone quiet.
+
+• Tanvir Hasan: 8 days. Message ready: "Hi Tanvir, have you had a chance to think about the offer on the 5 katha Purbachal plot?"
+• Rahim Uddin: 5 days. Message ready: "Hi Rahim, how did you find the Block D flat when you saw it? I can set up another viewing this week if it helps."
+• Imran Kabir: 4 days. Message ready: "Hi Imran, following up about renting out a flat in Banani. Would a quick call tomorrow work?"
+
+===== land (reading grade 3.9) =====
+The deed and the land record don't match in 3 places.
+
+• Dag: deed says 3381, record says 3318
+• Owner: deed says Mst. Rokeya Begum, record says Abdul Karim, Jamal Hossain
+• Area: deed says 8.25 decimal, record says 7.5 decimal
+
+Ask the seller to explain these before any money changes hands.
+
+===== voice (reading grade 3.2) =====
+I saved Mr Hasan Mahmud.
+
+• Name: Mr Hasan Mahmud
+• Phone: 01712345678
+• Wants: 3 bed flat
+• Area: Bashundhara
+• Budget: ৳1.6 crore
+• Next step: Visit on Saturday at 11 for the Block D flat
+
+===== route (reading grade 3.7) =====
+Your 5 visits take about 4 hr 35 min, starting at 10:00 AM.
+
+Start at MRA office, Bashundhara.
+1. Aftabnagar plot: 35 min drive
+2. Gulshan 2 flat: 24 min drive
+3. Banani Road 11 flat: 5 min drive
+4. Bashundhara Block D flat: 19 min drive
+5. Uttara Sector 7 flat: 42 min drive
+
+That's 29.2 km of driving, with 30 minutes at each place. Times allow for Dhaka traffic.
+
+===== photo (reading grade 4.6) =====
+3 bed flat for sale in Bashundhara: 1,650 sqft, ৳1.4 crore.
+3 beds, 3 baths, floor 6, south facing.
+In the photos: balcony, lift, parking, modern kitchen.
+Message MRA Real Estate to book a viewing.
+
+বসুন্ধরায় ৩ বেডের ফ্ল্যাট বিক্রি: ১,৬৫০ বর্গফুট, ৳১.৪ কোটি।
+৩ বেড, ৩ বাথ, ৬ তলা, দক্ষিণমুখী।
+ছবিতে: বারান্দা, লিফট, পার্কিং, আধুনিক রান্নাঘর।
+দেখতে চাইলে MRA Real Estate-কে মেসেজ করুন।
+
+===== invest (reading grade 2.9) =====
+Renting comes out ahead for all 10 years.
+
+• Loan payment: ৳1.01 lakh a month
+• After 1 year: buy ৳51.83 lakh, rent ৳64.31 lakh
+• After 3 years: buy ৳73.55 lakh, rent ৳92.07 lakh
+• After 5 years: buy ৳98.35 lakh, rent ৳1.24 crore
+• After 10 years: buy ৳1.77 crore, rent ৳2.27 crore
+
+"Buy" is the flat's value minus the loan left. "Rent" is your savings if you rented and invested the rest. After 10 years the gap is ৳49.45 lakh.
+
+This assumes the flat gains 6% a year, rent rises 5% a year and savings earn 9%.
+
+===== report (reading grade 4.0) =====
+Uttara market note, week of 21 Dec
+
+Flats are listed at ৳9,677 to ৳10,757 per sqft, middle ৳10,435, up 2.3% on last week.
+9 listings this week, 9 last week.
+Best value seen: 2 bed, 1,630 sqft at ৳1.53 crore (৳9,387 per sqft).
+
+Prices are asking prices from public listings, not sale prices. MRA Real Estate.
+
+===== deals (reading grade 5.7) =====
+1 deal is behind.
+
+• Rahim Uddin: papers check, was due 19 Dec. Get mutation (namjari), no-encumbrance check.
+• Nasrin Akter: offer, due 27 Dec. Move to papers check.
+• Tanvir Hasan: registration, due 30 Dec. Get registered deed.

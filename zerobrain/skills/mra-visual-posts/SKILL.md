@@ -1,0 +1,23 @@
+# mra-visual-posts
+
+How MRA Real Estate makes Instagram statics and carousels. ChatGPT does the image generation. The quality comes from a clear brief, the right references, the brand rules and careful revision rounds. Every post should look designed by hand, not AI-generated, and every element should mean something. Nothing is posted without the owner's approval of the final image.
+
+## Fixed rules
+- Size: 1080 x 1350 px (4:5 portrait) for every static and every carousel slide.
+- Colours: Navy #0B163E (background, must appear), White #FFFFFF (text), Gold #C8922A (accent, one key word of the headline). No secondary colour.
+- Headline font: Playfair Display. Body font: Poppins.
+- Logo: white house mark with "MRA" and "REAL ESTATE", transparent cutout, top-right, never recoloured. Text inset from every edge.
+- Footer: mrarealestatebd.com and contact@mrarealestatebd.com only. Never a phone number.
+- No client names, testimonials or screenshots without written permission. No realistic faces. No flowcharts or graphs.
+- Prices are asking or quoted prices, rounded, one number per line. Tax rates and fees only with "Rates can change. Verify before you pay."
+- Variety is welcome in layout, imagery and mood. Size, colours, fonts, logo and footer stay fixed.
+
+## Steps
+1. Brief: `/skill mra-visual-posts brief static|carousel <date> [calendar text]`. Check the format first. Carousels: confirm the slide count (is the cover one of them?). Check the brief against the calendar yourself, then `approve`. Every image round afterwards is checked against it.
+2. References: save 3-6 images in a folder named for the post. One style family per post. Choose for layout, imagery and mood. Note what you like in each.
+3. Files in ONE message: the references, the logo file and the brief. The brand rules are written into the prompt.
+4. Master prompt: `/skill mra-visual-posts prompt <date> <kind> [reference notes]` (own post is the default; add `client` for a references-only concept).
+5. Review and revise, one change per round, and say what stays: `/skill mra-visual-posts revise <what is wrong>`. If ChatGPT offers two images, pick one first. If the chat drifts, start a new one with the best version as the main reference.
+6. Carousels: find the style first, then lock it ("Do it in this style exactly"). If ChatGPT drops the content when the style changes, put the real content back.
+7. Final checks: `/skill mra-visual-posts check <folder> <kind> [date]` verifies size, slide count and file naming. `review` asks Claude Code to look at the images against the checklist. The rest is yours at 100% zoom: spelling, prices and sources, brand, footer, and for carousels swipe through all slides on your phone.
+8. Save as 2026-10-09_khas-land-check.png (date and topic) and log it in the content calendar. If only a few words are wrong, fix the text in Canva or Figma instead of regenerating.

@@ -1,0 +1,9 @@
+{
+  "name": "mra-website-manager",
+  "version": 1,
+  "desc": "MRA website: one focused improvement a day to mrarealestatebd.com, staged and audited. Laptop only: zerobrain reminds.",
+  "kind": "laptop",
+  "phrases": ["website manager"],
+  "directive": "Time for the website manager. On your laptop, in Claude desktop, run: \"Use the mra-website-manager skill.\" Start early so the run does not cross midnight.",
+  "schedule": { "days": "daily", "time": "15:00", "tz_offset_minutes": 360, "not_before": "15:00", "catchup_minutes": 30 }
+}

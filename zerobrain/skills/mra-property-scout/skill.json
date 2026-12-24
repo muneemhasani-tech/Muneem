@@ -1,0 +1,10 @@
+{
+  "name": "mra-property-scout",
+  "version": 1,
+  "desc": "MRA daily property scout: new for-sale flats, plots, katha land and houses in 7 Dhaka areas, no repeats. Runs in Claude Code.",
+  "kind": "claude",
+  "phrases": ["run the scout", "property scout"],
+  "directive": "Use the mra-property-scout skill.",
+  "workspace_env": "MRA_WORKSPACE",
+  "schedule": { "days": "daily", "time": "16:04", "tz_offset_minutes": 360, "not_before": "15:00", "catchup_minutes": 30 }
+}
