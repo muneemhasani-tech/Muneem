@@ -80,6 +80,10 @@ fn stub(root: &Path, name: &str, body: &str) -> PathBuf {
 const COMPLETE: &str = r#"sed -i 's/Status: IN_PROGRESS/Status: COMPLETED/; s/^- \*\*Result:\*\* .*/- **Result:** stub done/' "$AGENT_MEMORY_PATH"; echo '{"result":"ok"}'"#;
 
 fn setup(headless: bool, claude_body: &str, timeout: u64) -> Env {
+    setup_with(headless, claude_body, timeout, &[])
+}
+
+fn setup_with(headless: bool, claude_body: &str, timeout: u64, extra: &[(&str, &str)]) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let ws = root.join("ws");
@@ -107,6 +111,9 @@ fn setup(headless: bool, claude_body: &str, timeout: u64) -> Env {
     m.insert("DEFAULT_WORKSPACE".into(), ws.display().to_string());
     m.insert("CLAUDE_WORKSPACE_ALLOWLIST".into(), ws.display().to_string());
     m.insert("CLAUDE_TIMEOUT_SECS".into(), timeout.to_string());
+    for (k, v) in extra {
+        m.insert((*k).into(), (*v).into());
+    }
     let cfg = Arc::new(Config::from_map(&m).unwrap());
     let bridge = Arc::new(FsBridge::new(&mem).unwrap());
     let sched = Arc::new(Scheduler::load(&data, 0, 10).unwrap());
@@ -454,10 +461,10 @@ async fn headless_prompt_pins_single_task_and_passes_expected_flags() {
     let dump = std::fs::read_to_string(e.ws.join("argdump")).unwrap();
     assert!(dump.contains(&format!("You were invoked for {id} ONLY")), "{dump}");
     assert!(dump.contains("hello world"), "verbatim directive");
-    for flag in ["-p", "--append-system-prompt", "--allowedTools", "Edit,Write,Bash,Read", "--add-dir", "--output-format", "json"] {
+    for flag in ["-p", "--append-system-prompt", "--allowedTools", "Edit,Write,Bash,Read,Agent", "--add-dir", "--output-format", "json"] {
         assert!(dump.lines().any(|l| l == flag), "missing {flag}");
     }
-    // --add-dir is the memory dir only, which holds no .env/state.json
+    // --add-dir is the memory dir and this task's own artifacts folder, which hold no .env/state.json
     let mem_dir = e.mem.parent().unwrap().display().to_string();
     assert!(dump.lines().any(|l| l == mem_dir));
 }
@@ -609,4 +616,163 @@ async fn remember_usage_and_context_flow_through_the_daemon() {
     e.daemon.handle_forwarded().await;
     let ctx = e.daemon.context_for("anything");
     assert!(ctx.contains("forwarded_refused") && !ctx.contains("secret-looking"), "{ctx}");
+}
+
+#[tokio::test]
+async fn headless_run_gets_sub_agents_a_private_artifacts_folder_and_no_secrets() {
+    let body = r#"for a in "$@"; do printf '%s\n' "$a"; done > args.txt; printf '%s|%s|%s|%s' "$AGENT_ARTIFACT_DIR" "$CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH" "$CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" "$LLM_API_KEY" > env.txt; exit 0"#;
+    let e = setup_with(true, body, 30, &[("SWARM_MAX_AGENTS", "3")]);
+    let id = e.daemon.delegate("compare three CRMs").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let args = std::fs::read_to_string(e.ws.join("args.txt")).unwrap();
+    let lines: Vec<&str> = args.lines().collect();
+    let after = |flag: &str| lines.iter().position(|l| *l == flag).map(|i| lines[i + 1]).unwrap_or("");
+    let agents: serde_json::Value = serde_json::from_str(after("--agents")).expect("--agents JSON");
+    assert!(agents.get("researcher").is_some() && agents.get("gatherer").is_some() && agents.get("checker").is_some());
+    assert!(after("--allowedTools").ends_with(",Agent"), "the lead may start sub-agents");
+    assert!(args.contains("Never more than 3"), "playbook with the cap is in the system prompt");
+    let env = std::fs::read_to_string(e.ws.join("env.txt")).unwrap();
+    let parts: Vec<&str> = env.split('|').collect();
+    assert!(parts[0].ends_with(&format!("artifacts/{id}")), "{env}");
+    assert!(Path::new(parts[0]).join("routines").is_dir());
+    assert_eq!(parts[1], "1", "sub-agents cannot spawn more");
+    assert_eq!(parts[2], "3");
+    assert_eq!(parts[3], "", "the LLM key never reaches Claude");
+}
+
+#[tokio::test]
+async fn swarm_off_runs_claude_exactly_as_before() {
+    let body = r#"for a in "$@"; do printf '%s\n' "$a"; done > args.txt; exit 0"#;
+    let e = setup_with(true, body, 30, &[("SWARM", "off")]);
+    let id = e.daemon.delegate("fix the typo").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let args = std::fs::read_to_string(e.ws.join("args.txt")).unwrap();
+    assert!(!args.contains("--agents") && !args.contains(",Agent") && !args.contains("Splitting work"));
+}
+
+#[tokio::test]
+async fn code_map_is_handed_to_claude_only_when_on_and_the_folder_is_indexed() {
+    let rec = r#"printf '%s\n' "$@" > "$(dirname "$0")/claude-args"; "#.to_string() + COMPLETE;
+    // a stand-in for codegraph that records how it was called
+    let dir = tempfile::tempdir().unwrap();
+    let cg = stub(dir.path(), "codegraph", r#"echo "$@" >> "$(dirname "$0")/cg-calls""#);
+    let e = setup_with(true, &rec, 30, &[("CODEGRAPH", "on"), ("CODEGRAPH_BIN", cg.to_str().unwrap())]);
+    std::fs::create_dir_all(e.ws.join(".codegraph")).unwrap();
+    e.daemon.handle_text("/code tidy the reminders code").await;
+    let id = only_task_id(&e.bridge);
+    e.daemon.process().await.unwrap();
+    wait_terminal(&e.bridge, &id).await;
+    assert_eq!(status_of(&e.bridge, &id), Status::Completed);
+    let args = std::fs::read_to_string(e.root.join("claude-args")).unwrap();
+    assert!(args.contains("--mcp-config"), "{args}");
+    assert!(args.contains("\"--no-telemetry\""), "{args}");
+    assert!(args.contains("mcp__codegraph"), "{args}");
+    assert!(args.contains("codegraph_explore"), "the job is told to ask the map first: {args}");
+    let calls = std::fs::read_to_string(dir.path().join("cg-calls")).unwrap();
+    assert!(calls.starts_with("sync "), "the map is refreshed before the job: {calls}");
+
+    // without an index the job runs exactly as before
+    let e2 = setup_with(true, &rec, 30, &[("CODEGRAPH", "on"), ("CODEGRAPH_BIN", cg.to_str().unwrap())]);
+    e2.daemon.handle_text("/code tidy the reminders code").await;
+    let id2 = only_task_id(&e2.bridge);
+    e2.daemon.process().await.unwrap();
+    wait_terminal(&e2.bridge, &id2).await;
+    let args2 = std::fs::read_to_string(e2.root.join("claude-args")).unwrap();
+    assert!(!args2.contains("--mcp-config") && !args2.contains("mcp__codegraph"), "{args2}");
+}
+
+// ---- jobs that run as another user: what they leave behind is ended by RUNNER_REAP_BIN (deploy/zb-runner-kill) ----
+fn alive(pid: &str) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists() && !std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z"))
+}
+fn reaper() -> String {
+    format!("{}/deploy/zb-runner-kill", env!("CARGO_MANIFEST_DIR"))
+}
+// the pause lets the child reach its own session before the job ends (else the group kill catches it first)
+const DETACHED: &str = "setsid sleep 300 >/dev/null 2>&1 < /dev/null &\necho $! > bg.pid\nsleep 0.5";
+
+#[tokio::test]
+async fn a_detached_child_survives_without_the_reaper() {
+    // why the reaper exists: killing the process group misses a child in its own session
+    let e = setup(true, &format!("{DETACHED}\nexit 0"), 30);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let survived = alive(&pid);
+    let _ = std::process::Command::new("kill").args(["-KILL", &pid]).status();
+    assert!(survived, "expected the detached child {pid} to outlive a group kill");
+}
+
+#[tokio::test]
+async fn the_reaper_ends_a_detached_child_after_a_normal_exit() {
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nexit 0"), 30, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!alive(&pid), "detached child {pid} survived the reaper");
+}
+
+#[tokio::test]
+async fn the_reaper_ends_a_detached_child_on_timeout() {
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nsleep 30"), 1, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    assert!(result_of(&e.bridge, &id).contains("timed out"), "{}", result_of(&e.bridge, &id));
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!alive(&pid), "detached child {pid} survived a timeout");
+}
+
+#[tokio::test]
+async fn the_reaper_ends_a_detached_child_on_stop() {
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nsleep 30"), 30, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    let stop = async {
+        // stop once the job is running (under a loaded test run it may take a moment to start)
+        let mut stopped = false;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if e.ws.join("bg.pid").exists() && e.daemon.executor.stop_running() {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "the job never started: {}", result_of(&e.bridge, &id));
+    };
+    let (ran, _) = tokio::join!(e.daemon.executor.run_claude(&id), stop);
+    ran.unwrap();
+    assert!(result_of(&e.bridge, &id).contains("stopped"), "{}", result_of(&e.bridge, &id));
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!alive(&pid), "detached child {pid} survived /stop");
+}
+
+#[tokio::test]
+async fn the_reaper_leaves_other_jobs_alone() {
+    // a process of another job (different tag, own session) is not touched
+    let other = std::process::Command::new("setsid").args(["sleep", "300"]).env("ZB_JOB", "1-1").spawn().unwrap();
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nexit 0"), 30, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let other_pid = other.id().to_string();
+    let still = alive(&other_pid);
+    let _ = std::process::Command::new("kill").args(["-KILL", &other_pid]).status();
+    assert!(still, "the reaper ended another job's process");
+}
+
+#[test]
+fn job_tags_are_unique_even_when_started_together() {
+    let all: Vec<String> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..2000).map(|_| zerobrain::executor::job_tag()).collect::<Vec<_>>()))
+        .flat_map(|h| h.join().unwrap())
+        .collect();
+    let set: std::collections::HashSet<&String> = all.iter().collect();
+    assert_eq!(set.len(), all.len());
 }

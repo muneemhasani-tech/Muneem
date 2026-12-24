@@ -16,7 +16,15 @@ pub struct Budgets {
 
 impl Default for Budgets {
     fn default() -> Self {
-        Budgets { persistent: 800, semantic: 800, summary: 300, episodic: 400, cap: 2500 }
+        Budgets { persistent: 1200, semantic: 800, summary: 300, episodic: 400, cap: 2900 }
+    }
+}
+
+impl Budgets {
+    /// Small preload for recall-on-demand: the stable owner context stays whole (it is the cached prefix), the
+    /// query-dependent parts shrink, and the model fetches more with `memory_recall` only when it needs it.
+    pub fn lean() -> Self {
+        Budgets { persistent: 1200, semantic: 250, summary: 150, episodic: 200, cap: 1700 }
     }
 }
 
@@ -39,6 +47,26 @@ pub fn clip_tokens(s: &str, max_tokens: usize) -> String {
         _ => cut,
     };
     format!("{cut}\n…[clipped]")
+}
+
+/// The `## Persistent Context` section of AGENT_MEMORY.md: from its heading line to the next `## ` heading.
+/// Only a line that is the heading counts: the file's intro mentions "`## Persistent Context`" in running text,
+/// and taking that mention as the start once left the real section (and every owner fact in it) out of the prompt.
+pub fn persistent_section(text: &str) -> Option<&str> {
+    let mut start = None;
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        let l = line.trim_end();
+        if start.is_none() {
+            if l == "## Persistent Context" {
+                start = Some(pos);
+            }
+        } else if l.starts_with("## ") {
+            return Some(&text[start?..pos]);
+        }
+        pos += line.len();
+    }
+    start.map(|a| &text[a..])
 }
 
 pub fn assemble_at(store: &MemoryStore, now: DateTime<Utc>, persistent: &str, query: &str, b: &Budgets) -> Assembled {
@@ -75,6 +103,14 @@ mod tests {
     use chrono::TimeZone;
 
     #[test]
+    fn lean_preload_keeps_the_owner_context_and_shrinks_the_rest() {
+        let (l, d) = (Budgets::lean(), Budgets::default());
+        assert_eq!(l.persistent, d.persistent, "the cached prefix must not change size");
+        assert!(l.semantic < d.semantic && l.summary < d.summary && l.episodic < d.episodic);
+        assert!(l.cap <= d.cap * 6 / 10);
+    }
+
+    #[test]
     fn sections_are_budgeted_ordered_stable_first_and_capped() {
         let d = tempfile::tempdir().unwrap();
         let s = MemoryStore::open(d.path(), 0, vec![]);
@@ -109,5 +145,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = MemoryStore::open(d.path(), 0, vec![]);
         assert_eq!(assemble_at(&s, Utc::now(), "", "anything", &Budgets::default()).text, "");
+    }
+
+    #[test]
+    fn the_persistent_section_starts_at_its_heading_not_a_mention() {
+        let t = "# Agent Memory\nEdit `## Persistent Context` freely.\n\n## Persistent Context\n- Purbachal ~76 lakh/katha\n\n## Resonance Order Queue\n- task\n";
+        let p = super::persistent_section(t).unwrap();
+        assert!(p.starts_with("## Persistent Context\n") && p.contains("76 lakh") && !p.contains("Resonance"), "{p}");
+        assert!(super::persistent_section("no section here").is_none());
+        assert!(super::persistent_section("## Persistent Context\nlast").unwrap().ends_with("last"));
     }
 }

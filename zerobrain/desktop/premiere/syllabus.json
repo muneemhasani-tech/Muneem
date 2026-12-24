@@ -1,0 +1,138 @@
+{
+ "version": 1,
+ "pass": 90,
+ "about": "Video lessons for ZeroBrain. Each answer is one of Claude's finished Premiere edits; ZeroBrain practises on a copy of the same raw footage until its timeline scores 90 or more against Claude's. No model is used while it practises.",
+ "lessons": [
+  {
+   "id": "v01-read",
+   "title": "Read the project and timeline back",
+   "skill": "Connect to Premiere, list sequences, read a timeline page by page without changing anything.",
+   "tools_claude_used": [
+    "get_project_info",
+    "get_sequence_structure"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v02-pauses",
+   "title": "Tighten long pauses",
+   "skill": "Shorten silences to the length Claude chose, keeping every word.",
+   "tools_claude_used": [
+    "get_clip_transcript_uxp",
+    "plan_pause_tightening"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v03-fillers",
+   "title": "Cut filler words and repeated takes",
+   "skill": "Remove um, uh and the takes Claude threw away, keeping the take Claude kept.",
+   "tools_claude_used": [
+    "plan_filler_word_removal",
+    "detect_repeated_takes"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v04-captions",
+   "title": "Captions in MRA's reel style",
+   "skill": "Word-grouped 9:16 captions at Claude's line length and position, inside the safe zone.",
+   "tools_claude_used": [
+    "plan_captions",
+    "check_caption_safe_zone",
+    "create_caption_track",
+    "add_caption_graphics"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v05-zooms",
+   "title": "Punch-in zooms on key words",
+   "skill": "Zoom in on the same emphasis words with Claude's size, hold and cooldown.",
+   "tools_claude_used": [
+    "plan_emphasis_zoom_keyframes",
+    "add_keyframe"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v06-broll",
+   "title": "B-roll over the talking head",
+   "skill": "Lay property shots on the upper video track where Claude put them.",
+   "tools_claude_used": [
+    "add_markers_batch",
+    "overwrite_clip",
+    "add_to_timeline"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v07-music",
+   "title": "Music bed and ducking",
+   "skill": "Music under the voice at Claude's level, ducked while he speaks.",
+   "tools_claude_used": [
+    "add_to_timeline",
+    "add_keyframe"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v08-titles",
+   "title": "Hook text and MRA end card",
+   "skill": "The opening hook title and the MRA end card, with Claude's text, timing and place.",
+   "tools_claude_used": [
+    "add_title",
+    "import_mogrt"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v09-deliver",
+   "title": "Reframe and export for Reels and Shorts",
+   "skill": "Make the 9:16 version and export it with Claude's preset and file name.",
+   "tools_claude_used": [
+    "auto_reframe_sequence",
+    "plan_platform_delivery_matrix",
+    "export_sequence"
+   ],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  },
+  {
+   "id": "v10-full",
+   "title": "The whole MRA reel, raw to export",
+   "skill": "Every step above in one run, scored against Claude's finished reel.",
+   "tools_claude_used": [],
+   "recipe": null,
+   "raw": "",
+   "claude_edit": "",
+   "trace": null
+  }
+ ]
+}

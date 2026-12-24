@@ -29,6 +29,39 @@ pub struct Incoming {
     pub media: Option<String>,
     /// callback_query id when the owner pressed an inline button.
     pub callback: Option<String>,
+    /// A sound file that came with the message (voice, audio, or a document that is audio), or with the message
+    /// it replies to, so "/notes" sent as a reply to a recording works too. Used only by meeting notes.
+    pub file: Option<FileRef>,
+}
+
+/// A file the owner sent, as Telegram describes it (the bytes are fetched only when needed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileRef {
+    pub id: String,
+    /// "voice", "audio" or "document"
+    pub kind: String,
+    pub name: Option<String>,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+}
+
+/// The sound file in one message, if any. A document counts only when its type or name says it is audio.
+pub fn audio_file(m: &Value) -> Option<FileRef> {
+    for kind in ["voice", "audio", "document"] {
+        let Some(f) = m.get(kind) else { continue };
+        let id = f.get("file_id").and_then(Value::as_str).unwrap_or("").to_string();
+        let name = f.get("file_name").and_then(Value::as_str).map(String::from);
+        let mime = f.get("mime_type").and_then(Value::as_str).map(String::from);
+        let audio_name = name.as_deref().is_some_and(|n| {
+            let l = n.to_lowercase();
+            [".wav", ".mp3", ".m4a", ".ogg", ".oga", ".opus", ".flac", ".aac", ".webm", ".amr", ".3gp"].iter().any(|x| l.ends_with(x))
+        });
+        if id.is_empty() || kind == "document" && !mime.as_deref().is_some_and(|t| t.starts_with("audio/")) && !audio_name {
+            continue;
+        }
+        return Some(FileRef { id, kind: kind.into(), name, mime, size: f.get("file_size").and_then(Value::as_u64) });
+    }
+    None
 }
 
 pub const MEDIA_KEYS: &[&str] = &["voice", "audio", "photo", "document", "video", "video_note", "animation", "sticker", "location", "venue", "contact", "poll"];
@@ -55,7 +88,7 @@ pub fn extract(update: &Value, user_id: i64) -> Option<Incoming> {
         }
         let text = cq.get("data").and_then(Value::as_str).unwrap_or("").to_string();
         let id = cq.get("id").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-        return Some(Incoming { text, forwarded: false, edited: false, media: None, callback: Some(id) });
+        return Some(Incoming { text, forwarded: false, edited: false, media: None, callback: Some(id), file: None });
     }
     let (m, edited) = match update.get("message") {
         Some(m) => (m, false),
@@ -72,7 +105,8 @@ pub fn extract(update: &Value, user_id: i64) -> Option<Incoming> {
     let forwarded = ["forward_origin", "forward_from", "forward_date", "forward_from_chat", "forward_sender_name", "is_automatic_forward"]
         .iter()
         .any(|k| m.get(*k).is_some());
-    Some(Incoming { text, forwarded, edited, media, callback: None })
+    let file = audio_file(m).or_else(|| m.get("reply_to_message").and_then(audio_file));
+    Some(Incoming { text, forwarded, edited, media, callback: None, file })
 }
 
 /// How an attachment kind reads in a sentence ("voice" -> "voice note").
@@ -144,9 +178,10 @@ impl Telegram {
 
     /// The brain's heartbeat to the Worker (proves zerobrain itself, not just its poller, is alive). Returns the
     /// cloud's own replies with an id above `after`, so the laptop's memory has the whole conversation.
-    pub async fn heartbeat(&self, after: i64) -> Result<Vec<Value>> {
+    /// The cloud's replies since `after`, and whether the owner tapped 🎓 Claude teach since the last beat.
+    pub async fn heartbeat(&self, after: i64) -> Result<(Vec<Value>, bool)> {
         if !self.via_edge() {
-            return Ok(vec![]);
+            return Ok((vec![], false));
         }
         let v: Value = self
             .with_key(self.http.post(format!("{}/heartbeat", self.poll_base)))
@@ -161,7 +196,7 @@ impl Telegram {
         if v["ok"] != true {
             return Err(anyhow!("edge heartbeat refused: {}", v["description"]));
         }
-        Ok(v["log"].as_array().cloned().unwrap_or_default())
+        Ok((v["log"].as_array().cloned().unwrap_or_default(), v["teach"] == true))
     }
 
     /// Stops the spinner on an inline button the owner pressed (best effort).
@@ -191,33 +226,124 @@ impl Telegram {
 
 impl Telegram {
     async fn post_message(&self, body: Value) -> Result<(reqwest::StatusCode, String)> {
-        let r = self
-            .http
-            .post(format!("{}/sendMessage", self.base))
-            .timeout(Duration::from_secs(30))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| anyhow!("telegram send failed: {}", e.without_url()))?;
-        let st = r.status();
-        let text = if st.is_success() { String::new() } else { r.text().await.unwrap_or_default() };
-        Ok((st, text))
+        let mut attempt = 0;
+        loop {
+            let r = self
+                .http
+                .post(format!("{}/sendMessage", self.base))
+                .timeout(Duration::from_secs(30))
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| anyhow!("telegram send failed: {}", e.without_url()))?;
+            let st = r.status();
+            let text = if st.is_success() { String::new() } else { r.text().await.unwrap_or_default() };
+            // Telegram's flood control: wait as long as it asks (up to 30 s), at most twice, instead of losing the reply
+            match flood_wait(st.as_u16(), &text) {
+                Some(secs) if attempt < 2 => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(secs)).await;
+                }
+                _ => return Ok((st, text)),
+            }
+        }
     }
 }
 
-#[async_trait]
-impl Notifier for Telegram {
-    async fn send(&self, text: &str) -> Result<()> {
+/// Seconds to wait before sending again, when Telegram answered 429 with a `retry_after` of at most 30 s.
+pub fn flood_wait(status: u16, body: &str) -> Option<u64> {
+    if status != 429 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(body).ok()?;
+    let secs = v.pointer("/parameters/retry_after").and_then(Value::as_u64).unwrap_or(1);
+    (secs <= 30).then_some(secs.max(1))
+}
+
+/// The ids of approval prompts in a message: only the two lines zerobrain itself writes
+/// ("/approve ID | /deny ID" and "/approve ID to run exactly this, or /deny ID."), at most 5.
+pub fn approval_ids(text: &str) -> Vec<String> {
+    let ok = |id: &str| !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let mut ids: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let l = line.trim();
+        let id = if let Some(rest) = l.strip_prefix("/approve ") {
+            let id = rest.split_whitespace().next().unwrap_or("");
+            let agent_form = rest == format!("{id} | /deny {id}");
+            let task_form = rest == format!("{id} to run exactly this, or /deny {id}.");
+            if agent_form || task_form { id } else { "" }
+        } else if l.contains("to run exactly this, or /deny ") {
+            // review_text puts the line after a blank line inside a longer message
+            let after = l.split("/approve ").nth(1).unwrap_or("");
+            let id = after.split_whitespace().next().unwrap_or("");
+            if after == format!("{id} to run exactly this, or /deny {id}.") { id } else { "" }
+        } else {
+            ""
+        };
+        if ok(id) && !ids.iter().any(|x| x == id) && ids.len() < 5 {
+            ids.push(id.to_string());
+        }
+    }
+    ids
+}
+
+/// Approve / Deny buttons for the approval prompts in `text`. A press arrives as the owner's own
+/// "/approve ID" (callback data), so it goes through exactly the same checks as a typed command.
+pub fn approval_keyboard(text: &str) -> Option<Value> {
+    let ids = approval_ids(text);
+    if ids.is_empty() {
+        return None;
+    }
+    let one = ids.len() == 1;
+    let rows: Vec<Value> = ids
+        .iter()
+        .map(|id| {
+            let (a, d) = if one { ("Approve".to_string(), "Deny".to_string()) } else { (format!("Approve {id}"), format!("Deny {id}")) };
+            json!([{"text": a, "callback_data": format!("/approve {id}")}, {"text": d, "callback_data": format!("/deny {id}")}])
+        })
+        .collect();
+    Some(json!({ "inline_keyboard": rows }))
+}
+
+/// 👍 / 👎 under a finished job of the owner's ("✅ TASK-… COMPLETED"), so rating it is one tap. A press
+/// arrives as "/good TASK-…" or "/bad TASK-…": a person's verdict on the engine that ran the job.
+pub fn rating_keyboard(text: &str) -> Option<Value> {
+    let first = text.lines().next()?;
+    let mut w = first.split(' ');
+    let (icon, id, status) = (w.next()?, w.next()?, w.next()?);
+    let ok_id = id.starts_with("TASK-") && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if w.next().is_some() || !matches!((icon, status), ("✅", "COMPLETED") | ("❌", "FAILED")) || !ok_id {
+        return None;
+    }
+    Some(json!({ "inline_keyboard": [[
+        {"text": "👍 Good", "callback_data": format!("/good {id}")},
+        {"text": "👎 Not right", "callback_data": format!("/bad {id}")}
+    ]] }))
+}
+
+impl Telegram {
+    /// Sends `text` in parts; `keyboard` goes under the last part, after the whole message was read.
+    async fn send_parts(&self, text: &str, keyboard: Option<Value>) -> Result<()> {
         // 3500 leaves room for the tags the formatting adds (Telegram's limit is 4096)
-        for part in split_message(text, 3500) {
+        let parts = split_message(text, 3500);
+        let last = parts.len().saturating_sub(1);
+        for (i, part) in parts.into_iter().enumerate() {
             let html = crate::tgformat::to_html(&part);
-            let r = self.post_message(json!({"chat_id": self.chat_id, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true})).await?;
+            let mut body = json!({"chat_id": self.chat_id, "text": html, "parse_mode": "HTML", "disable_web_page_preview": true});
+            if let (true, Some(k)) = (i == last, &keyboard) {
+                body["reply_markup"] = crate::tgformat::look_markup(k);
+            }
+            let r = self.post_message(body.clone()).await?;
             if r.0.is_success() {
                 continue;
             }
             // Telegram refused the formatting: send the same words without marks rather than fail
             if r.0.as_u16() == 400 && r.1.contains("parse entities") {
-                let p = self.post_message(json!({"chat_id": self.chat_id, "text": crate::tgformat::plain(&part), "disable_web_page_preview": true})).await?;
+                let mut plain = json!({"chat_id": self.chat_id, "text": crate::tgformat::plain(&part), "disable_web_page_preview": true});
+                if let Some(m) = body.get("reply_markup") {
+                    plain["reply_markup"] = m.clone();
+                }
+                let p = self.post_message(plain).await?;
                 if p.0.is_success() {
                     continue;
                 }
@@ -229,9 +355,120 @@ impl Notifier for Telegram {
     }
 }
 
+/// Telegram lets a bot download files of at most 20 MB.
+pub const MAX_DOWNLOAD_BYTES: u64 = 20 * 1024 * 1024;
+
+#[async_trait]
+impl Notifier for Telegram {
+    async fn send(&self, text: &str) -> Result<()> {
+        self.send_parts(text, approval_keyboard(text).or_else(|| rating_keyboard(text))).await
+    }
+
+    async fn send_with_buttons(&self, text: &str, keyboard: &Value) -> Result<()> {
+        self.send_parts(text, Some(keyboard.clone())).await
+    }
+
+    async fn send_file(&self, path: &std::path::Path, caption: &str) -> Result<()> {
+        let bytes = tokio::fs::read(path).await.map_err(|e| anyhow!("could not read {}: {e}", path.display()))?;
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("notes.md").to_string();
+        let boundary = crate::meetings::boundary();
+        let chat = self.chat_id.to_string();
+        let cap: String = caption.chars().take(1000).collect();
+        let body = crate::meetings::multipart(&boundary, &[("chat_id", &chat), ("caption", &cap)], ("document", &name, "text/markdown", &bytes));
+        let r = self
+            .http
+            .post(format!("{}/sendDocument", self.base))
+            .timeout(Duration::from_secs(60))
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram file send failed: {}", e.without_url()))?;
+        if !r.status().is_success() {
+            return Err(anyhow!("telegram file send HTTP {}", r.status()));
+        }
+        Ok(())
+    }
+
+    async fn download(&self, file_id: &str, dest: &std::path::Path) -> Result<u64> {
+        let v: Value = self
+            .http
+            .post(format!("{}/getFile", self.base))
+            .timeout(Duration::from_secs(30))
+            .json(&json!({ "file_id": file_id }))
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram getFile failed: {}", e.without_url()))?
+            .json()
+            .await
+            .map_err(|e| anyhow!("telegram getFile bad body: {}", e.without_url()))?;
+        if v["ok"] != true {
+            // the usual reason: over the 20 MB a bot may download
+            return Err(anyhow!("Telegram would not hand over the file ({})", v["description"].as_str().unwrap_or("no reason given")));
+        }
+        let path = v.pointer("/result/file_path").and_then(Value::as_str).ok_or_else(|| anyhow!("Telegram gave no file path"))?;
+        let file_base = self.base.replacen("/bot", "/file/bot", 1);
+        let bytes = self
+            .http
+            .get(format!("{file_base}/{path}"))
+            .timeout(Duration::from_secs(300))
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram file download failed: {}", e.without_url()))?
+            .error_for_status()
+            .map_err(|e| anyhow!("telegram file download failed: {}", e.without_url()))?
+            .bytes()
+            .await
+            .map_err(|e| anyhow!("telegram file download cut off: {}", e.without_url()))?;
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(dest, &bytes)?;
+        Ok(bytes.len() as u64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flood_control_waits_only_when_telegram_asks_briefly() {
+        assert_eq!(flood_wait(429, r#"{"ok":false,"error_code":429,"parameters":{"retry_after":5}}"#), Some(5));
+        assert_eq!(flood_wait(429, r#"{"ok":false,"parameters":{"retry_after":0}}"#), Some(1));
+        assert_eq!(flood_wait(429, r#"{"ok":false,"parameters":{"retry_after":600}}"#), None, "a long ban is not waited out");
+        assert_eq!(flood_wait(400, r#"{"ok":false}"#), None);
+        assert_eq!(flood_wait(429, "not json"), None);
+    }
+
+    #[test]
+    fn approval_prompts_get_buttons() {
+        let agent = "Sure, I'll send it.\n⏳ needs your approval: email_send {\"to\":\"sam\"}\n/approve CAP-4 | /deny CAP-4";
+        let k = approval_keyboard(agent).unwrap();
+        assert_eq!(k["inline_keyboard"][0][0]["callback_data"], "/approve CAP-4");
+        assert_eq!(k["inline_keyboard"][0][1]["callback_data"], "/deny CAP-4");
+        assert_eq!(k["inline_keyboard"][0][0]["text"], "Approve");
+        let task = "🔐 why (T-12):\nWorkspace: x\n\n/approve T-12 to run exactly this, or /deny T-12.";
+        assert_eq!(approval_ids(task), vec!["T-12"]);
+        let two = format!("{agent}\n⏳ needs your approval: computer_run {{}}\n/approve CAP-5 | /deny CAP-5");
+        let k = approval_keyboard(&two).unwrap();
+        assert_eq!(k["inline_keyboard"].as_array().unwrap().len(), 2);
+        assert_eq!(k["inline_keyboard"][1][0]["text"], "Approve CAP-5");
+    }
+
+    #[test]
+    fn other_mentions_of_approve_get_no_buttons() {
+        assert!(approval_keyboard("Reply /approve CAP-1 when ready").is_none());
+        assert!(approval_keyboard("/approve CAP-1 | /deny CAP-2").is_none(), "mismatched ids");
+        assert!(approval_keyboard("/approve CAP-1; rm -rf | /deny CAP-1; rm -rf").is_none());
+        assert!(approval_keyboard("no approvals here").is_none());
+        let k = rating_keyboard("✅ TASK-20261224-100000 COMPLETED\nfixed the test").unwrap();
+        assert_eq!(k["inline_keyboard"][0][0]["callback_data"], "/good TASK-20261224-100000");
+        assert_eq!(k["inline_keyboard"][0][1]["callback_data"], "/bad TASK-20261224-100000");
+        assert!(rating_keyboard("❌ TASK-20261224-100000 FAILED\nx").is_some());
+        assert!(rating_keyboard("✅ [from Claude, not one of your requests] TASK-20261224-100000 COMPLETED").is_none(), "only his own jobs");
+        assert!(rating_keyboard("✅ TASK-1;rm COMPLETED").is_none());
+    }
 
     fn upd(from: i64, chat_id: i64, ty: &str, text: Option<&str>) -> Value {
         let mut m = json!({"from":{"id":from},"chat":{"id":chat_id,"type":ty}});
@@ -299,6 +536,24 @@ mod tests {
         let mut s = upd(7, 7, "private", None);
         s["message"]["voice"] = json!({});
         assert!(extract(&s, 42).is_none(), "stranger's voice note");
+    }
+
+    #[test]
+    fn audio_files_and_replies_to_them_are_picked_up() {
+        let mut v = upd(42, 42, "private", None);
+        v["message"]["voice"] = json!({"file_id": "V1", "file_size": 1200, "mime_type": "audio/ogg"});
+        v["message"]["caption"] = json!("notes");
+        let f = extract(&v, 42).unwrap().file.unwrap();
+        assert_eq!((f.id.as_str(), f.kind.as_str(), f.size), ("V1", "voice", Some(1200)));
+        let mut d = upd(42, 42, "private", None);
+        d["message"]["document"] = json!({"file_id": "D1", "file_name": "call.m4a"});
+        assert_eq!(extract(&d, 42).unwrap().file.unwrap().id, "D1");
+        let mut pdf = upd(42, 42, "private", None);
+        pdf["message"]["document"] = json!({"file_id": "P1", "file_name": "deck.pdf", "mime_type": "application/pdf"});
+        assert!(extract(&pdf, 42).unwrap().file.is_none(), "a PDF is not a recording");
+        let mut r = upd(42, 42, "private", Some("/notes"));
+        r["message"]["reply_to_message"] = json!({"audio": {"file_id": "A1", "file_name": "x.mp3"}});
+        assert_eq!(extract(&r, 42).unwrap().file.unwrap().id, "A1", "/notes as a reply to a recording");
     }
 
     #[test]

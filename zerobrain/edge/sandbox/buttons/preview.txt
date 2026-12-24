@@ -1,0 +1,104 @@
+ZeroBrain, all by tapping (sandbox preview)
+
+== Home (always at the bottom of the chat) ==
+Tap what you need. You can also just type or send a voice note.
+[ 📅 My day ]    [ 🏠 Property ]  [ 🛠 Jobs ]     
+[ 📣 Social ]    [ 🧑‍💼 Hiring ] [ 🧠 Memory ]   
+[ 🎙 Meetings ]  [ 💻 Laptop ]    [ ☰ Everything ]
+
+== 📅 My day ==
+📅 Your day. Tap one.
+[ Today ]                   [ Tomorrow ]               
+[ This week ]               [ My reminders ]           
+[ New reminder ]            [ Morning brief now ]      
+[ Morning brief on or off ] [ Link my calendar ]       
+[ ⌂ Home ]                 
+
+== 🏠 Property ==
+🏠 Property. Tap one.
+[ Registration cost ]  [ Loan payment ]      
+[ Rent or buy ]        [ Rental income ]     
+[ Price per sqft ]     [ MRA fee ]           
+[ Check land records ] [ Plot report ]       
+[ Papers needed ]      [ Katha to sqft ]     
+[ Write a listing ]    [ Plan site visits ]  
+[ Nearby places ]      [ Saved places ]      
+[ 3D tours ]          
+[ ⌂ Home ]            
+
+== 🛠 Jobs ==
+🛠 Jobs I do for you. Tap one.
+[ New job ]         [ My jobs ]        
+[ Ask Claude Code ] [ Recent tasks ]   
+[ Schedules ]       [ Skills ]         
+[ Stop everything ] [ Start again ]    
+[ ⌂ Home ]         
+
+== 📣 Social ==
+📣 Social media. Tap one.
+[ Schedule a post ]   [ Post queue ]       
+[ Post ideas ]        [ Instagram replies ]
+[ Instagram leads ]   [ Video edits ]      
+[ ⌂ Home ]           
+
+== 🧑‍💼 Hiring ==
+🧑‍💼 Hiring. Tap one.
+[ Hiring ]         [ Open a role ]   
+[ New applicants ]
+[ ⌂ Home ]        
+
+== 🧠 Memory ==
+🧠 What I remember. Tap one.
+[ Search my notes ]        [ What you know about me ]
+[ Remember this ]          [ Forget something ]      
+[ My ventures ]            [ Tidy my notes ]         
+[ Good answer ]            [ Wrong answer ]          
+[ Correct me ]             [ What I learned ]        
+[ Undo last lesson ]       [ Test questions ]        
+[ ⌂ Home ]                
+
+== 🎙 Meetings ==
+🎙 Meetings. Tap one.
+[ Recent meetings ]        [ Notes from a recording ]
+[ Recording notice ]      
+[ ⌂ Home ]                
+
+== 💻 Laptop ==
+💻 Your laptop. Tap one.
+[ Is my laptop on? ]  [ Usage ]            
+[ AI engines ]        [ Laptop alerts ]    
+[ Teach now ]         [ What I'm learning ]
+[ ⌂ Home ]           
+
+== A job with questions: Registration cost ==
+What is being sold?
+[ Flat from a developer ] [ Flat, resale ]         
+[ Land, city ]            [ Land, union ]          
+[ ‹ Back ]                [ ⌂ Home ]               
+
+Deed value?
+[ 50 lakh ]    [ 80 lakh ]    [ 1 crore ]   
+[ 1.5 crore ]  [ 2 crore ]    [ 3 crore ]   
+[ Other… ]    
+[ ‹ Back ]     [ ⌂ Home ]    
+
+Runs: /cost 1cr flat developer
+(the answer, then:)
+[ Loan payment ] [ MRA fee ]     
+[ Rent or buy ] 
+[ ‹ Back ]       [ ⌂ Home ]      
+
+== After a photo with no caption ==
+Got your photo. What should I do with it?
+[ What is this? ]      [ Floor plan to 3D ]  
+[ Khatian ]            [ RAJUK report ]      
+[ Schedule as a post ]
+[ ⌂ Home ]            
+
+== A loose typed message: "khatian check" ==
+I'm not sure what you mean. Is it one of these?
+[ Check land records ] [ Plot report ]       
+[ Papers needed ]     
+[ ☰ Everything ]       [ ⌂ Home ]            
+
+Screens reachable: 1265. Jobs: 61.

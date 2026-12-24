@@ -22,6 +22,9 @@ pub struct Case {
     pub any: Vec<String>,
     #[serde(default)]
     pub must_not: Vec<String>,
+    /// A right answer, for a test that is not a syllabus lesson: a failure becomes a correction the teacher reads.
+    #[serde(default)]
+    pub fix: String,
 }
 
 /// Phrases that count as "I don't have this / it is not confirmed".
@@ -100,7 +103,7 @@ mod tests {
 
     fn case(kind: &str, must: &[&str], any: &[&str], must_not: &[&str]) -> Case {
         let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect();
-        Case { id: "t".into(), kind: kind.into(), q: "q".into(), must: v(must), any: v(any), must_not: v(must_not) }
+        Case { id: "t".into(), kind: kind.into(), q: "q".into(), must: v(must), any: v(any), must_not: v(must_not), fix: String::new() }
     }
     fn a(s: &str) -> Turn {
         Turn::Answer(s.into())

@@ -12,6 +12,8 @@ Cloudflare Worker (free plan) that is zerobrain's only Telegram receiver, so the
 
 Secrets (never in files): `TELEGRAM_BOT_TOKEN`, `TELEGRAM_USER_ID`, `WEBHOOK_SECRET`, `EDGE_KEY`, `LLM_API_KEY`. `setup-test-bot.ps1` sets them for the test bot from zerobrain's `.env` (pass `-FromClipboard` to read the bot token from the clipboard).
 
+Optional free backup model: `npx wrangler secret put BACKUP_LLM_API_KEY` with a free Z.ai key. When the main model (Gemini) fails or its free quota is used up, the Worker asks Z.ai's free GLM-4.7-Flash before Workers AI. Messages sent to it go to Z.ai's servers.
+
 ```
 npm install
 npm run typecheck
@@ -20,6 +22,10 @@ npm run sim                   # end-to-end: needs `node test/mock.mjs` and `npx 
 npm run deploy
 ```
 Reset the local test database before `npm run sim`: `npx wrangler d1 execute zerobrain-edge-test --local -c wrangler.test.toml --command "DELETE FROM updates; DELETE FROM kv;"`.
+
+## Daily learning and buttons
+
+The bot learns every night from your 👍/👎 and `/fix` corrections: short tested lessons, a safety lock and undo. `/menu` turns on tap buttons. Claude Code on the laptop also teaches it every evening (🎓 or `/teach` for now), catching up a week after days off. How it works, the simulations that picked this design and its honest limits: [docs/LEARNING.md](docs/LEARNING.md).
 
 ## Shared memory
 

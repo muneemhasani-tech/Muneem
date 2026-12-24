@@ -467,6 +467,249 @@ impl MemoryStore {
     }
 }
 
+
+// ---------- nightly tidy (no model involved) ----------
+
+/// Facts that say the same thing about the same subject: "X lives in A" vs "X lives in B".
+const ATTRIBUTES: &[(&str, &str)] = &[
+    ("lives in", "lives in"),
+    ("lives at", "lives in"),
+    ("works at", "works at"),
+    ("works for", "works at"),
+    ("phone number is", "phone"),
+    ("phone is", "phone"),
+    ("phone:", "phone"),
+    ("email is", "email"),
+    ("email:", "email"),
+    ("birthday is", "birthday"),
+    ("birthday:", "birthday"),
+    ("price is", "price"),
+    ("costs", "price"),
+];
+/// Content words two facts must share (Jaccard) to count as the same fact.
+const SAME_FACT_OVERLAP: f64 = 0.8;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct TidyReport {
+    /// (dropped, kept): the same fact said twice.
+    pub merged: Vec<(String, String)>,
+    /// (older, newer, what): two facts disagree; the newer one stays.
+    pub replaced: Vec<(String, String, String)>,
+}
+
+impl TidyReport {
+    pub fn is_empty(&self) -> bool {
+        self.merged.is_empty() && self.replaced.is_empty()
+    }
+    pub fn message(&self) -> String {
+        let mut out = vec!["🧹 I tidied my memory overnight:".to_string()];
+        for (d, k) in &self.merged {
+            out.push(format!("• '{d}' said the same as '{k}', so I kept one"));
+        }
+        for (o, n, what) in &self.replaced {
+            out.push(format!("• '{o}' and '{n}' disagreed on {what}, so I kept the newer '{n}'"));
+        }
+        out.push("Nothing is deleted: /tidy restore <name> brings one back.".into());
+        out.join("\n")
+    }
+}
+
+fn content_words(s: &str) -> BTreeSet<String> {
+    words(s).into_iter().filter(|w| w.chars().count() >= 3 && !STOP.contains(&w.as_str())).collect()
+}
+
+fn numbers(s: &str) -> BTreeSet<String> {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().any(|c| c.is_ascii_digit())).map(|w| w.to_lowercase()).collect()
+}
+
+/// Capitalised words after the first one: names and places, which must match for two facts to be "the same".
+fn names(s: &str) -> BTreeSet<String> {
+    s.split_whitespace()
+        .skip(1)
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| w.chars().next().is_some_and(|c| c.is_uppercase()))
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+/// Names, places and numbers in `old` that `new` leaves out. A model rewriting a fact may not silently lose them.
+pub fn dropped_details(old: &str, new: &str) -> Vec<String> {
+    let (nn, nm) = (numbers(new), names(&format!("x {new}")));
+    let new_low = new.to_lowercase();
+    let mut out: Vec<String> = numbers(old).into_iter().filter(|n| !nn.contains(n)).collect();
+    out.extend(names(&format!("x {old}")).into_iter().filter(|n| !nm.contains(n) && !new_low.contains(n.as_str())));
+    out
+}
+
+/// ("subject", "attribute", "value") when the fact states a single-valued attribute.
+fn claim(text: &str) -> Option<(String, &'static str, String)> {
+    let low = text.to_lowercase();
+    for (phrase, attr) in ATTRIBUTES {
+        let Some(i) = low.find(phrase) else { continue };
+        let mut subject = low[..i].trim().trim_end_matches(&[':', ','][..]).trim().to_string();
+        for tail in ["'s", "’s", " is", " current", " new", " old"] {
+            if let Some(s) = subject.strip_suffix(tail) {
+                subject = s.trim().to_string();
+            }
+        }
+        for tail in ["'s", "’s"] {
+            if let Some(s) = subject.strip_suffix(tail) {
+                subject = s.trim().to_string();
+            }
+        }
+        let n = subject.split_whitespace().count();
+        if n == 0 || n > 6 {
+            continue;
+        }
+        let rest = &low[i + phrase.len()..];
+        let end = [rest.find(". "), rest.find(';'), rest.find('\n')].into_iter().flatten().min().unwrap_or(rest.len());
+        let value: String = rest[..end].trim().trim_end_matches('.').trim().to_string();
+        if value.is_empty() {
+            continue;
+        }
+        return Some((subject, attr, value));
+    }
+    None
+}
+
+impl MemoryStore {
+    fn replaced_dir(&self) -> PathBuf {
+        self.dir("semantic").join(".replaced")
+    }
+
+    fn set_aside(&self, slug: &str) -> Result<()> {
+        let dir = self.replaced_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::rename(self.fact_path(slug), dir.join(format!("{slug}.md")))?;
+        Ok(())
+    }
+
+    /// Merge facts that say the same thing and settle facts that contradict each other (the newer wins).
+    /// Nothing is deleted: set-aside facts go to semantic/.replaced/ and every change is written to journal/YYYY-MM-DD.md.
+    pub fn tidy_at(&self, now: DateTime<Utc>) -> Result<TidyReport> {
+        let mut report = TidyReport::default();
+        let Some(facts) = self.try_list_facts() else { return Ok(report) };
+        let mtime = |slug: &str| std::fs::metadata(self.fact_path(slug)).and_then(|m| m.modified()).ok();
+        let mut items: Vec<(Fact, Option<std::time::SystemTime>)> = facts.into_iter().map(|f| {
+            let t = mtime(&f.slug);
+            (f, t)
+        }).collect();
+        // newest first, so the fact that stays is always found before the one it replaces
+        items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.slug.cmp(&b.0.slug)));
+        let mut gone: BTreeSet<String> = BTreeSet::new();
+        let mut extra_tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+        for i in 0..items.len() {
+            if gone.contains(&items[i].0.slug) {
+                continue;
+            }
+            for j in (i + 1)..items.len() {
+                if gone.contains(&items[j].0.slug) || gone.contains(&items[i].0.slug) {
+                    continue;
+                }
+                let (a, b) = (&items[i].0, &items[j].0); // a is newer (or same age)
+                // 1. the same fact twice: lots of shared words, same numbers, same names
+                let (wa, wb) = (content_words(&a.text), content_words(&b.text));
+                let same = wa.len() >= 3 && wb.len() >= 3 && {
+                    let inter = wa.intersection(&wb).count() as f64;
+                    let union = wa.union(&wb).count() as f64;
+                    inter / union >= SAME_FACT_OVERLAP
+                } && numbers(&a.text) == numbers(&b.text)
+                    && names(&a.text) == names(&b.text);
+                if same {
+                    // keep the longer wording (it usually has more detail); on a tie keep the newer
+                    let (keep, drop) = if b.text.chars().count() > a.text.chars().count() { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) };
+                    extra_tags.entry(keep.slug.clone()).or_default().extend(drop.tags.iter().cloned());
+                    gone.insert(drop.slug.clone());
+                    report.merged.push((drop.slug, keep.slug));
+                    continue;
+                }
+                // 2. a contradiction: same subject and attribute, different value
+                if let (Some((sa, attr_a, va)), Some((sb, attr_b, vb))) = (claim(&a.text), claim(&b.text)) {
+                    if sa == sb && attr_a == attr_b && va != vb {
+                        gone.insert(b.slug.clone());
+                        report.replaced.push((b.slug.clone(), a.slug.clone(), format!("{sa}'s {attr_a}")));
+                    }
+                }
+            }
+        }
+        if report.is_empty() {
+            return Ok(report);
+        }
+        // merged tags first (rewriting the kept fact), then set the others aside
+        for (slug, tags) in &extra_tags {
+            if gone.contains(slug) {
+                continue;
+            }
+            if let Some((f, _)) = items.iter().find(|(f, _)| &f.slug == slug) {
+                let mut all = f.tags.clone();
+                for t in tags {
+                    if !all.contains(t) {
+                        all.push(t.clone());
+                    }
+                }
+                all.truncate(12);
+                if all != f.tags {
+                    atomic_write(&self.fact_path(slug), &format!("tags: {}\n\n{}\n", all.join(", "), f.text))?;
+                }
+            }
+        }
+        for slug in &gone {
+            self.set_aside(slug)?;
+        }
+        // journal: what changed and why, so the owner (or the next teaching run) can check it
+        let day = self.local_date(now);
+        let jdir = self.dir("journal");
+        std::fs::create_dir_all(&jdir)?;
+        let jpath = jdir.join(format!("{day}.md"));
+        let mut j = std::fs::read_to_string(&jpath).unwrap_or_else(|_| format!("# Memory tidy {day}\n\n"));
+        let text_of = |slug: &str| items.iter().find(|(f, _)| f.slug == slug).map(|(f, _)| clip_line(&f.text)).unwrap_or_default();
+        for (d, k) in &report.merged {
+            j.push_str(&format!("- merged '{d}' into '{k}' (same fact). Set aside: {}\n", text_of(d)));
+        }
+        for (o, n, what) in &report.replaced {
+            j.push_str(&format!("- '{n}' replaced '{o}' ({what}; newer wins). Set aside: {}\n", text_of(o)));
+        }
+        atomic_write(&jpath, &j)?;
+        Ok(report)
+    }
+
+    /// Bring a set-aside fact back (from /tidy restore <name>).
+    pub fn restore(&self, slug: &str) -> Result<()> {
+        let slug = slug.trim();
+        if slug.is_empty() || slug != slugify(slug) {
+            bail!("invalid fact name");
+        }
+        let from = self.replaced_dir().join(format!("{slug}.md"));
+        if !from.exists() {
+            bail!("nothing set aside as '{slug}'");
+        }
+        if self.fact_path(slug).exists() {
+            bail!("'{slug}' already exists; /forget it first");
+        }
+        std::fs::rename(from, self.fact_path(slug))?;
+        Ok(())
+    }
+
+    /// Names of facts the tidy set aside, newest first.
+    pub fn set_aside_facts(&self) -> Vec<String> {
+        let mut v: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(self.replaced_dir())
+            .map(|r| r.flatten().filter_map(|e| {
+                let p = e.path();
+                let t = e.metadata().and_then(|m| m.modified()).ok()?;
+                Some((t, p.file_stem()?.to_string_lossy().to_string()))
+            }).collect())
+            .unwrap_or_default();
+        v.sort_by(|a, b| b.0.cmp(&a.0));
+        v.into_iter().map(|x| x.1).collect()
+    }
+}
+
+fn clip_line(s: &str) -> String {
+    let one = s.replace('\n', " ");
+    if one.chars().count() > 120 { format!("{}…", one.chars().take(120).collect::<String>()) } else { one }
+}
+
 pub fn parse_remember_args(arg: &str) -> Result<(Option<String>, String)> {
     // "/remember name: text"  or  "/remember text"
     let arg = arg.trim();
@@ -617,4 +860,80 @@ mod tests {
         let a = assemble_at(&s, at(30, 23), "", "Dana contract discount", &b);
         assert!(a.text.contains("10% discount"), "{}", a.text);
     }
+
+    fn age(s: &MemoryStore, slug: &str, secs_ago: u64) {
+        let f = std::fs::File::options().write(true).open(s.fact_path(slug)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs_ago)).unwrap();
+    }
+
+    #[test]
+    fn tidy_merges_the_same_fact_and_keeps_the_longer_wording() {
+        let (_d, s) = st();
+        s.remember(Some("office-a"), &["mra".into()], "MRA office is in Gulshan 2 near the lake").unwrap();
+        s.remember(Some("office-b"), &["office".into()], "MRA office is in Gulshan 2 near the lake road").unwrap();
+        s.remember(Some("unrelated"), &[], "InsecTech sells black soldier fly larvae feed").unwrap();
+        let r = s.tidy_at(at(11, 23)).unwrap();
+        assert_eq!(r.merged, vec![("office-a".to_string(), "office-b".to_string())]);
+        let f = s.list_facts();
+        assert_eq!(f.len(), 2);
+        let kept = f.iter().find(|x| x.slug == "office-b").unwrap();
+        assert!(kept.tags.contains(&"mra".to_string()) && kept.tags.contains(&"office".to_string()), "tags merged: {:?}", kept.tags);
+        assert_eq!(s.set_aside_facts(), vec!["office-a".to_string()]);
+        let j = std::fs::read_to_string(s.dir("journal").join(format!("{}.md", s.local_date(at(11, 23))))).unwrap();
+        assert!(j.contains("merged 'office-a' into 'office-b'"), "{j}");
+        assert!(s.tidy_at(at(11, 23)).unwrap().is_empty(), "idempotent");
+    }
+
+    #[test]
+    fn tidy_never_merges_facts_with_different_numbers_or_names() {
+        let (_d, s) = st();
+        s.remember(Some("plot-a"), &[], "The Purbachal plot price is 50 lakh per katha").unwrap();
+        s.remember(Some("plot-b"), &[], "The Purbachal plot price is 65 lakh per katha").unwrap();
+        s.remember(Some("meet-a"), &[], "Weekly call with Rahim about the MRA listings").unwrap();
+        s.remember(Some("meet-b"), &[], "Weekly call with Karim about the MRA listings").unwrap();
+        age(&s, "plot-a", 3600);
+        let r = s.tidy_at(at(11, 23)).unwrap();
+        assert!(r.merged.is_empty(), "{r:?}");
+        // the price facts disagree: that is a contradiction, settled by age, not a merge
+        assert_eq!(r.replaced, vec![("plot-a".to_string(), "plot-b".to_string(), "the purbachal plot's price".to_string())]);
+        assert_eq!(s.list_facts().len(), 3);
+    }
+
+    #[test]
+    fn tidy_keeps_the_newer_of_two_contradicting_facts_and_restore_brings_the_old_one_back() {
+        let (_d, s) = st();
+        s.remember(Some("rahim-old"), &[], "Rahim lives in Chittagong").unwrap();
+        s.remember(Some("rahim-new"), &[], "Rahim lives in Dhaka, Banani").unwrap();
+        s.remember(Some("zara-phone"), &[], "Zara's phone number is 01711000000").unwrap();
+        s.remember(Some("other"), &[], "Karim lives in Sylhet").unwrap();
+        age(&s, "rahim-old", 7200);
+        let r = s.tidy_at(at(11, 23)).unwrap();
+        assert_eq!(r.replaced, vec![("rahim-old".to_string(), "rahim-new".to_string(), "rahim's lives in".to_string())]);
+        assert!(r.merged.is_empty());
+        let slugs: Vec<String> = s.list_facts().into_iter().map(|f| f.slug).collect();
+        assert_eq!(slugs, vec!["other", "rahim-new", "zara-phone"], "different people are left alone");
+        assert!(r.message().contains("kept the newer 'rahim-new'"));
+        assert!(s.restore("rahim-new").is_err(), "nothing set aside under that name");
+        s.restore("rahim-old").unwrap();
+        assert_eq!(s.list_facts().len(), 4);
+        assert!(s.restore("rahim-old").is_err(), "already back");
+        assert!(s.restore("../etc").is_err());
+    }
+
+    #[test]
+    fn tidy_reads_the_attribute_claims_it_should() {
+        assert_eq!(claim("Abdul's email is a@b.com"), Some(("abdul".into(), "email", "a@b.com".into())));
+        assert_eq!(claim("Rahim works for MRA. He started in May"), Some(("rahim".into(), "works at", "mra".into())));
+        assert_eq!(claim("Buy milk"), None);
+        assert_eq!(claim("lives in Dhaka"), None, "no subject");
+    }
+
+
+    #[test]
+    fn dropped_details_spots_lost_names_places_and_numbers() {
+        assert_eq!(dropped_details("Rahim's phone is 01711000000, office in Banani", "Rahim's phone is 01711000000"), vec!["banani".to_string()]);
+        assert_eq!(dropped_details("Meeting on 12 Jan with Karim", "Meeting with Karim"), vec!["12".to_string(), "jan".to_string()]);
+        assert!(dropped_details("Plot in Purbachal, 5 katha", "Plot in Purbachal, 5 katha, south facing").is_empty());
+    }
+
 }

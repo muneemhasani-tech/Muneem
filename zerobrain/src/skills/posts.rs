@@ -48,6 +48,9 @@ pub struct Rules {
     pub cta_required: Vec<String>,
     /// Extra hard rules shown to the model in every prompt.
     pub extra_rules: Vec<String>,
+    /// The brand's trusted notes (MRA's Data Center), set by the runner: every figure in a post must be in them or in
+    /// the skill's own text.
+    pub facts: String,
     pub repeat_threshold: f64,
     pub repeat_days: i64,
     pub repair_rounds: usize,
@@ -100,6 +103,7 @@ impl Rules {
             disclaimer: p["disclaimer"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from),
             cta_required: raw("cta_required"),
             extra_rules: raw("extra_rules"),
+            facts: String::new(),
             repeat_threshold: p["repeat_threshold"].as_f64().unwrap_or(0.6).clamp(0.2, 1.0),
             repeat_days: p["repeat_days"].as_i64().unwrap_or(21).clamp(1, 120),
             repair_rounds: p["repair_rounds"].as_u64().unwrap_or(2).min(4) as usize,
@@ -415,10 +419,60 @@ fn rules_text(rules: &Rules) -> String {
         Some(d) => s.push_str(&format!("- No made-up statistics, dollar figures or client results. A percentage (tax rate, fee) is allowed only with the exact sentence \"{d}\" in the same post.\n")),
         None => s.push_str("- No made-up statistics, percentages, dollar figures or client results. Concrete examples without invented numbers.\n"),
     }
+    s.push_str(&format!("- Open every post differently: no two posts may start with the same sentence, even on different platforms. At most {MONEY_OPENINGS} posts per platform may open with a price; open the others with a question, a mistake buyers make, a short scene or a document tip.\n"));
+    s.push_str("- Write the currency as BDT (capitals).\n");
+    s.push_str("- Use only the prices, rents and rates in the brand notes. Never state a tax rate, fee or price that is not there: leave the number out instead.\n");
     for r in &rules.extra_rules {
         s.push_str(&format!("- {r}\n"));
     }
     s
+}
+
+/// Posts per platform that may open with a price (live on 2026-12-23, 10 of 13 drafts opened with a benchmark).
+pub const MONEY_OPENINGS: usize = 2;
+
+/// The first sentence of a post (its first line, up to the first full stop, question or exclamation mark).
+pub fn opening(text: &str) -> String {
+    let first = text.trim().lines().next().unwrap_or("");
+    let end = first.char_indices().find(|&(i, c)| matches!(c, '.' | '?' | '!') && first[i + 1..].starts_with(' ')).map_or(first.len(), |(i, c)| i + c.len_utf8());
+    first[..end].trim().to_string()
+}
+
+/// Why a post may not join the accepted ones because of how it opens: the same opening as another post of this run
+/// (any platform), or one price opening too many on its platform.
+pub fn opening_issue(post: &Post, accepted: &BTreeMap<String, Vec<Post>>) -> Option<Issue> {
+    let o = opening(&post.text);
+    if accepted.values().flatten().any(|p| similarity(&opening(&p.text), &o) >= 0.6) {
+        return Some(issue("same_opening", "opens with the same sentence as another post today: start differently"));
+    }
+    let priced = accepted.get(&post.platform).map_or(0, |v| v.iter().filter(|p| crate::brain::figures::has_money(&opening(&p.text))).count());
+    if priced >= MONEY_OPENINGS && crate::brain::figures::has_money(&o) {
+        return Some(issue("price_opening", format!("already {MONEY_OPENINGS} posts open with a price on this platform: open with a question, a buyer mistake, a scene or a document tip")));
+    }
+    None
+}
+
+/// "Bdt" and "bdt" as a word become "BDT" (the model's casing drifts on Threads).
+pub fn fix_currency(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let cs: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        let word = |k: usize| cs.get(k).is_some_and(|c| c.is_alphanumeric());
+        if i + 3 <= cs.len() && cs[i..i + 3].iter().collect::<String>().eq_ignore_ascii_case("bdt") && !(i > 0 && word(i - 1)) && !word(i + 3) {
+            out.push_str("BDT");
+            i += 3;
+        } else {
+            out.push(cs[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The JSON the model must reply with: one array of {topic, text} per platform key.
+fn json_shape<'a>(platforms: impl Iterator<Item = &'a Platform>) -> String {
+    format!("{{{}}}", platforms.map(|p| format!("\"{}\":[{{\"topic\":\"3-6 word angle\",\"text\":\"the post\"}}]", p.key)).collect::<Vec<_>>().join(","))
 }
 
 pub fn build_daily_prompt(skill: &Skill, rules: &Rules, avoid: &[String], winners: &[String], lessons: &[String]) -> Vec<Message> {
@@ -426,9 +480,7 @@ pub fn build_daily_prompt(skill: &Skill, rules: &Rules, avoid: &[String], winner
     let mut user = format!("Give me today's posts for {}.\n\nRules", rules.brand);
     user.push_str(" (all are checked by software; drafts that break them are thrown away):\n");
     user.push_str(&rules_text(rules));
-    user.push_str("\nJSON shape: {");
-    user.push_str(&rules.platforms.iter().map(|p| format!("\"{}\":[{{\"topic\":\"3-6 word angle\",\"text\":\"the post\"}}]", p.key)).collect::<Vec<_>>().join(","));
-    user.push_str("}\n\nDATA\n");
+    user.push_str(&format!("\nJSON shape: {}\n\nDATA\n", json_shape(rules.platforms.iter())));
     if !avoid.is_empty() {
         user.push_str(&format!("Recent topics, do not repeat: {}\n", avoid.join("; ")));
     }
@@ -441,8 +493,10 @@ pub fn build_daily_prompt(skill: &Skill, rules: &Rules, avoid: &[String], winner
     vec![Message::new("system", &system), Message::new("user", &user)]
 }
 
-pub fn build_repair_prompt(skill: &Skill, rules: &Rules, need: &[(&Platform, usize)], failures: &BTreeMap<String, Vec<String>>, avoid: &[String]) -> Vec<Message> {
-    let mut user = String::from("Some drafts failed the rules. Write replacement posts ONLY for the platforms below, same JSON shape.\n\nRules:\n");
+pub fn build_repair_prompt(skill: &Skill, rules: &Rules, need: &[(&Platform, usize)], failures: &BTreeMap<String, Vec<String>>, avoid: &[String], accepted: &BTreeMap<String, Vec<Post>>) -> Vec<Message> {
+    // the shape is spelled out: this is a new conversation, so "the same shape" alone meant nothing to the model
+    // (live, every repair round on 2026-12-23 came back unusable and runs ended 2-3 posts short)
+    let mut user = format!("Some drafts failed the rules. Write replacement posts ONLY for the platforms below. Reply with ONLY a JSON object of this shape: {}\n\nRules:\n", json_shape(need.iter().map(|(p, _)| *p)));
     user.push_str(&rules_text(rules));
     user.push('\n');
     for (p, n) in need {
@@ -452,7 +506,25 @@ pub fn build_repair_prompt(skill: &Skill, rules: &Rules, need: &[(&Platform, usi
     if !avoid.is_empty() {
         user.push_str(&format!("Do not repeat: {}\n", avoid.join("; ")));
     }
+    user.push_str(&opening_notes(need, accepted));
     vec![Message::new("system", &crate::brain::context::clip_tokens(&skill.body, 1500)), Message::new("user", &user)]
+}
+
+/// For the repair round: the openings already taken and which platforms are out of price openings (without these the
+/// model cannot know; live, a run came up 2 short on same_opening).
+pub fn opening_notes(need: &[(&Platform, usize)], accepted: &BTreeMap<String, Vec<Post>>) -> String {
+    let mut user = String::new();
+    let used: Vec<String> = accepted.values().flatten().map(|p| opening(&p.text)).filter(|o| !o.is_empty()).collect();
+    if !used.is_empty() {
+        user.push_str(&format!("Openings already used today, start differently from all of these: {}\n", used.join(" | ")));
+    }
+    for (p, _) in need {
+        let priced = accepted.get(&p.key).map_or(0, |v| v.iter().filter(|x| crate::brain::figures::has_money(&opening(&x.text))).count());
+        if priced >= MONEY_OPENINGS {
+            user.push_str(&format!("{} already has {MONEY_OPENINGS} posts opening with a price: open these without one.\n", p.label));
+        }
+    }
+    user
 }
 
 pub fn parse_output(raw: &str) -> Result<BTreeMap<String, Vec<(String, String)>>> {
@@ -461,8 +533,14 @@ pub fn parse_output(raw: &str) -> Result<BTreeMap<String, Vec<(String, String)>>
     let v: Value = serde_json::from_str(&raw[a..=b]).map_err(|e| anyhow!("model JSON invalid: {e}"))?;
     let obj = v.as_object().ok_or_else(|| anyhow!("model JSON is not an object"))?;
     let mut out = BTreeMap::new();
-    for (k, arr) in obj {
-        let Some(arr) = arr.as_array() else { continue };
+    for (k, val) in obj {
+        // one post as a bare object instead of a one-item array
+        let one = [val.clone()];
+        let arr: &[Value] = match val {
+            Value::Array(a) => a,
+            Value::Object(o) if o.contains_key("text") => &one,
+            _ => continue,
+        };
         let items = arr
             .iter()
             .filter_map(|x| match x {
@@ -498,6 +576,9 @@ fn advice(code: &str) -> &'static str {
         "hashtags" => "Hashtags drifted: LinkedIn 3-5 alone on the last line, none in the body; none where a platform bans them.",
         "no_cta" => "Calls to action went missing: end every post with the link.",
         "repeat" => "Angles repeated recent posts: pick fresher topics.",
+        "repair_unusable" => "A repair reply had no usable posts: the replacement drafts were lost.",
+        "unbacked_figure" => "Figures not in the brand notes crept in (a tax rate, a rent): use only the notes' numbers, or none.",
+        "same_opening" | "price_opening" => "Posts opened alike (often the same price benchmark): open each one differently, at most two with a price per platform.",
         _ => "A rule slipped: re-read the rules before writing.",
     }
 }
@@ -518,13 +599,51 @@ impl Outcome {
     }
 }
 
-pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> Result<Outcome> {
+/// Recent posts, topics to avoid, recent winners and lessons: what every daily prompt is built from.
+fn prompt_inputs(rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> (Vec<Row>, Vec<String>, Vec<String>, Vec<String>) {
     let recent = log.since(today, rules.repeat_days);
     let avoid: Vec<String> = recent.iter().filter(|r| (today - r.date.parse::<NaiveDate>().unwrap_or(today)).num_days() < 7 && !r.topic.is_empty()).map(|r| clean(&r.topic, 60)).collect::<BTreeSet<_>>().into_iter().take(40).collect();
     let mut winners_rows: Vec<&Row> = recent.iter().filter(|r| (today - r.date.parse::<NaiveDate>().unwrap_or(today)).num_days() < 14 && score(r) != (0, 0)).collect();
     winners_rows.sort_by_key(|r| std::cmp::Reverse(score(r)));
     let winners: Vec<String> = winners_rows.iter().take(5).map(|r| clean(&r.topic, 60)).filter(|t| !t.is_empty()).collect();
     let lesson_texts: Vec<String> = lessons.recent_lessons(3, 600).into_iter().map(|n| n.text).collect();
+    (recent, avoid, winners, lesson_texts)
+}
+
+/// What the cloud needs to write and check today's posts while the laptop is off (docs/inhouse/laptop-off.md):
+/// the exact prompt the laptop would send, the rules the cloud checks in code, the figures a post may use, the
+/// recent posts (for repeats) and the last batch the laptop made. Data only: nothing here is run as code.
+pub fn cloud_kit(skill: &Skill, rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> Value {
+    let (recent, avoid, winners, lesson_texts) = prompt_inputs(rules, lessons, log, today);
+    let messages: Vec<Value> = build_daily_prompt(skill, rules, &avoid, &winners, &lesson_texts).into_iter().map(|m| serde_json::json!({ "role": m.role, "content": m.content })).collect();
+    let platforms: Vec<Value> = rules
+        .platforms
+        .iter()
+        .map(|p| serde_json::json!({ "key": p.key, "label": p.label, "count": p.count, "max_chars": p.max_chars, "shape": match p.shape { Shape::X => "x", Shape::Threads => "threads", Shape::LinkedIn => "linkedin" }, "no_hashtags": p.no_hashtags }))
+        .collect();
+    let batch: Value = std::fs::read_to_string(skill.dir.join(LAST_BATCH)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    serde_json::json!({
+        "skill": rules.skill, "brand": rules.brand, "platforms": platforms,
+        "banned": rules.banned, "hedges": rules.hedges, "allowed_phrases": rules.allowed_phrases,
+        "disclaimer": rules.disclaimer, "cta_required": rules.cta_required, "repeat_threshold": rules.repeat_threshold,
+        "messages": messages,
+        "sources": format!("{}\n{}", skill.body, rules.facts).chars().take(120_000).collect::<String>(),
+        "recent": recent.iter().rev().take(80).map(|r| serde_json::json!({ "platform": r.platform, "text": r.text })).collect::<Vec<_>>(),
+        "last_batch": batch,
+    })
+}
+
+/// The file in the skill folder that keeps the last batch the laptop sent, for the cloud to hand out later.
+pub const LAST_BATCH: &str = "last_batch.json";
+
+/// Keep the batch just sent, so the cloud can hand it out while the laptop is off.
+pub fn save_batch(dir: &std::path::Path, date: NaiveDate, messages: &[String]) {
+    let v = serde_json::json!({ "date": date.to_string(), "at": Utc::now().timestamp_millis(), "messages": messages });
+    let _ = std::fs::write(dir.join(LAST_BATCH), v.to_string());
+}
+
+pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, lessons: &Lessons, log: &PostLog, today: NaiveDate) -> Result<Outcome> {
+    let (recent, avoid, winners, lesson_texts) = prompt_inputs(rules, lessons, log, today);
 
     let mut have: BTreeMap<String, Vec<Post>> = BTreeMap::new();
     let mut failures: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -536,25 +655,40 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
         if need.is_empty() {
             break;
         }
-        let messages = if round == 0 { build_daily_prompt(skill, rules, &avoid, &winners, &lesson_texts) } else { build_repair_prompt(skill, rules, &need, &failures, &avoid) };
+        let messages = if round == 0 { build_daily_prompt(skill, rules, &avoid, &winners, &lesson_texts) } else { build_repair_prompt(skill, rules, &need, &failures, &avoid, &have) };
         let reply = match llm.chat(ChatRequest { messages, tools: vec![], json_mode: true }).await {
             Ok(r) => r,
-            Err(e) if round == 0 => return Err(anyhow!("Fast Brain unavailable: {e}")),
+            Err(e) if round == 0 => return Err(anyhow!("Fast Brain unavailable: {}", crate::llm::plain_error(&e))),
             Err(_) => break,
         };
         let parsed = match parse_output(&reply.content) {
             Ok(p) => p,
             Err(e) if round == 0 => return Err(e),
-            Err(_) => continue,
+            Err(_) => {
+                *counts.entry("repair_unusable").or_default() += 1;
+                continue;
+            }
         };
+        if round > 0 && need.iter().all(|(p, _)| parsed.get(&p.key).map_or(true, Vec::is_empty)) {
+            *counts.entry("repair_unusable").or_default() += 1;
+        }
         for (plat, _) in need {
-            let have_now = have.entry(plat.key.clone()).or_default();
             for (topic, text) in parsed.get(&plat.key).cloned().unwrap_or_default() {
-                let post = Post { platform: plat.key.clone(), topic: clean(&topic, 80), text: text.trim().to_string() };
+                let have_now: Vec<Post> = have.get(&plat.key).cloned().unwrap_or_default();
+                let post = Post { platform: plat.key.clone(), topic: clean(&topic, 80), text: fix_currency(text.trim()) };
                 let mut issues = validate(&post, plat, rules);
                 let dup = have_now.iter().map(|p| p.text.as_str()).chain(recent.iter().filter(|r| r.platform == plat.key).map(|r| r.text.as_str())).any(|t| similarity(t, &post.text) >= rules.repeat_threshold);
                 if dup {
                     issues.push(issue("repeat", "too similar to a recent or already accepted post"));
+                }
+                // the opening rules are for variety, not worth a missing post: on the last round they give way
+                // (live, two runs came up 2-3 short on them)
+                let unbacked = crate::brain::figures::unbacked_figures(&post.text, &format!("{}\n{}", skill.body, rules.facts));
+                if !unbacked.is_empty() {
+                    issues.push(issue("unbacked_figure", format!("states {} which is not in the brand notes: use only the notes' figures, or none", unbacked.join(", "))));
+                }
+                if issues.is_empty() && round < rules.repair_rounds {
+                    issues.extend(opening_issue(&post, &have));
                 }
                 if round == 0 {
                     first_total += 1;
@@ -565,7 +699,7 @@ pub async fn run_daily(llm: &dyn LlmProvider, skill: &Skill, rules: &Rules, less
                 }
                 if issues.is_empty() {
                     if have_now.len() < plat.count {
-                        have_now.push(post);
+                        have.entry(plat.key.clone()).or_default().push(post);
                     }
                 } else {
                     let f = failures.entry(plat.key.clone()).or_default();
@@ -599,26 +733,47 @@ impl Outcome {
 
     /// Telegram messages: X and Threads in one message each, every LinkedIn post in its own message.
     pub fn render(&self, rules: &Rules, ids: &[String]) -> Vec<String> {
-        let mut out = vec![format!("📝 Posts for {}: {}", self.date, rules.platforms.iter().map(|p| format!("{} {}", p.label, self.accepted.iter().filter(|a| a.platform == p.key).count())).collect::<Vec<_>>().join(", "))];
+        self.render_with_buttons(rules, ids).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// The same messages, each draft message with tap-to-open buttons for its network (docs/ACTING.md item 1):
+    /// the network's own compose box opens with the full draft filled in, and he presses Post himself.
+    pub fn render_with_buttons(&self, rules: &Rules, ids: &[String]) -> Vec<(String, Option<Value>)> {
+        let mut out: Vec<(String, Option<Value>)> = vec![(format!("📝 Posts for {}: {}", self.date, rules.platforms.iter().map(|p| format!("{} {}", p.label, self.accepted.iter().filter(|a| a.platform == p.key).count())).collect::<Vec<_>>().join(", ")), None)];
         let id_of = |i: usize| ids.get(i).cloned().unwrap_or_default();
         for p in &rules.platforms {
             let items: Vec<(usize, &Post)> = self.accepted.iter().enumerate().filter(|(_, a)| a.platform == p.key).collect();
             if items.is_empty() {
                 continue;
             }
+            let net = crate::outbox::Net::parse(&p.key);
             if p.shape == Shape::LinkedIn {
                 for (i, a) in items {
-                    out.push(format!("{} [{}]\n\n{}", p.label, id_of(i), a.text));
+                    out.push(with_buttons(format!("{} [{}]\n\n{}", p.label, id_of(i), a.text), net, &[a.text.as_str()]));
                 }
             } else {
-                out.push(format!("{}:\n\n{}", p.label, items.iter().map(|(i, a)| format!("{}\n[{}]", a.text, id_of(*i))).collect::<Vec<_>>().join("\n\n")));
+                let texts: Vec<&str> = items.iter().map(|(_, a)| a.text.as_str()).collect();
+                out.push(with_buttons(format!("{}:\n\n{}", p.label, items.iter().map(|(i, a)| format!("{}\n[{}]", a.text, id_of(*i))).collect::<Vec<_>>().join("\n\n")), net, &texts));
             }
         }
         let mut foot = format!("Before posting: true (no invented stats, prices or client names), not a repeat, sounds like {}. Spread the posts through the day and reply to the first comments.\nLog results: /skill {} log <id> likes=.. replies=.. reposts=.. leads=..", rules.brand, rules.skill);
         for (k, n) in &self.shortfall {
             foot.push_str(&format!("\n⚠️ {n} {k} post(s) could not be made to pass the rules after {} rounds. Run it again or write them by hand.", rules.repair_rounds + 1));
         }
-        out.push(foot);
+        out.push((foot, None));
         out
+    }
+}
+
+/// One draft message with its share buttons and any "copy it" or X-count notes under the text. A platform key
+/// that is not X, Threads or LinkedIn gets no buttons.
+fn with_buttons(text: String, net: Option<crate::outbox::Net>, texts: &[&str]) -> (String, Option<Value>) {
+    let Some(net) = net else { return (text, None) };
+    let drafts: Vec<(crate::outbox::Net, &str)> = texts.iter().map(|t| (net, *t)).collect();
+    let (kb, notes) = crate::outbox::share_keyboard(&drafts);
+    if notes.is_empty() {
+        (text, kb)
+    } else {
+        (format!("{text}\n\n{}", notes.join("\n")), kb)
     }
 }

@@ -203,6 +203,51 @@ async fn run_daily_repairs_failures_and_reports() {
     let msgs = out.render(&rules(), &ids);
     assert!(msgs.len() >= 1 + 1 + 1 + 3, "header, X, Threads, 3 LinkedIn: got {}", msgs.len());
     assert!(msgs.iter().filter(|m| m.contains("#dhaka #property #mra")).count() == 3);
+    // the same messages carry tap-to-open buttons (docs/ACTING.md item 1): none on the header and footer, one per
+    // draft on its own network, each opening that exact draft
+    let with = out.render_with_buttons(&rules(), &ids);
+    assert_eq!(with.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(), msgs, "same text with or without buttons");
+    assert!(with[0].1.is_none() && with.last().unwrap().1.is_none());
+    let urls = |k: &serde_json::Value| k["inline_keyboard"].as_array().unwrap().iter().flat_map(|r| r.as_array().unwrap().clone()).map(|b| b["url"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let x_msg = with.iter().find(|(t, _)| t.starts_with("X:")).unwrap();
+    let x_urls = urls(x_msg.1.as_ref().unwrap());
+    let x_posts: Vec<&str> = out.accepted.iter().filter(|p| p.platform == "x").map(|p| p.text.as_str()).collect();
+    assert_eq!(x_urls, x_posts.iter().map(|t| zerobrain::outbox::share_url(zerobrain::outbox::Net::X, t)).collect::<Vec<_>>());
+    let li: Vec<_> = with.iter().filter(|(t, _)| t.contains("#dhaka #property #mra")).collect();
+    assert!(li.iter().all(|(_, k)| urls(k.as_ref().unwrap()).len() == 1 && urls(k.as_ref().unwrap())[0].starts_with("https://www.linkedin.com/feed/?shareActive=true&text=")));
+    let th = with.iter().find(|(t, _)| t.starts_with("Threads:")).unwrap();
+    assert!(urls(th.1.as_ref().unwrap()).iter().all(|u| u.starts_with("https://www.threads.com/intent/post?text=")));
+}
+
+#[tokio::test]
+async fn opening_rules_give_way_on_the_last_round_rather_than_lose_a_post() {
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
+    let dir = tempfile::tempdir().unwrap();
+    let (log, lessons) = (PostLog::new(dir.path()), Lessons::new(dir.path()));
+    let mut first: serde_json::Value = serde_json::from_str(&good_json()).unwrap();
+    let opening = first["x"][0]["text"].as_str().unwrap().lines().next().unwrap().to_string();
+    // X post 1 copies post 0's opening; every repair round the model sends the same copy again
+    let copy = format!("{opening}\nSomething else entirely about kappa7 deeds.");
+    first["x"][1]["text"] = copy.clone().into();
+    let again = serde_json::json!({"x": [{"topic": "r", "text": copy}]}).to_string();
+    let llm = Scripted::new(vec![first.to_string(), again.clone(), again], "{}");
+    let out = posts::run_daily(&*llm, &skill, &rules(), &lessons, &log, day("2026-10-09")).await.unwrap();
+    assert!(out.shortfall.is_empty(), "{:?}", out.shortfall);
+    assert_eq!(out.accepted.len(), 13);
+    assert!(out.issue_counts.get("same_opening").copied().unwrap_or(0) >= 1, "the slip is still counted for the lesson");
+}
+
+#[test]
+fn the_repair_prompt_spells_out_the_json_shape_and_a_bare_object_is_read() {
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-written-posts").unwrap().clone();
+    let r = rules();
+    let need = vec![(&r.platforms[0], 2usize)];
+    let msgs = posts::build_repair_prompt(&skill, &r, &need, &std::collections::BTreeMap::new(), &[], &std::collections::BTreeMap::new());
+    assert!(msgs[1].content.contains(r#"{"x":[{"topic":"3-6 word angle","text":"the post"}]}"#), "{}", msgs[1].content);
+    let p = posts::parse_output(r#"{"x": {"topic": "t", "text": "one post"}}"#).unwrap();
+    assert_eq!(p["x"], vec![("t".to_string(), "one post".to_string())]);
 }
 
 #[tokio::test]
@@ -627,4 +672,61 @@ async fn skill_index_reaches_the_fast_brain_context() {
     let e = env_with(|_| {});
     let ctx = e.daemon.context_for("anything");
     assert!(ctx.contains("mra-written-posts"));
+}
+
+// Live on 2026-12-23: 10 of 13 drafts opened with the same benchmark sentence, often the same one on X, Threads and
+// LinkedIn, and Threads wrote "Bdt".
+mod openings {
+    use std::collections::BTreeMap;
+    use zerobrain::skills::posts::{fix_currency, opening, opening_issue, Post};
+
+    fn post(platform: &str, text: &str) -> Post {
+        Post { platform: platform.into(), topic: "t".into(), text: text.into() }
+    }
+
+    #[test]
+    fn the_same_opening_on_another_platform_is_refused() {
+        let mut have = BTreeMap::new();
+        have.insert("x".to_string(), vec![post("x", "Bashundhara land is BDT 60 lakh to 1.1 crore per katha. Check the mutation.\nmrarealestatebd.com")]);
+        let i = opening_issue(&post("linkedin", "Bashundhara land is BDT 60 lakh to 1.1 crore per katha.\n\nMore text."), &have).unwrap();
+        assert_eq!(i.code, "same_opening");
+        assert!(opening_issue(&post("linkedin", "Two years pass. Nothing moves on the plot.\n\nMore."), &have).is_none());
+    }
+
+    #[test]
+    fn a_third_price_opening_on_one_platform_is_refused() {
+        let mut have = BTreeMap::new();
+        have.insert("x".to_string(), vec![
+            post("x", "Purbachal land is about BDT 76 lakh per katha. Check the baia deed."),
+            post("x", "Gulshan luxury rent is BDT 40,000 to 2.5 lakh a month. Read the lease."),
+        ]);
+        assert_eq!(opening_issue(&post("x", "Bashundhara flats cost BDT 9,000 to 11,000 per sqft. Check the plan."), &have).unwrap().code, "price_opening");
+        assert!(opening_issue(&post("x", "Did you check the mutation before paying? Most buyers skip it."), &have).is_none());
+        // another platform has its own two
+        assert!(opening_issue(&post("threads", "Bashundhara flats cost BDT 9,000 to 11,000 per sqft.\n\na\n\nb"), &have).is_none());
+    }
+
+    #[test]
+    fn openings_and_currency_casing() {
+        assert_eq!(opening("Purbachal land is about Bdt 76 lakh per katha. Check it.\nmore"), "Purbachal land is about Bdt 76 lakh per katha.");
+        assert_eq!(opening("Did you check? Most skip it."), "Did you check?");
+        assert_eq!(opening("BDT 1.45 crore flat"), "BDT 1.45 crore flat");
+        assert_eq!(fix_currency("Bashundhara land is Bdt 60 lakh. bdt 9,000/sqft. Bdtx stays."), "Bashundhara land is BDT 60 lakh. BDT 9,000/sqft. Bdtx stays.");
+    }
+}
+
+#[test]
+fn the_repair_prompt_names_the_openings_already_taken() {
+    use std::collections::BTreeMap;
+    use zerobrain::skills::posts::{opening_notes, Post, Rules};
+    let rules = Rules::from_params(&serde_json::json!({"brand": "MRA", "platforms": [{"key": "x", "label": "X", "count": 3, "max_chars": 280}]})).unwrap();
+    let mut have = BTreeMap::new();
+    have.insert("x".to_string(), vec![
+        Post { platform: "x".into(), topic: "a".into(), text: "Purbachal land is about BDT 76 lakh per katha. Check it.".into() },
+        Post { platform: "x".into(), topic: "b".into(), text: "Gulshan rent is BDT 40,000 a month. Read the lease.".into() },
+    ]);
+    let notes = opening_notes(&[(&rules.platforms[0], 1usize)], &have);
+    assert!(notes.contains("Openings already used today") && notes.contains("Purbachal land is about BDT 76 lakh per katha."), "{notes}");
+    assert!(notes.contains("X already has 2 posts opening with a price"), "{notes}");
+    assert_eq!(opening_notes(&[(&rules.platforms[0], 1usize)], &BTreeMap::new()), "");
 }

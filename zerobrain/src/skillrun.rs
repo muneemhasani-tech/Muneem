@@ -24,6 +24,22 @@ impl Drop for RunGuard {
 }
 
 const MAX_RETRIES: u32 = 3;
+
+/// One message to send him, with optional inline buttons (the daily posts' tap-to-open links).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    pub text: String,
+    pub keyboard: Option<serde_json::Value>,
+}
+impl From<String> for Reply {
+    fn from(text: String) -> Reply {
+        Reply { text, keyboard: None }
+    }
+}
+/// `plain![a, b]` = a `Vec<Reply>` of messages without buttons.
+macro_rules! plain {
+    ($($e:expr),* $(,)?) => { vec![$(Reply::from($e)),*] };
+}
 const RETRY_AFTER_MINUTES: i64 = 5;
 
 impl Daemon {
@@ -133,22 +149,54 @@ impl Daemon {
         lines.join("\n")
     }
 
+    /// The cloud's kit for the first written-posts skill, if one is installed (see posts::cloud_kit).
+    pub fn posts_kit(&self) -> Option<serde_json::Value> {
+        let skill = self.skills.lock().unwrap().skills.iter().find(|s| s.meta.kind == "native:posts").cloned()?;
+        let mut rules = Rules::from_params(&skill.meta.params).ok()?;
+        rules.skill = skill.meta.name.clone();
+        if let Some(data) = skill.dir.parent().and_then(|p| p.parent()) {
+            rules.facts = std::fs::read_to_string(data.join("reference").join(crate::brain::reference::FILE_NAME)).unwrap_or_default();
+        }
+        Some(posts::cloud_kit(&skill, &rules, &Lessons::new(&skill.dir), &PostLog::new(&skill.dir), self.local_today()))
+    }
+
+    pub fn skill_list_text(&self) -> String {
+        self.skill_list()
+    }
+
     async fn say(&self, text: &str) {
         self.reply_pub(text).await
     }
 
-    pub async fn run_skill_and_reply(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) {
-        let msgs = match self.run_skill(name, args, from_phrase).await {
-            Ok(m) => m,
-            Err(e) => vec![format!("❌ {name}: {e}")],
-        };
-        for m in msgs {
-            self.say(&m).await;
+    async fn say_reply(&self, r: &Reply) {
+        match &r.keyboard {
+            Some(kb) => {
+                let text = crate::config::redact(&r.text, &self.cfg.secrets());
+                if let Err(e) = self.notifier.send_with_buttons(&text, kb).await {
+                    eprintln!("notify failed: {}", crate::config::redact(&e.to_string(), &self.cfg.secrets()));
+                }
+            }
+            None => self.say(&r.text).await,
         }
     }
 
-    /// Run one skill and return the Telegram messages to send.
+    pub async fn run_skill_and_reply(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) {
+        let msgs = match self.run_skill_replies(name, args, from_phrase).await {
+            Ok(m) => m,
+            Err(e) => plain![format!("❌ {name}: {e}")],
+        };
+        for m in &msgs {
+            self.say_reply(m).await;
+        }
+    }
+
+    /// Run one skill and return the Telegram messages to send (text only).
     pub async fn run_skill(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) -> Result<Vec<String>> {
+        Ok(self.run_skill_replies(name, args, from_phrase).await?.into_iter().map(|r| r.text).collect())
+    }
+
+    /// Run one skill and return the Telegram messages to send, with their buttons.
+    pub async fn run_skill_replies(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) -> Result<Vec<Reply>> {
         let skill = self.skill_named(name)?;
         let _guard = self.begin_run(name)?;
         let today = self.local_today();
@@ -157,6 +205,10 @@ impl Daemon {
             "native:posts" => {
                 let mut rules = Rules::from_params(&skill.meta.params)?;
                 rules.skill = name.to_string();
+                // the Data Center backs every figure a post may state (skill folder: <data>/skills/<name>)
+                if let Some(data) = skill.dir.parent().and_then(|p| p.parent()) {
+                    rules.facts = std::fs::read_to_string(data.join("reference").join(crate::brain::reference::FILE_NAME)).unwrap_or_default();
+                }
                 let log = PostLog::new(&skill.dir);
                 let a = if from_phrase { "" } else { args };
                 let (sub, rest) = a.split_once(char::is_whitespace).map(|(x, y)| (x, y.trim())).unwrap_or((a, ""));
@@ -165,14 +217,17 @@ impl Daemon {
                         let lessons = Lessons::new(&skill.dir);
                         let out = posts::run_daily(&*self.llm, &skill, &rules, &lessons, &log, today).await?;
                         let ids = out.persist(&log, &lessons, Utc::now())?;
-                        let mut msgs = out.render(&rules, &ids);
-                        msgs.push(format!("📋 {}", out.finding()));
+                        let mut msgs: Vec<Reply> = out.render_with_buttons(&rules, &ids).into_iter().map(|(text, keyboard)| Reply { text, keyboard }).collect();
+                        // the cloud can hand this batch out again while the laptop is off
+                        posts::save_batch(&skill.dir, today, &msgs.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
+                        self.nudge_mirror();
+                        msgs.push(Reply::from(format!("📋 {}", out.finding())));
                         Ok(msgs)
                     }
                     "log" => {
                         let (id, kv) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
                         log.set_metrics(id, kv)?;
-                        Ok(vec![format!("📈 logged metrics for {id}")])
+                        Ok(plain![format!("📈 logged metrics for {id}")])
                     }
                     "more" => {
                         let mut it = rest.split_whitespace();
@@ -180,32 +235,32 @@ impl Daemon {
                             Some("x" | "twitter") => "x",
                             Some("threads") => "threads",
                             Some("linkedin" | "li") => "linkedin",
-                            _ => return Ok(vec![format!("usage: /skill {name} more x|threads|linkedin [count]")]),
+                            _ => return Ok(plain![format!("usage: /skill {name} more x|threads|linkedin [count]")]),
                         };
                         let n: usize = it.next().and_then(|v| v.parse().ok()).unwrap_or(3).clamp(1, 10);
                         let mut r = rules;
                         r.platforms.retain(|p| p.key == key);
-                        let Some(p) = r.platforms.first_mut() else { return Ok(vec![format!("{name} has no '{key}' platform")]) };
+                        let Some(p) = r.platforms.first_mut() else { return Ok(plain![format!("{name} has no '{key}' platform")]) };
                         p.count = n;
                         let lessons = Lessons::new(&skill.dir);
                         let out = posts::run_daily(&*self.llm, &skill, &r, &lessons, &log, today).await?;
                         let ids = out.persist(&log, &lessons, Utc::now())?;
-                        let mut msgs = out.render(&r, &ids);
-                        msgs.push(format!("📋 {}", out.finding()));
+                        let mut msgs: Vec<Reply> = out.render_with_buttons(&r, &ids).into_iter().map(|(text, keyboard)| Reply { text, keyboard }).collect();
+                        msgs.push(Reply::from(format!("📋 {}", out.finding())));
                         Ok(msgs)
                     }
-                    "weekly" => Ok(vec![posts::weekly_report(&rules, &log, today)]),
-                    _ => Ok(vec![format!("{name}: run | more x|threads|linkedin [n] | log <id> likes=N replies=N reposts=N leads=N | weekly")]),
+                    "weekly" => Ok(plain![posts::weekly_report(&rules, &log, today)]),
+                    _ => Ok(plain![format!("{name}: run | more x|threads|linkedin [n] | log <id> likes=N replies=N reposts=N leads=N | weekly")]),
                 }
             }
             "native:visual" => {
                 let ctx = visual::Ctx { skill: &skill, llm: &*self.llm, today, roots: &self.cfg.workspace_allowlist };
                 let a = if from_phrase { "help" } else { args };
                 match visual::run(&ctx, a).await? {
-                    visual::Out::Messages(m) => Ok(m),
+                    visual::Out::Messages(m) => Ok(m.into_iter().map(Reply::from).collect()),
                     visual::Out::Review { directive, workspace } => {
                         let id = self.delegate_in(&directive, &workspace).await?;
-                        Ok(vec![self.queued_msg_pub(&id).await])
+                        Ok(plain![self.queued_msg_pub(&id).await])
                     }
                 }
             }
@@ -234,15 +289,18 @@ impl Daemon {
                 let directive = if rules.is_empty() { format!("{base}{extra}") } else { format!("{base}{extra}\n\nShared rules:\n{rules}") };
                 let id = self.delegate_in(&directive, &ws).await?;
                 self.skill_tasks.lock().unwrap().insert(name.to_string(), id.clone());
-                Ok(vec![self.queued_msg_pub(&id).await])
+                Ok(plain![self.queued_msg_pub(&id).await])
             }
-            "laptop" => Ok(vec![format!("💻 {}\n{}", skill.meta.name, skill.meta.directive.clone().unwrap_or_else(|| skill.meta.desc.clone()))]),
+            "laptop" => Ok(plain![format!("💻 {}\n{}", skill.meta.name, skill.meta.directive.clone().unwrap_or_else(|| skill.meta.desc.clone()))]),
             k => Err(anyhow!("unknown kind '{k}'")),
         }
     }
 
     /// Fire due, enabled schedules. The day is marked before the run so a crash or slow run can't repeat it.
     pub async fn tick_skills(self: &Arc<Self>) {
+        if self.agent.is_stopped() {
+            return;
+        }
         let now = Utc::now();
         let due: Vec<String> = {
             let reg = self.skills.lock().unwrap();
@@ -267,7 +325,7 @@ impl Daemon {
         for name in due {
             let d = self.clone();
             tokio::spawn(async move {
-                let msgs = match d.run_skill(&name, "", false).await {
+                let msgs = match d.run_skill_replies(&name, "", false).await {
                     Ok(m) => {
                         d.skill_retry.lock().unwrap().remove(&name);
                         m
@@ -281,15 +339,15 @@ impl Daemon {
                             let mut st = d.skill_state.lock().unwrap();
                             st.last_run.remove(&name);
                             st.save();
-                            vec![format!("❌ scheduled {name} failed: {e}\nRetrying in {RETRY_AFTER_MINUTES} min (try {attempts} of {MAX_RETRIES}).")]
+                            plain![format!("❌ scheduled {name} failed: {e}\nRetrying in {RETRY_AFTER_MINUTES} min (try {attempts} of {MAX_RETRIES}).")]
                         } else {
                             d.skill_retry.lock().unwrap().remove(&name);
-                            vec![format!("❌ scheduled {name} failed {MAX_RETRIES} times: {e}\nGiving up for today. Run it by hand: /skill {name}")]
+                            plain![format!("❌ scheduled {name} failed {MAX_RETRIES} times: {e}\nGiving up for today. Run it by hand: /skill {name}")]
                         }
                     }
                 };
-                for m in msgs {
-                    d.say(&m).await;
+                for m in &msgs {
+                    d.say_reply(m).await;
                 }
             });
         }

@@ -40,6 +40,9 @@ pub fn system_status() -> String {
 
 #[async_trait]
 impl Tool for StatusTool {
+    fn read_only(&self) -> bool {
+        true
+    }
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "system_status".into(),

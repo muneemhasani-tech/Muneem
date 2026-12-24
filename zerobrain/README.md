@@ -23,6 +23,8 @@ Telegram ─► triage (rules → LLM JSON → ask you) ─► self: chat/tools 
 AGENT_MEMORY.md ◄──► Claude Code (interactive, or headless `claude -p` when ENABLE_HEADLESS_CLAUDE=true)
 COMPLETED/FAILED ─► daemon notifies you once.   PENDING_DAEMON from Claude ─► closed action set.
 ```
+Big headless jobs run as a lead with sub-agents that save their work to files and send back short gists, and the chat brain recalls older memory only when it needs it (`SWARM`, `RECALL_ON_DEMAND`). What this was learned from and the token simulation behind it: [docs/AGENT_PATTERNS.md](docs/AGENT_PATTERNS.md).
+
 Telegram commands: `/code <task>`, `/status`, `/tasks`, `/jobs`, `/cancel <job>`, `/approve <id>`, `/deny <id>`, `/here`, `/claude`.
 
 ## Safety model (what the stress test forced)

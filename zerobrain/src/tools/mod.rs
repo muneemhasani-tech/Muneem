@@ -2,7 +2,9 @@ pub mod browser;
 pub mod computer;
 pub mod email;
 pub mod email_read;
+pub mod memory_recall;
 pub mod memory_write;
+pub mod notebook;
 pub mod path_policy;
 pub mod read_file;
 pub mod schedule_job;
@@ -22,6 +24,12 @@ pub trait Tool: Send + Sync {
     /// True if the output carries attacker-controlled text (web pages, email). After such a tool runs, the rest
     /// of the turn is treated as untrusted by the broker, so injected instructions cannot reach owner-level tools.
     fn returns_untrusted(&self) -> bool {
+        false
+    }
+    /// True if calling it changes nothing anywhere (reading a page, a mail, a file, memory). When the model asks for
+    /// several such calls at once they run side by side (an idea from Sentient; our own code). Results still go back
+    /// in the order asked, and taint and the broker work exactly as if they had run one by one.
+    fn read_only(&self) -> bool {
         false
     }
 }
@@ -82,6 +90,7 @@ mod policy_coverage {
             Arc::new(email::EmailSendTool::new(Arc::new(NoMail), "a@b.co".into(), 1)),
             Arc::new(email_read::EmailReadTool { source: Arc::new(NoSource) }),
             Arc::new(browser::BrowserReadTool::new(vec![])),
+            Arc::new(notebook::NotebookTool { cfg: notebook::NotebookConfig { bin: "nlm".into(), notebooks: String::new(), tags: "mra".into(), timeout_s: 1 } }),
             Arc::new(computer::ComputerRunTool::new(vec![], d.path().into(), d.path().into(), vec![], false, 1)),
         ];
         let b = Broker::standard();

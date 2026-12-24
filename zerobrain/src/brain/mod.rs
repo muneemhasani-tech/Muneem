@@ -13,8 +13,10 @@
 pub mod calllog;
 pub mod context;
 pub mod embed;
+pub mod figures;
 pub mod reference;
 pub mod store;
 pub mod tokens;
+pub mod mirror;
 pub mod shared;
 pub mod ventures;
