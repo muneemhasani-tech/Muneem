@@ -9,6 +9,7 @@ import {
   DEFAULT_DISCLOSURE,
   DRAFT_SYSTEM,
   IG_SETUP,
+  FB_SETUP,
   currentToken,
   decide,
   draftMessages,
@@ -55,6 +56,8 @@ beforeEach(async () => {
   await igSchema(DB);
   // replies were switched on an hour before T0: anything older is never answered
   await DB.prepare("INSERT INTO kv (k, v) VALUES ('ig_baseline', ?)").bind(String(T0 - 3_600_000)).run();
+  // these tests are about auto mode (keyword replies go by themselves); the default is ask, tested further down
+  await DB.prepare("INSERT INTO kv (k, v) VALUES ('inbox_instagram', 'auto')").run();
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -212,7 +215,7 @@ describe("comment to DM, every minute", () => {
     // his tap sends exactly the draft, once, as a private reply to that comment; the engine is judged right
     const send = world();
     const out = await igCommand(deps(), "send 1");
-    expect(out.text).toBe("✅ Sent to @asker.");
+    expect(out.text).toBe("✅ Sent to @asker on Instagram.");
     expect(posts(send).map(bodyOf)).toEqual([{ recipient: { comment_id: "c4" }, message: { text: draftText } }]);
     expect((await DB.prepare("SELECT verdict, why FROM eng_calls").first())).toEqual({ verdict: 1, why: "thumb" });
     const twice = world();
@@ -343,7 +346,7 @@ describe("rate limits, unclear answers and tokens", () => {
     await igTick(deps());
     T += 31 * 60_000;
     await igTick(deps());
-    const alerts = sent.filter((s) => s.text.includes("Instagram refused the token"));
+    const alerts = sent.filter((s) => s.text.includes("Instagram refused the key"));
     expect(alerts).toHaveLength(1);
     expect(alerts[0].text).toContain("[hidden]");
     expect(alerts[0].text).toContain("npx wrangler secret put IG_ACCESS_TOKEN");
@@ -393,32 +396,32 @@ describe("from Telegram", () => {
     await igTick(deps({ IG_USER_ID: "" }));
     expect(calls).toHaveLength(0);
     const out = await igCommand(deps({ IG_ACCESS_TOKEN: undefined }), "");
-    expect(out.text).toBe(IG_SETUP);
-    expect(out.text.split("\n")).toHaveLength(1);
+    expect(out.text).toBe(`${IG_SETUP}\n${FB_SETUP}`);
+    expect(out.text.split("\n")).toHaveLength(2); // one line per channel
   });
 
   it("/ig add, rules, off, leads, and the daily digest", async () => {
     const d = deps();
     const add = await igCommand(d, "add PRICE | Here is the list | https://example.com/p");
     expect(add.text).toContain('Keyword "PRICE" is on');
-    expect((await igCommand(d, "add LONG | " + "x".repeat(990))).text).toContain("too long for Instagram");
+    expect((await igCommand(d, "add LONG | " + "x".repeat(990))).text).toContain("That reply is too long (");
     const rules = await igCommand(d, "rules");
     expect(rules.text).toContain("🟢 PRICE (0 sent)");
     expect(rules.markup.inline_keyboard[0][0].callback_data).toBe("c:/ig off PRICE");
     expect((await igCommand(d, "off price")).text).toContain("is off");
     expect((await igCommand(d, "on PRICE")).text).toContain("on again");
     await DB.prepare("INSERT INTO ig_leads (username, comment, keyword, source, phone, at) VALUES ('buyer', 'PRICE please 01712345678', 'PRICE', 'comment', '01712345678', ?)").bind(T0 - 60_000).run();
-    expect((await igCommand(d, "leads")).text).toContain("@buyer (comment, PRICE, Sat 19 Dec 11:59)");
+    expect((await igCommand(d, "leads")).text).toContain("@buyer (Instagram comment, PRICE, Sat 19 Dec 11:59)");
     // the digest goes once, at 20:00 his time
     mockFetch([[/./, () => res({ data: [] })]]);
     T = Date.UTC(2026, 11, 19, 13, 59); // 19:59 Dhaka
     await igTick(d);
-    expect(sent.filter((s) => s.text.startsWith("📋 Instagram today"))).toHaveLength(0);
+    expect(sent.filter((s) => s.text.startsWith("📋 Messages today"))).toHaveLength(0);
     T = Date.UTC(2026, 11, 19, 14, 0);
     await igTick(d);
     T += 60_000;
     await igTick(d);
-    const dig = sent.filter((s) => s.text.startsWith("📋 Instagram today"));
+    const dig = sent.filter((s) => s.text.startsWith("📋 Messages today"));
     expect(dig).toHaveLength(1);
     expect(dig[0].text).toContain("1 new lead.");
     expect(dig[0].text).toContain("📞 01712345678");

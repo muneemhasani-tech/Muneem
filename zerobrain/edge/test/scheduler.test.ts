@@ -459,13 +459,13 @@ describe("guardrails: nothing is published without his Approve tap", () => {
     expect(posts(calls)).toHaveLength(0);
   });
   it("pause stops even approved posts; resume lets them go", async () => {
-    expect((await queueCommand(deps(), "pause")).text).toContain("Posting is paused");
+    expect((await queueCommand(deps(), "pause")).text).toContain("Everything is paused");
     await scheduleOk(deps(), "now fb Paused one", null);
     const calls = mockFetch([[`POST ${FB}/PAGE1/feed`, () => res({ id: "PAGE1_7" })]]);
     await tick();
     expect(posts(calls)).toHaveLength(0);
-    expect((await queueCommand(deps(), "")).text).toContain("⏸ Posting is paused");
-    expect((await queueCommand(deps(), "resume")).text).toContain("Posting is on again");
+    expect((await queueCommand(deps(), "")).text).toContain("⏸ Everything is paused");
+    expect((await queueCommand(deps(), "resume")).text).toContain("Sending is on again");
     await tick();
     expect(posts(calls)).toHaveLength(1);
   });

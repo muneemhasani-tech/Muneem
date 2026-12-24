@@ -16,7 +16,7 @@
 import type { Markup } from "./buttons";
 import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
-import { Budget, GRAPH_VERSION, IG_HOST, Stop, call, currentToken, refreshToken, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
+import { Budget, GRAPH_VERSION, IG_HOST, Stop, call, currentToken, outboundPaused, refreshToken, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -320,7 +320,7 @@ const reviewButtons = (id: number) => kb([[cmdBtn("✅ Approve", `/queue ok ${id
 export const NEEDS_OK = "Nothing goes out until you tap ✅ Approve.";
 const buttonsFor = (p: Post) => (p.state === "review" ? reviewButtons(p.id) : p.state === "queued" ? queueButtons(p.id) : undefined);
 async function paused(DB: D1Database): Promise<boolean> {
-  return (await DB.prepare("SELECT v FROM kv WHERE k = 'posting_paused'").first<{ v: string }>())?.v === "1";
+  return outboundPaused(DB);
 }
 
 function postText(p: Post, media: MediaRow[], off: number): string {
@@ -402,12 +402,12 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   const word = arg.trim().toLowerCase();
   if (word === "check") return { text: await postingCheck(d) };
   if (word === "pause" || word === "stop") {
-    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('posting_paused', '1') ON CONFLICT(k) DO UPDATE SET v = '1'").run();
-    return { text: "⏸ Posting is paused. Nothing will be published, even approved posts, until you send /queue resume.", markup: kb([[cmdBtn("▶️ Resume posting", "/queue resume")]]) };
+    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('outbound_paused', '1') ON CONFLICT(k) DO UPDATE SET v = '1'").run();
+    return { text: "⏸ Everything is paused: no posts (even approved ones) and no replies go out until you send /queue resume.", markup: kb([[cmdBtn("▶️ Resume", "/queue resume")]]) };
   }
   if (word === "resume" || word === "start") {
-    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('posting_paused', '0') ON CONFLICT(k) DO UPDATE SET v = '0'").run();
-    return { text: "▶️ Posting is on again. Approved posts go out at their times." };
+    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('outbound_paused', '0') ON CONFLICT(k) DO UPDATE SET v = '0'").run();
+    return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig)." };
   }
   const m = arg.trim().match(/^(now|move|del|delete|cancel|retry|ok|approve|yes)?\s*#?(\d+)?\s*([\s\S]*)$/i);
   const op = (m?.[1] ?? "").toLowerCase();
@@ -430,7 +430,7 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
       const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?) WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), id).first<Post>();
       if (!r) return { text: `Post #${id} can't be approved now.` };
       const when = late ? "within a minute (its time had passed)" : `${exactWhen(r.due_at, d.off)} (your time)`;
-      const stop = (await paused(d.DB)) ? "\n⏸ Posting is paused, so it waits until you send /queue resume." : "";
+      const stop = (await paused(d.DB)) ? "\n⏸ Everything is paused, so it waits until you send /queue resume." : "";
       return { text: `✅ Approved. Post #${id} goes out ${when} on ${platformsOf(r).map((x) => NAMES[x]).join(", ")}.${stop}`, markup: queueButtons(id) };
     }
     case "now": {
@@ -471,8 +471,9 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
 
 async function queueList(d: SchedDeps): Promise<Out> {
   const rows = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state IN ('review','queued','publishing') ORDER BY due_at LIMIT 10").all<Post>()).results;
-  if (!rows.length) return { text: `Nothing is queued. ${SCHEDULE_USAGE.split("\n")[2]}` };
-  const lines = [(await paused(d.DB)) ? "⏸ Posting is paused (/queue resume turns it on).\n🗓 Queued (your time):" : "🗓 Queued (your time):"];
+  const stop = (await paused(d.DB)) ? "⏸ Everything is paused (/queue resume turns it on).\n" : "";
+  if (!rows.length) return { text: `${stop}Nothing is queued. ${SCHEDULE_USAGE.split("\n")[2]}` };
+  const lines = [`${stop}🗓 Queued (your time):`];
   const btns = [];
   for (const p of rows) {
     const media = await mediaOfPost(d.DB, p.id);
@@ -923,7 +924,7 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
   }
 
   lines.push("📋 X and TikTok: I send you the text at the time, and you post it yourself.");
-  lines.push("", `🔒 Every post waits for your ✅ Approve tap.${(await paused(d.DB)) ? " ⏸ Posting is paused now." : ""}`);
+  lines.push("", `🔒 Every post waits for your ✅ Approve tap.${(await paused(d.DB)) ? " ⏸ Everything is paused now." : ""}`);
   return lines.join("\n");
 }
 

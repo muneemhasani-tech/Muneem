@@ -249,6 +249,8 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "hire", arg };
     case "ig":
     case "instagram":
+    case "inbox":
+    case "replies":
       return { op: "ig", arg };
     case "schedule":
       return { op: "schedule", arg };

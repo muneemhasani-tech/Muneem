@@ -52,6 +52,7 @@ export interface IgEnv {
   IG_DISCLOSURE?: string;
   THREADS_TOKEN?: string;
   FB_PAGE_TOKEN?: string;
+  FB_PAGE_ID?: string;
   LINKEDIN_TOKEN?: string;
 }
 
@@ -326,6 +327,14 @@ export async function igSchema(DB: D1Database) {
     DB.prepare("CREATE TABLE IF NOT EXISTS ig_drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL, draft TEXT NOT NULL, warn TEXT NOT NULL DEFAULT '', row INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'wait', at INTEGER NOT NULL)"),
     DB.prepare("CREATE TABLE IF NOT EXISTS ig_users (user_id TEXT PRIMARY KEY, username TEXT, opted_out INTEGER NOT NULL DEFAULT 0, disclosed INTEGER NOT NULL DEFAULT 0, last_in INTEGER)"),
   ]);
+  // Facebook (24 Dec 2026): events and leads say which channel they came from
+  for (const t of ["ig_events", "ig_leads"]) {
+    try {
+      await DB.prepare(`ALTER TABLE ${t} ADD COLUMN channel TEXT NOT NULL DEFAULT 'instagram'`).run();
+    } catch {
+      /* already there */
+    }
+  }
   ready.add(DB);
 }
 
@@ -377,7 +386,7 @@ export type IgCmd =
   | { op: "usage"; msg: string };
 
 export const IG_USAGE =
-  "Instagram replies:\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send";
+  "Replies on Instagram and Facebook (/inbox works too):\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send\n/ig fb on, /ig fb off: Facebook replies (ask mode: each reply waits for your Send)\n/ig fb auto: keyword replies go by themselves; /ig fb ask: back behind your Send\n/ig pause, /ig resume: stop or restart every post and reply";
 
 export function parseIgCommand(arg: string): IgCmd {
   const t = arg.trim();
@@ -440,6 +449,8 @@ export interface Ev {
   state: string;
   rule_id: number | null;
   tries: number;
+  /** instagram (the default) or facebook */
+  channel?: string | null;
 }
 export type Decision = { act: "reply"; rule: Rule } | { act: "draft" } | { act: "optout" } | { act: "skip"; state: string; why: string };
 
@@ -460,7 +471,7 @@ export function decide(ev: Ev, o: { now: number; baseline: number; ownIds: strin
 // ---------- AI drafts: written by the engines, sent only on his tap ----------
 
 export const DRAFT_SYSTEM = [
-  "You draft a reply the owner may send to a person who wrote to his business on Instagram. He reads it first and decides.",
+  "You draft a reply the owner may send to a person who wrote to his business on Instagram or Facebook. He reads it first and decides.",
   "Rules:",
   "- Use only facts from the owner's notes below.",
   "- Never state or promise a price, discount, availability, date, size, legal or tax point, or any terms unless that exact detail is in his notes. If they ask for one of those and the notes do not have it, say he will confirm it personally.",
@@ -470,8 +481,9 @@ export const DRAFT_SYSTEM = [
   "- Reply with the message text only.",
 ].join("\n");
 
-export function draftMessages(ev: Pick<Ev, "kind" | "username" | "text">, context: string): Msg[] {
-  const where = ev.kind === "comment" ? "commented on one of his posts" : "sent him a DM";
+export function draftMessages(ev: Pick<Ev, "kind" | "username" | "text"> & { channel?: string | null }, context: string): Msg[] {
+  const on = ev.channel === "facebook" ? " on Facebook" : " on Instagram";
+  const where = ev.kind === "comment" ? `commented on one of his posts${on}` : `sent him a message${on}`;
   return [
     { role: "system", content: `${DRAFT_SYSTEM}\n\n${context || "His notes: none match this message."}` },
     { role: "user", content: `@${ev.username ?? "someone"} ${where}:\n<<<\n${ev.text.slice(0, 1500)}\n>>>\nWrite the reply.` },
@@ -510,188 +522,284 @@ export function rewriteIgEdit(update: any): boolean {
 }
 const draftButtons = (id: number) => kb([[cmdBtn("✅ Send", `/ig send ${id}`), cmdBtn("✏️ Edit", `/ig edit ${id}`), cmdBtn("❌ Skip", `/ig skip ${id}`)]]);
 
-// ---------- the Instagram client for one tick ----------
+// ---------- channels: Instagram and the Facebook Page (Messenger and comments) share one engine ----------
+//
+// Guardrails (24 Dec 2026, his rule: nothing goes out without his permission):
+// - Facebook replies are off until he sends /ig facebook on (its Page key is also the posting key). Instagram is on
+//   once its secrets are set, as before.
+// - Each channel has a mode. "ask" (the default): every reply, keyword ones too, comes to him as a draft and goes
+//   out only on his Send tap. "auto": keyword replies (his own words, no model) go out by themselves; AI drafts
+//   still always wait for Send.
+// - One stop switch (/ig pause, shared with /queue pause) blocks every outbound send, checked in deliver itself.
+// - What was there before a channel was switched on is never answered.
+
+export type Channel = "instagram" | "facebook";
+export const CHANNELS: Channel[] = ["instagram", "facebook"];
+export const CH_NAME: Record<Channel, string> = { instagram: "Instagram", facebook: "Facebook" };
+const PFX: Record<Channel, string> = { instagram: "ig", facebook: "fb" };
+const CH_ALIAS: Record<string, Channel> = { instagram: "instagram", ig: "instagram", insta: "instagram", facebook: "facebook", fb: "facebook", messenger: "facebook", page: "facebook" };
+/** Graph calls per tick for Facebook (shares the cron's 50 with Instagram and the post queue). */
+export const FB_TICK_CALLS = 10;
+/** The kv key of the one stop switch, shared with the post queue (scheduler.ts). */
+export const PAUSE_KEY = "outbound_paused";
+export const PAUSED_TEXT = "⏸ Everything is paused: no posts and no replies go out until you send /ig resume (or /queue resume).";
+
+export const fbReady = (env: IgEnv) => !!(env.FB_PAGE_TOKEN?.trim() && env.FB_PAGE_ID?.trim());
+const chReady = (ch: Channel, env: IgEnv) => (ch === "instagram" ? igReady(env) : fbReady(env));
+export const FB_SETUP = "Facebook needs FB_PAGE_ID and FB_PAGE_TOKEN (a Page key with pages_messaging and pages_read_user_content): in zerobrain/edge run npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml.";
+
+export async function outboundPaused(DB: D1Database): Promise<boolean> {
+  return (await kvGet(DB, PAUSE_KEY)) === "1";
+}
+export type Mode = "off" | "ask" | "auto";
+/** Instagram: on (ask) once connected unless he turned it off; Facebook: off until he turns it on. */
+export async function modeOf(DB: D1Database, ch: Channel): Promise<Mode> {
+  const v = await kvGet(DB, `inbox_${ch}`);
+  if (v === "off" || v === "ask" || v === "auto") return v;
+  return ch === "instagram" ? "ask" : "off";
+}
+
+class Paused extends Error {}
+
+// ---------- the client for one tick ----------
 
 interface Own {
   ids: string[];
   name: string | null;
 }
 interface Client {
+  ch: Channel;
   get(path: string, q?: Record<string, string>): Promise<GraphRes>;
   post(path: string, body: unknown): Promise<GraphRes>;
+  /** the Instagram account id or the Facebook Page id */
   ig: string;
 }
 
 /** Throttled: wait 1, 2, 4 ... up to 60 minutes; the next clean tick resets it. */
-async function backOff(d: IgDeps, why: string) {
-  const n = (await kvNum(d.DB, "ig_backoff_n")) + 1;
-  await kvSet(d.DB, "ig_backoff_n", String(n));
-  await kvSet(d.DB, "ig_backoff_until", String(d.now() + Math.min(60, 2 ** (n - 1)) * MIN));
-  console.log("instagram backing off", n, why.slice(0, 80));
+async function backOff(d: IgDeps, ch: Channel, why: string) {
+  const p = PFX[ch];
+  const n = (await kvNum(d.DB, `${p}_backoff_n`)) + 1;
+  await kvSet(d.DB, `${p}_backoff_n`, String(n));
+  await kvSet(d.DB, `${p}_backoff_until`, String(d.now() + Math.min(60, 2 ** (n - 1)) * MIN));
+  console.log(`${CH_NAME[ch]} backing off`, n, why.slice(0, 80));
 }
 /** A bad token: tell him once a day what to do, and stop calling for 30 minutes. */
-async function tokenTrouble(d: IgDeps, why: string) {
-  await kvSet(d.DB, "ig_backoff_until", String(d.now() + 30 * MIN));
+async function tokenTrouble(d: IgDeps, ch: Channel, why: string) {
+  const p = PFX[ch];
+  await kvSet(d.DB, `${p}_backoff_until`, String(d.now() + 30 * MIN));
   const today = localDateKey(d.now(), d.off);
-  if ((await kvGet(d.DB, "ig_token_alert")) === today) return;
-  await kvSet(d.DB, "ig_token_alert", today);
-  await d.send(`⚠️ Instagram refused the token: ${why}. Replies are paused. Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN`);
+  if ((await kvGet(d.DB, `${p}_token_alert`)) === today) return;
+  await kvSet(d.DB, `${p}_token_alert`, today);
+  const fix = ch === "instagram" ? "Make a new long-lived token in your Meta app and run: npx wrangler secret put IG_ACCESS_TOKEN" : "Make a new Page key and run: npx wrangler secret put FB_PAGE_TOKEN";
+  await d.send(`⚠️ ${CH_NAME[ch]} refused the key: ${why}. Replies there are paused. ${fix}`);
 }
 
-async function igClient(d: IgDeps, budget: Budget): Promise<Client | null> {
-  const token = await currentToken(d.DB, d.env, "instagram");
-  const ig = d.env.IG_USER_ID?.trim();
-  if (!token || !ig) return null;
-  const base = `${IG_HOST}/${d.env.META_GRAPH_VERSION || GRAPH_VERSION}`;
+async function client(d: IgDeps, ch: Channel, budget: Budget): Promise<Client | null> {
+  const v = d.env.META_GRAPH_VERSION || GRAPH_VERSION;
+  const token = ch === "instagram" ? await currentToken(d.DB, d.env, "instagram") : d.env.FB_PAGE_TOKEN?.trim();
+  const id = ch === "instagram" ? d.env.IG_USER_ID?.trim() : d.env.FB_PAGE_ID?.trim();
+  if (!token || !id) return null;
+  const base = ch === "instagram" ? `${IG_HOST}/${v}` : `https://graph.facebook.com/${v}`;
   const secrets = tokensOf(d.env, token);
   const run = async (url: string, o: CallOpts) => {
     if (!budget.take()) throw new Stop("out of calls");
     const r = await call(url, { ...o, bearer: token }, secrets);
     if (r.err?.kind === "rate") {
-      await backOff(d, r.err.message);
+      await backOff(d, ch, r.err.message);
       throw new Stop("throttled");
     }
     if (r.err?.kind === "token") {
-      await tokenTrouble(d, r.err.message);
+      await tokenTrouble(d, ch, r.err.message);
       throw new Stop("token");
     }
     if (r.busy) {
       // still a good answer, but no more calls this tick, and a pause before the next
       budget.left = 0;
-      await backOff(d, "usage above 80%");
+      await backOff(d, ch, "usage above 80%");
     }
     return r;
   };
   return {
-    ig,
+    ch,
+    ig: id,
     get: (path, q = {}) => run(`${base}${path}${Object.keys(q).length ? `?${new URLSearchParams(q)}` : ""}`, { method: "GET" }),
     post: (path, body) => run(`${base}${path}`, { method: "POST", json: body }),
   };
 }
 
-/** His own account's ids and name, so his replies under his posts are never answered. Read once. */
+/** His own account's ids and name, so his own replies are never answered. Read once. */
 async function ownAccount(d: IgDeps, g: Client): Promise<Own> {
-  const raw = await kvGet(d.DB, "ig_own");
+  const key = `${PFX[g.ch]}_own`;
+  const raw = await kvGet(d.DB, key);
   if (raw) return JSON.parse(raw);
+  if (g.ch === "facebook") {
+    const own: Own = { ids: [`fb:${g.ig}`], name: null };
+    await kvSet(d.DB, key, JSON.stringify(own));
+    return own;
+  }
   const r = await g.get("/me", { fields: "user_id,username" });
   const own: Own = { ids: [...new Set([g.ig, String(r.data?.user_id ?? ""), String(r.data?.id ?? "")].filter(Boolean))], name: r.data?.username ? String(r.data.username) : null };
-  if (r.ok) await kvSet(d.DB, "ig_own", JSON.stringify(own));
+  if (r.ok) await kvSet(d.DB, key, JSON.stringify(own));
   return own;
 }
 
-async function addEvent(d: IgDeps, e: { ext_id: string; kind: "comment" | "dm"; media_id: string | null; user_id: string | null; username: string | null; text: string; at: number }) {
-  await d.DB.prepare("INSERT OR IGNORE INTO ig_events (ext_id, kind, media_id, user_id, username, text, at, state, seen) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?)")
-    .bind(e.ext_id, e.kind, e.media_id, e.user_id, e.username, e.text.slice(0, 2000), e.at, d.now())
+async function addEvent(d: IgDeps, ch: Channel, e: { ext_id: string; kind: "comment" | "dm"; media_id: string | null; user_id: string | null; username: string | null; text: string; at: number }) {
+  await d.DB.prepare("INSERT OR IGNORE INTO ig_events (ext_id, kind, media_id, user_id, username, text, at, state, seen, channel) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)")
+    .bind(e.ext_id, e.kind, e.media_id, e.user_id, e.username, e.text.slice(0, 2000), e.at, d.now(), ch)
+    .run();
+}
+async function seenUser(d: IgDeps, userId: string, username: string | null, at: number) {
+  await d.DB.prepare("INSERT INTO ig_users (user_id, username, last_in) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET last_in = MAX(COALESCE(last_in, 0), excluded.last_in), username = COALESCE(excluded.username, username)")
+    .bind(userId, username, at)
     .run();
 }
 
 /** New comments on his latest posts. The post list is re-read every 10 minutes (then all 5 are checked); between
  *  those, only the latest 3. A per-post cursor skips what was already read. */
 async function pollComments(d: IgDeps, g: Client) {
-  const cache = JSON.parse((await kvGet(d.DB, "ig_media")) ?? '{"at":0,"ids":[]}') as { at: number; ids: string[] };
+  const p = PFX[g.ch];
+  const fb = g.ch === "facebook";
+  const cache = JSON.parse((await kvGet(d.DB, `${p}_media`)) ?? '{"at":0,"ids":[]}') as { at: number; ids: string[] };
   let ids = cache.ids;
   const fresh = d.now() - cache.at >= MEDIA_REFRESH_MS;
   if (fresh) {
-    const r = await g.get(`/${g.ig}/media`, { fields: "id,timestamp", limit: "5" });
+    const r = await g.get(fb ? `/${g.ig}/posts` : `/${g.ig}/media`, { fields: fb ? "id,created_time" : "id,timestamp", limit: fb ? "3" : "5" });
     if (r.ok && Array.isArray(r.data?.data)) {
-      ids = r.data.data.map((m: any) => String(m.id)).slice(0, 5);
-      await kvSet(d.DB, "ig_media", JSON.stringify({ at: d.now(), ids }));
+      ids = r.data.data.map((m: any) => String(m.id)).slice(0, fb ? 3 : 5);
+      await kvSet(d.DB, `${p}_media`, JSON.stringify({ at: d.now(), ids }));
     }
   }
   for (const media of fresh ? ids : ids.slice(0, 3)) {
-    // `from` gives the commenter's id; if Meta ever refuses the field (#100), the poll goes on without it
-    const noFrom = (await kvGet(d.DB, "ig_nofrom")) === "1";
-    let r = await g.get(`/${media}/comments`, { fields: noFrom ? "id,text,timestamp,username" : "id,text,timestamp,username,from", limit: "50" });
-    if (!noFrom && r.err?.code === 100) {
-      r = await g.get(`/${media}/comments`, { fields: "id,text,timestamp,username", limit: "50" });
-      if (r.ok) await kvSet(d.DB, "ig_nofrom", "1");
+    let r: GraphRes;
+    if (fb) {
+      // Meta hides who commented from this app (no App Review), so `from` is often missing; a private reply
+      // needs only the comment's id, and can_reply_privately says whether one is still allowed
+      r = await g.get(`/${media}/comments`, { fields: "id,message,created_time,from,can_reply_privately", limit: "50" });
+    } else {
+      // `from` gives the commenter's id; if Meta ever refuses the field (#100), the poll goes on without it
+      const noFrom = (await kvGet(d.DB, "ig_nofrom")) === "1";
+      r = await g.get(`/${media}/comments`, { fields: noFrom ? "id,text,timestamp,username" : "id,text,timestamp,username,from", limit: "50" });
+      if (!noFrom && r.err?.code === 100) {
+        r = await g.get(`/${media}/comments`, { fields: "id,text,timestamp,username", limit: "50" });
+        if (r.ok) await kvSet(d.DB, "ig_nofrom", "1");
+      }
     }
     if (!r.ok || !Array.isArray(r.data?.data)) continue; // comments off on that post, or it was deleted
-    const cursor = await kvNum(d.DB, `igc_${media}`);
+    const cursor = await kvNum(d.DB, `${p}c_${media}`);
     let top = cursor;
-    const rows = r.data.data.map((c: any) => ({ c, ts: parseIso(c.timestamp) })).sort((a: any, b: any) => a.ts - b.ts);
+    const rows = r.data.data.map((c: any) => ({ c, ts: parseIso(fb ? c.created_time : c.timestamp) })).sort((a: any, b: any) => a.ts - b.ts);
     for (const { c, ts } of rows) {
       if (ts < cursor || !c?.id) continue; // equal times may be new: the UNIQUE id keeps those single
-      await addEvent(d, { ext_id: `c:${c.id}`, kind: "comment", media_id: media, user_id: c.from?.id ? String(c.from.id) : null, username: c.username ?? c.from?.username ?? null, text: String(c.text ?? ""), at: ts });
       top = Math.max(top, ts);
+      if (fb) {
+        if (c.can_reply_privately === false) continue;
+        await addEvent(d, g.ch, { ext_id: `fc:${c.id}`, kind: "comment", media_id: media, user_id: c.from?.id ? `fb:${c.from.id}` : null, username: c.from?.name ?? null, text: String(c.message ?? ""), at: ts });
+      } else await addEvent(d, g.ch, { ext_id: `c:${c.id}`, kind: "comment", media_id: media, user_id: c.from?.id ? String(c.from.id) : null, username: c.username ?? c.from?.username ?? null, text: String(c.text ?? ""), at: ts });
     }
-    if (top !== cursor) await kvSet(d.DB, `igc_${media}`, String(top));
+    if (top !== cursor) await kvSet(d.DB, `${p}c_${media}`, String(top));
   }
 }
 
-/** New DMs, through the Conversations API (documented for Instagram Login: conversations, then a conversation's
- *  message ids, then each message's details). Every 2 minutes, at most 2 conversations and 3 messages each per
- *  tick; the rest wait for the next poll because the cursor only moves past what was read. */
+/** New DMs, through the Conversations API. Every 2 minutes, at most 2 conversations and 3 messages each per tick;
+ *  the rest wait for the next poll because the cursor only moves past what was read. Instagram (as documented for
+ *  Instagram Login): conversations, then a conversation's message ids, then each message. Facebook: conversations,
+ *  then each conversation's messages with their details in one call. */
 async function pollDms(d: IgDeps, g: Client, own: Own) {
-  if (d.now() - (await kvNum(d.DB, "ig_dm_polled")) < DM_POLL_MS) return;
-  await kvSet(d.DB, "ig_dm_polled", String(d.now()));
-  const baseline = await kvNum(d.DB, "ig_baseline");
-  const r = await g.get("/me/conversations", { platform: "instagram", limit: "10" });
+  const p = PFX[g.ch];
+  const fb = g.ch === "facebook";
+  if (d.now() - (await kvNum(d.DB, `${p}_dm_polled`)) < DM_POLL_MS) return;
+  await kvSet(d.DB, `${p}_dm_polled`, String(d.now()));
+  const baseline = await kvNum(d.DB, `${p}_baseline`);
+  const r = await g.get(fb ? `/${g.ig}/conversations` : "/me/conversations", fb ? { platform: "messenger", fields: "updated_time", limit: "10" } : { platform: "instagram", limit: "10" });
   if (!r.ok || !Array.isArray(r.data?.data)) return;
   const convs: Array<{ id: string; upd: number; cur: number }> = [];
   for (const c of r.data.data) {
-    const cur = Math.max(baseline, await kvNum(d.DB, `igm_${c.id}`));
+    const cur = Math.max(baseline, await kvNum(d.DB, `${p}m_${c.id}`));
     const upd = parseIso(c.updated_time);
     if (c?.id && upd > cur) convs.push({ id: String(c.id), upd, cur });
   }
   for (const c of convs.sort((a, b) => a.upd - b.upd).slice(0, 2)) {
-    const m = await g.get(`/${c.id}`, { fields: "messages" });
-    const list: Array<{ id: string; at: number }> = (m.data?.messages?.data ?? []).map((x: any) => ({ id: String(x.id), at: parseIso(x.created_time) }));
     let cur = c.cur;
-    for (const msg of list.filter((x) => x.at > c.cur).sort((a, b) => a.at - b.at).slice(0, 3)) {
-      const det = await g.get(`/${msg.id}`, { fields: "id,created_time,from,message" });
-      if (det.ok) {
-        const from = det.data?.from ?? {};
-        const mine = own.ids.includes(String(from.id ?? "")) || (!!own.name && String(from.username ?? "").toLowerCase() === own.name.toLowerCase());
-        if (!mine && typeof det.data?.message === "string" && det.data.message.trim())
-          await addEvent(d, { ext_id: `m:${msg.id}`, kind: "dm", media_id: null, user_id: from.id ? String(from.id) : null, username: from.username ?? null, text: det.data.message, at: msg.at });
-        if (!mine && from.id) await d.DB.prepare("INSERT INTO ig_users (user_id, username, last_in) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET last_in = MAX(COALESCE(last_in, 0), excluded.last_in), username = COALESCE(excluded.username, username)").bind(String(from.id), from.username ?? null, msg.at).run();
+    if (fb) {
+      const m = await g.get(`/${c.id}/messages`, { fields: "id,created_time,from,message", limit: "10" });
+      const list = (m.data?.data ?? []).map((x: any) => ({ x, at: parseIso(x.created_time) }));
+      for (const { x, at } of list.filter((y: any) => y.at > c.cur).sort((a: any, b: any) => a.at - b.at).slice(0, 3)) {
+        const uid = x.from?.id ? `fb:${x.from.id}` : null;
+        const mine = !!uid && own.ids.includes(uid);
+        if (!mine && uid && typeof x.message === "string" && x.message.trim()) await addEvent(d, g.ch, { ext_id: `fm:${x.id}`, kind: "dm", media_id: null, user_id: uid, username: x.from?.name ?? null, text: x.message, at });
+        if (!mine && uid) await seenUser(d, uid, x.from?.name ?? null, at);
+        cur = Math.max(cur, at);
       }
-      cur = Math.max(cur, msg.at);
+    } else {
+      const m = await g.get(`/${c.id}`, { fields: "messages" });
+      const list: Array<{ id: string; at: number }> = (m.data?.messages?.data ?? []).map((x: any) => ({ id: String(x.id), at: parseIso(x.created_time) }));
+      for (const msg of list.filter((x) => x.at > c.cur).sort((a, b) => a.at - b.at).slice(0, 3)) {
+        const det = await g.get(`/${msg.id}`, { fields: "id,created_time,from,message" });
+        if (det.ok) {
+          const from = det.data?.from ?? {};
+          const mine = own.ids.includes(String(from.id ?? "")) || (!!own.name && String(from.username ?? "").toLowerCase() === own.name.toLowerCase());
+          if (!mine && typeof det.data?.message === "string" && det.data.message.trim())
+            await addEvent(d, g.ch, { ext_id: `m:${msg.id}`, kind: "dm", media_id: null, user_id: from.id ? String(from.id) : null, username: from.username ?? null, text: det.data.message, at: msg.at });
+          if (!mine && from.id) await seenUser(d, String(from.id), from.username ?? null, msg.at);
+        }
+        cur = Math.max(cur, msg.at);
+      }
     }
-    await kvSet(d.DB, `igm_${c.id}`, String(cur));
+    await kvSet(d.DB, `${p}m_${c.id}`, String(cur));
   }
 }
 
 async function saveLead(d: IgDeps, ev: Ev, keyword: string) {
   // the same person and keyword within a day is one lead, not two
-  const dup = await d.DB.prepare("SELECT 1 AS x FROM ig_leads WHERE COALESCE(user_id, username) = COALESCE(?, ?) AND keyword = ? AND at > ?").bind(ev.user_id, ev.username, keyword, d.now() - DAY).first();
+  const dup = await d.DB.prepare("SELECT 1 AS x FROM ig_leads WHERE COALESCE(user_id, username, comment) = COALESCE(?, ?, ?) AND keyword = ? AND at > ?").bind(ev.user_id, ev.username, ev.text.slice(0, 1000), keyword, d.now() - DAY).first();
   if (dup) return;
-  await d.DB.prepare("INSERT INTO ig_leads (username, user_id, comment, keyword, media_id, source, phone, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(ev.username, ev.user_id, ev.text.slice(0, 1000), keyword, ev.media_id, ev.kind, findPhone(ev.text), d.now())
+  await d.DB.prepare("INSERT INTO ig_leads (username, user_id, comment, keyword, media_id, source, phone, at, channel) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(ev.username, ev.user_id, ev.text.slice(0, 1000), keyword, ev.media_id, ev.kind, findPhone(ev.text), d.now(), evChannel(ev))
     .run();
 }
 
-/** One message to this person: a private reply to their comment, or a DM inside the 24 hour window. */
-async function deliver(g: Client, ev: Pick<Ev, "kind" | "ext_id" | "user_id">, text: string): Promise<GraphRes> {
+const evChannel = (ev: Pick<Ev, "channel">): Channel => (ev.channel === "facebook" ? "facebook" : "instagram");
+
+/** One message to this person: a private reply to their comment, or a DM inside the 24 hour window. Nothing goes
+ *  out while the stop switch is on: this is the one place every reply passes through. */
+async function deliver(d: IgDeps, g: Client, ev: Pick<Ev, "kind" | "ext_id" | "user_id">, text: string): Promise<GraphRes> {
+  if (await outboundPaused(d.DB)) throw new Paused("paused");
+  const body = clipBytes(text, MAX_TEXT_BYTES);
+  if (g.ch === "facebook") {
+    const recipient = ev.kind === "comment" ? { comment_id: ev.ext_id.slice(3) } : { id: String(ev.user_id ?? "").replace(/^fb:/, "") };
+    return g.post(`/${g.ig}/messages`, { recipient, message: { text: body }, messaging_type: "RESPONSE" });
+  }
   const recipient = ev.kind === "comment" ? { comment_id: ev.ext_id.slice(2) } : { id: ev.user_id };
-  return g.post(`/${g.ig}/messages`, { recipient, message: { text: clipBytes(text, MAX_TEXT_BYTES) } });
+  return g.post(`/${g.ig}/messages`, { recipient, message: { text: body } });
 }
 
 async function setEv(d: IgDeps, id: number, state: string, err: string | null = null, rule: number | null = null) {
   await d.DB.prepare("UPDATE ig_events SET state = ?, err = ?, rule_id = COALESCE(?, rule_id) WHERE id = ?").bind(state, err, rule, id).run();
 }
 
-/** A failed send is retried only when Meta clearly refused it (throttling, a bad token, out of calls). An unclear
- *  answer (5xx, no answer) is not retried, because it may have gone out and a person must never get it twice. */
+/** A failed send is retried only when Meta clearly refused it (throttling, a bad token, out of calls) or the stop
+ *  switch was on. An unclear answer (5xx, no answer) is not retried: a person must never get it twice. */
 async function sendFailed(d: IgDeps, ev: Ev, e: unknown, r?: GraphRes): Promise<void> {
-  if (e instanceof Stop) {
+  if (e instanceof Stop || e instanceof Paused) {
     await setEv(d, ev.id, "new");
-    throw e;
+    throw e instanceof Paused ? new Stop("paused") : e;
   }
-  const why = r?.err?.kind === "transient" ? "Instagram did not answer clearly, so I did not try again (no double messages)" : (r?.err?.message ?? String(e)).slice(0, 200);
+  const name = CH_NAME[evChannel(ev)];
+  const why = r?.err?.kind === "transient" ? `${name} did not answer clearly, so I did not try again (no double messages)` : (r?.err?.message ?? String(e)).slice(0, 200);
   await setEv(d, ev.id, "failed", why);
 }
 
-async function handleEvent(d: IgDeps, g: Client, ev: Ev, rules: Rule[], own: Own, baseline: number) {
+async function handleEvent(d: IgDeps, g: Client, ev: Ev, rules: Rule[], own: Own, baseline: number, mode: Mode) {
   const user = ev.user_id ? await d.DB.prepare("SELECT opted_out, disclosed FROM ig_users WHERE user_id = ?").bind(ev.user_id).first<{ opted_out: number; disclosed: number }>() : null;
   // keywords this person already got in the last day: a second comment with the same word gets nothing
   const recent = new Set<number>(
-    (
-      await d.DB.prepare("SELECT DISTINCT rule_id FROM ig_events WHERE state = 'replied' AND COALESCE(user_id, username) = COALESCE(?, ?) AND at > ? AND rule_id IS NOT NULL")
-        .bind(ev.user_id, ev.username, d.now() - DAY)
-        .all<{ rule_id: number }>()
-    ).results.map((x) => x.rule_id),
+    ev.user_id || ev.username
+      ? (
+          await d.DB.prepare("SELECT DISTINCT rule_id FROM ig_events WHERE state IN ('replied','draft') AND COALESCE(user_id, username) = COALESCE(?, ?) AND at > ? AND rule_id IS NOT NULL")
+            .bind(ev.user_id, ev.username, d.now() - DAY)
+            .all<{ rule_id: number }>()
+        ).results.map((x) => x.rule_id)
+      : [],
   );
   const dec = decide(ev, { now: d.now(), baseline, ownIds: own.ids, ownName: own.name, rules, optedOut: !!user?.opted_out, repliedRecently: (r) => recent.has(r.id) });
   switch (dec.act) {
@@ -702,10 +810,11 @@ async function handleEvent(d: IgDeps, g: Client, ev: Ev, rules: Rule[], own: Own
       return setEv(d, ev.id, "skipped", "asked for no messages");
     case "reply": {
       const disclose = user?.disclosed ? null : d.env.IG_DISCLOSURE?.trim() || DEFAULT_DISCLOSURE;
+      if (mode !== "auto") return keywordDraft(d, ev, dec.rule, replyText(dec.rule, disclose));
       await setEv(d, ev.id, "sending", null, dec.rule.id);
       let r: GraphRes | undefined;
       try {
-        r = await deliver(g, ev, replyText(dec.rule, disclose));
+        r = await deliver(d, g, ev, replyText(dec.rule, disclose));
       } catch (e) {
         return sendFailed(d, ev, e);
       }
@@ -718,6 +827,22 @@ async function handleEvent(d: IgDeps, g: Client, ev: Ev, rules: Rule[], own: Own
     case "draft":
       return makeDraft(d, ev);
   }
+}
+
+/** Who wrote, where, in his words on the card. */
+function whoWhere(ev: Pick<Ev, "kind" | "username" | "channel">): string {
+  const ch = evChannel(ev);
+  const who = ev.username ? (ch === "instagram" ? `@${ev.username}` : ev.username) : "Someone";
+  return `${who} ${ev.kind === "comment" ? "commented" : "sent a message"} on ${CH_NAME[ch]}`;
+}
+
+/** Ask mode: his own keyword reply, waiting for his Send tap like any draft. */
+async function keywordDraft(d: IgDeps, ev: Ev, rule: Rule, text: string) {
+  await saveLead(d, ev, rule.keyword);
+  const row = await d.DB.prepare("INSERT INTO ig_drafts (event_id, draft, warn, row, at) VALUES (?, ?, '', 0, ?) RETURNING id").bind(ev.id, text, d.now()).first<{ id: number }>();
+  await setEv(d, ev.id, "draft", null, rule.id);
+  const card = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", `Your reply for "${rule.keyword}":`, text, "\nNothing is sent until you tap Send."].join("\n");
+  await d.send(card, draftButtons(row!.id));
 }
 
 async function makeDraft(d: IgDeps, ev: Ev) {
@@ -733,8 +858,7 @@ async function makeDraft(d: IgDeps, ev: Ev) {
     const warn = draftWarnings(draft, context).join("; ");
     const row = await d.DB.prepare("INSERT INTO ig_drafts (event_id, draft, warn, row, at) VALUES (?, ?, ?, ?, ?) RETURNING id").bind(ev.id, draft, warn, a.row || 0, d.now()).first<{ id: number }>();
     await setEv(d, ev.id, "draft");
-    const where = ev.kind === "comment" ? "commented" : "sent a DM";
-    const text = [`✍️ Draft #${row!.id}: @${ev.username ?? "someone"} ${where}:`, `"${ev.text.slice(0, 500)}"`, "", "My draft:", draft, warn ? `\n⚠️ Check: ${warn}.` : "", "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
+    const text = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", "My draft:", draft, warn ? `\n⚠️ Check: ${warn}.` : "", "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
     await d.send(text, draftButtons(row!.id));
   } catch (e) {
     const tries = ev.tries + 1;
@@ -742,37 +866,43 @@ async function makeDraft(d: IgDeps, ev: Ev) {
   }
 }
 
-/** Every minute: refresh the token when due, read new comments and DMs, answer what matches, draft what asks.
- *  Inert until IG_ACCESS_TOKEN and IG_USER_ID are set. */
-export async function igTick(d: IgDeps): Promise<void> {
-  if (!igReady(d.env)) return;
-  await igSchema(d.DB);
+/** One channel's minute: read new comments and DMs, answer or draft what matches. */
+async function channelTick(d: IgDeps, ch: Channel) {
+  if (!chReady(ch, d.env)) return;
+  const mode = await modeOf(d.DB, ch);
+  if (mode === "off") return;
+  const p = PFX[ch];
   // what was there before replies were switched on is never answered (no surprise DMs to old commenters)
-  if (!(await kvGet(d.DB, "ig_baseline"))) await kvSet(d.DB, "ig_baseline", String(d.now()));
-  const budget = new Budget(IG_TICK_CALLS);
-  await refreshToken(d, "instagram", budget);
-  if ((await kvNum(d.DB, "ig_backoff_until")) <= d.now()) {
-    const g = await igClient(d, budget);
-    if (g) {
-      try {
-        const own = await ownAccount(d, g);
-        await pollComments(d, g);
-        await pollDms(d, g, own);
-        const rules = (await d.DB.prepare("SELECT * FROM ig_rules WHERE active = 1").all<Rule>()).results;
-        const baseline = await kvNum(d.DB, "ig_baseline");
-        const evs = (await d.DB.prepare("SELECT * FROM ig_events WHERE state = 'new' ORDER BY at LIMIT ?").bind(EVENTS_PER_TICK).all<Ev>()).results;
-        for (const ev of evs) {
-          // claimed first, so two overlapping ticks never both answer it
-          const claimed = await d.DB.prepare("UPDATE ig_events SET state = 'working' WHERE id = ? AND state = 'new' RETURNING id").bind(ev.id).first();
-          if (claimed) await handleEvent(d, g, ev, rules, own, baseline);
-        }
-        if (budget.left > 0) await kvSet(d.DB, "ig_backoff_n", "0");
-        await kvSet(d.DB, "ig_polled", String(d.now()));
-      } catch (e) {
-        if (!(e instanceof Stop)) console.log("instagram tick failed", String(e).slice(0, 200));
-      }
+  if (!(await kvGet(d.DB, `${p}_baseline`))) await kvSet(d.DB, `${p}_baseline`, String(d.now()));
+  const budget = new Budget(ch === "instagram" ? IG_TICK_CALLS : FB_TICK_CALLS);
+  if (ch === "instagram") await refreshToken(d, "instagram", budget);
+  if ((await kvNum(d.DB, `${p}_backoff_until`)) > d.now()) return;
+  const g = await client(d, ch, budget);
+  if (!g) return;
+  try {
+    const own = await ownAccount(d, g);
+    await pollComments(d, g);
+    await pollDms(d, g, own);
+    const rules = (await d.DB.prepare("SELECT * FROM ig_rules WHERE active = 1").all<Rule>()).results;
+    const baseline = await kvNum(d.DB, `${p}_baseline`);
+    const evs = (await d.DB.prepare("SELECT * FROM ig_events WHERE state = 'new' AND channel = ? ORDER BY at LIMIT ?").bind(ch, EVENTS_PER_TICK).all<Ev>()).results;
+    for (const ev of evs) {
+      // claimed first, so two overlapping ticks never both answer it
+      const claimed = await d.DB.prepare("UPDATE ig_events SET state = 'working' WHERE id = ? AND state = 'new' RETURNING id").bind(ev.id).first();
+      if (claimed) await handleEvent(d, g, ev, rules, own, baseline, mode);
     }
+    if (budget.left > 0) await kvSet(d.DB, `${p}_backoff_n`, "0");
+    await kvSet(d.DB, `${p}_polled`, String(d.now()));
+  } catch (e) {
+    if (!(e instanceof Stop)) console.log(`${CH_NAME[ch]} tick failed`, String(e).slice(0, 200));
   }
+}
+
+/** Every minute, laptop on or off: each channel that is connected and switched on. Inert until secrets are set. */
+export async function igTick(d: IgDeps): Promise<void> {
+  if (!CHANNELS.some((ch) => chReady(ch, d.env))) return;
+  await igSchema(d.DB);
+  for (const ch of CHANNELS) await channelTick(d, ch);
   // a tick cut off mid-way leaves 'working' rows: back to the queue after 5 minutes ('sending' ones are not, see sendFailed)
   await d.DB.prepare("UPDATE ig_events SET state = 'new' WHERE state = 'working' AND seen < ?").bind(d.now() - 5 * MIN).run();
   await digest(d);
@@ -790,12 +920,12 @@ async function digest(d: IgDeps) {
   const leads = (await d.DB.prepare("SELECT * FROM ig_leads WHERE at > ? ORDER BY at LIMIT 30").bind(since).all<Lead>()).results;
   const waiting = (await d.DB.prepare("SELECT COUNT(*) AS n FROM ig_drafts WHERE state = 'wait'").first<{ n: number }>())?.n ?? 0;
   if (!leads.length && !waiting) return;
-  const lines = [`📋 Instagram today: ${leads.length} new lead${leads.length === 1 ? "" : "s"}.`, ...leads.map((l) => leadLine(l, d.off))];
+  const lines = [`📋 Messages today: ${leads.length} new lead${leads.length === 1 ? "" : "s"}.`, ...leads.map((l) => leadLine(l, d.off))];
   if (waiting) lines.push("", `✍️ ${waiting} draft${waiting === 1 ? " is" : "s are"} waiting for your Send.`);
   await d.send(lines.join("\n"), kb([[cmdBtn("🟢 Leads", "/ig leads"), cmdBtn("✍️ Drafts", "/ig drafts")]]));
 }
 
-// ---------- /ig from Telegram ----------
+// ---------- /ig (also /inbox) from Telegram ----------
 
 interface Lead {
   id: number;
@@ -805,17 +935,55 @@ interface Lead {
   source: string;
   phone: string | null;
   at: number;
+  channel: string | null;
 }
-const leadLine = (l: Lead, off: number) =>
-  `• @${l.username ?? "someone"} (${l.source === "dm" ? "DM" : "comment"}, ${l.keyword}, ${fmtDay(l.at, off)} ${fmtTime(l.at, off)}): "${l.comment.slice(0, 90)}"${l.phone ? ` 📞 ${l.phone}` : ""}`;
+const leadLine = (l: Lead, off: number) => {
+  const ch = l.channel === "facebook" ? "Facebook" : "Instagram";
+  const who = l.username ? (l.channel === "facebook" ? l.username : `@${l.username}`) : "someone";
+  return `• ${who} (${ch} ${l.source === "dm" ? "message" : "comment"}, ${l.keyword}, ${fmtDay(l.at, off)} ${fmtTime(l.at, off)}): "${l.comment.slice(0, 90)}"${l.phone ? ` 📞 ${l.phone}` : ""}`;
+};
 
 const RULES_BTN = cmdBtn("📋 Rules", "/ig rules");
 const LEADS_BTN = cmdBtn("🟢 Leads", "/ig leads");
 const DRAFTS_BTN = cmdBtn("✍️ Drafts", "/ig drafts");
 
+/** /ig facebook on|off|ask|auto, /ig pause, /ig resume: the channel switches and the stop switch. */
+async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
+  const t = arg.trim().toLowerCase();
+  if (t === "pause" || t === "stop") {
+    await kvSet(d.DB, PAUSE_KEY, "1");
+    return { text: PAUSED_TEXT, markup: kb([[cmdBtn("▶️ Resume", "/ig resume")]]) };
+  }
+  if (t === "resume" || t === "start") {
+    await kvSet(d.DB, PAUSE_KEY, "0");
+    return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig)." };
+  }
+  const m = t.match(/^(\S+)\s*(on|off|ask|auto)?$/);
+  const ch = m ? CH_ALIAS[m[1]] : undefined;
+  if (!ch) return null;
+  if (!chReady(ch, d.env)) return { text: ch === "instagram" ? IG_SETUP : FB_SETUP };
+  const want = m![2] === "on" ? "ask" : (m![2] as Mode | undefined);
+  if (!want) return igStatus(d);
+  // turning on starts from now: nothing older is ever answered
+  if (want !== "off" && (await modeOf(d.DB, ch)) === "off") await kvSet(d.DB, `${PFX[ch]}_baseline`, String(d.now()));
+  await kvSet(d.DB, `inbox_${ch}`, want);
+  const name = CH_NAME[ch];
+  const text =
+    want === "off"
+      ? `⏸ ${name} replies are off. Nothing is read or sent there.`
+      : want === "ask"
+        ? `🟢 ${name} replies are on, in ask mode: every reply, keyword ones too, comes to you as a draft, and nothing is sent until you tap Send. Only messages from now on are answered.`
+        : `🟢 ${name} keyword replies now go out by themselves, with exactly the words you wrote for each keyword. Questions without a keyword still wait for your Send. /ig ${PFX[ch]} ask puts every reply back behind your Send tap.`;
+  return { text, markup: kb([[cmdBtn("📋 Status", "/ig")]]) };
+}
+
 export async function igCommand(d: IgDeps, arg: string, edited = false): Promise<Out> {
-  if (!igReady(d.env)) return { text: IG_SETUP };
+  // the stop switch works whatever is connected
+  if (/^\s*(pause|stop|resume|start)\s*$/i.test(arg)) return (await switchCommand(d, arg))!;
+  if (!CHANNELS.some((ch) => chReady(ch, d.env))) return { text: `${IG_SETUP}\n${FB_SETUP}` };
   await igSchema(d.DB);
+  const sw = await switchCommand(d, arg);
+  if (sw) return sw;
   const cmd = parseIgCommand(arg);
   if (edited && (cmd.op === "add" || cmd.op === "send")) return { text: "Edits don't change anything here. Send the command again." };
   switch (cmd.op) {
@@ -826,7 +994,7 @@ export async function igCommand(d: IgDeps, arg: string, edited = false): Promise
     case "rules": {
       const rules = (await d.DB.prepare("SELECT * FROM ig_rules ORDER BY active DESC, keyword").all<Rule>()).results;
       if (!rules.length) return { text: `No keywords yet. ${IG_USAGE.split("\n")[3]}` };
-      const text = ["📋 Your keywords (a comment or DM with one gets your reply once):", ...rules.map((r) => `${r.active ? "🟢" : "⏸"} ${r.keyword} (${r.hits} sent): ${r.reply.slice(0, 80)}${r.link ? ` ${r.link}` : ""}`)].join("\n");
+      const text = ["📋 Your keywords (a comment or message with one gets your reply once, on every channel that is on):", ...rules.map((r) => `${r.active ? "🟢" : "⏸"} ${r.keyword} (${r.hits} sent): ${r.reply.slice(0, 80)}${r.link ? ` ${r.link}` : ""}`)].join("\n");
       const btns = rules.slice(0, 10).map((r) => cmdBtn(`${r.active ? "⏸" : "▶️"} ${r.keyword.slice(0, 20)}`, `/ig ${r.active ? "off" : "on"} ${r.keyword}`));
       const rows = [];
       for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
@@ -835,11 +1003,11 @@ export async function igCommand(d: IgDeps, arg: string, edited = false): Promise
     case "add": {
       const disclosure = d.env.IG_DISCLOSURE?.trim() || DEFAULT_DISCLOSURE;
       const full = replyText(cmd, disclosure);
-      if (byteLen(full) > MAX_TEXT_BYTES) return { text: `That reply is too long for Instagram (${byteLen(full)} of ${MAX_TEXT_BYTES} bytes with the link and the auto-reply line). Shorten it.` };
+      if (byteLen(full) > MAX_TEXT_BYTES) return { text: `That reply is too long (${byteLen(full)} of ${MAX_TEXT_BYTES} bytes with the link and the auto-reply line). Shorten it.` };
       await d.DB.prepare("INSERT INTO ig_rules (keyword, reply, link, active, at) VALUES (?, ?, ?, 1, ?) ON CONFLICT(keyword) DO UPDATE SET reply = excluded.reply, link = excluded.link, active = 1")
         .bind(cmd.keyword, cmd.reply, cmd.link, d.now())
         .run();
-      return { text: `🟢 Keyword "${cmd.keyword}" is on. A new comment or DM with it gets, once:\n${replyText(cmd, null)}\n(The first message to each person also says: ${disclosure})`, markup: kb([[RULES_BTN, cmdBtn("⏸ Turn off", `/ig off ${cmd.keyword}`)]]) };
+      return { text: `🟢 Keyword "${cmd.keyword}" is on. A new comment or message with it gets, once:\n${replyText(cmd, null)}\n(The first message to each person also says: ${disclosure})`, markup: kb([[RULES_BTN, cmdBtn("⏸ Turn off", `/ig off ${cmd.keyword}`)]]) };
     }
     case "on":
     case "off": {
@@ -849,15 +1017,15 @@ export async function igCommand(d: IgDeps, arg: string, edited = false): Promise
     }
     case "leads": {
       const rows = (await d.DB.prepare("SELECT * FROM ig_leads WHERE at > ? ORDER BY at DESC LIMIT 20").bind(d.now() - cmd.days * DAY).all<Lead>()).results;
-      if (!rows.length) return { text: cmd.days === 1 ? "No Instagram leads today yet." : "No Instagram leads in the last 7 days.", markup: kb([[RULES_BTN]]) };
-      return { text: [`🟢 Instagram leads, ${cmd.days === 1 ? "today" : "last 7 days"} (newest first):`, ...rows.map((l) => leadLine(l, d.off))].join("\n"), markup: kb([[DRAFTS_BTN, RULES_BTN]]) };
+      if (!rows.length) return { text: cmd.days === 1 ? "No leads today yet." : "No leads in the last 7 days.", markup: kb([[RULES_BTN]]) };
+      return { text: [`🟢 Leads, ${cmd.days === 1 ? "today" : "last 7 days"} (newest first):`, ...rows.map((l) => leadLine(l, d.off))].join("\n"), markup: kb([[DRAFTS_BTN, RULES_BTN]]) };
     }
     case "drafts": {
       const rows = (
-        await d.DB.prepare("SELECT dr.id, dr.draft, e.username, e.text FROM ig_drafts dr JOIN ig_events e ON e.id = dr.event_id WHERE dr.state = 'wait' ORDER BY dr.id LIMIT 8").all<{ id: number; draft: string; username: string; text: string }>()
+        await d.DB.prepare("SELECT dr.id, dr.draft, e.username, e.text, e.channel FROM ig_drafts dr JOIN ig_events e ON e.id = dr.event_id WHERE dr.state = 'wait' ORDER BY dr.id LIMIT 8").all<{ id: number; draft: string; username: string; text: string; channel: string }>()
       ).results;
       if (!rows.length) return { text: "No drafts waiting." };
-      const text = ["✍️ Waiting for your Send:", ...rows.map((r) => `#${r.id} @${r.username ?? "someone"}: "${r.text.slice(0, 60)}"\n   → ${r.draft.slice(0, 140)}`)].join("\n");
+      const text = ["✍️ Waiting for your Send:", ...rows.map((r) => `#${r.id} ${r.channel === "facebook" ? "Facebook" : "Instagram"}, ${r.username ?? "someone"}: "${r.text.slice(0, 60)}"\n   → ${r.draft.slice(0, 140)}`)].join("\n");
       return { text, markup: kb(rows.map((r) => [cmdBtn(`✅ Send #${r.id}`, `/ig send ${r.id}`), cmdBtn("✏️ Edit", `/ig edit ${r.id}`), cmdBtn("❌ Skip", `/ig skip ${r.id}`)])) };
     }
     case "edit": {
@@ -883,14 +1051,20 @@ async function igStatus(d: IgDeps): Promise<Out> {
   const today = await n("SELECT COUNT(*) AS n FROM ig_leads WHERE at > ?", d.now() - DAY);
   const week = await n("SELECT COUNT(*) AS n FROM ig_leads WHERE at > ?", d.now() - 7 * DAY);
   const drafts = await n("SELECT COUNT(*) AS n FROM ig_drafts WHERE state = 'wait'");
-  const polled = await kvNum(d.DB, "ig_polled");
-  const until = await kvNum(d.DB, "ig_backoff_until");
-  const lines = [
-    "📸 Instagram replies are on: I check your latest posts' comments every minute and your DMs every 2 minutes, laptop on or off.",
-    `Keywords on: ${rules}. Leads: ${today} in the last day, ${week} this week. Drafts waiting: ${drafts}.`,
-    polled ? `Last check: ${fmtTime(polled, d.off)}.` : "First check within a minute.",
-  ];
-  if (until > d.now()) lines.push(`Pausing until ${fmtTime(until, d.off)}: Instagram asked me to slow down.`);
+  const lines = ["💬 Replies (comments and messages, laptop on or off):"];
+  for (const ch of CHANNELS) {
+    if (!chReady(ch, d.env)) {
+      lines.push(`⚪ ${CH_NAME[ch]}: not connected.`);
+      continue;
+    }
+    const mode = await modeOf(d.DB, ch);
+    const polled = await kvNum(d.DB, `${PFX[ch]}_polled`);
+    const until = await kvNum(d.DB, `${PFX[ch]}_backoff_until`);
+    const how = mode === "off" ? `⏸ off (/ig ${PFX[ch]} on turns it on)` : mode === "ask" ? "🟢 on, every reply waits for your Send" : "🟢 on, keyword replies go by themselves";
+    lines.push(`${CH_NAME[ch]}: ${how}.${mode !== "off" && polled ? ` Last check ${fmtTime(polled, d.off)}.` : ""}${until > d.now() ? ` Pausing until ${fmtTime(until, d.off)}: ${CH_NAME[ch]} asked me to slow down.` : ""}`);
+  }
+  if (await outboundPaused(d.DB)) lines.push(PAUSED_TEXT);
+  lines.push(`Keywords on: ${rules}. Leads: ${today} in the last day, ${week} this week. Drafts waiting: ${drafts}.`);
   if (!rules) lines.push(IG_USAGE.split("\n")[3]);
   return { text: lines.join("\n"), markup: kb([[RULES_BTN, LEADS_BTN, DRAFTS_BTN]]) };
 }
@@ -907,27 +1081,36 @@ async function sendDraft(d: IgDeps, id: number | null, edited: string): Promise<
     return { text: msg };
   };
   if (!ev) return back("That conversation is gone.", "skipped");
-  if (byteLen(text) > MAX_TEXT_BYTES) return back(`That is too long for Instagram (${byteLen(text)} of ${MAX_TEXT_BYTES} bytes). Tap Edit and shorten it.`);
+  const ch = evChannel(ev);
+  const name = CH_NAME[ch];
+  if (await outboundPaused(d.DB)) return back(`${PAUSED_TEXT} Draft #${id} is kept: tap Send again after you resume.`);
+  if (byteLen(text) > MAX_TEXT_BYTES) return back(`That is too long (${byteLen(text)} of ${MAX_TEXT_BYTES} bytes). Tap Edit and shorten it.`);
   const user = ev.user_id ? await d.DB.prepare("SELECT last_in FROM ig_users WHERE user_id = ?").bind(ev.user_id).first<{ last_in: number | null }>() : null;
   const lastIn = Math.max(ev.at, user?.last_in ?? 0);
-  if (ev.kind === "comment" && d.now() - ev.at > REPLY_WINDOW_MS) return back("Instagram allows a private reply only within 7 days of the comment, and that has passed.", "expired");
-  if (ev.kind === "dm" && d.now() - lastIn > DM_WINDOW_MS) return back("Instagram allows replies only within 24 hours of their last message, and that has passed. Answer them in the Instagram app.", "expired");
+  if (ev.kind === "comment" && d.now() - ev.at > REPLY_WINDOW_MS) return back(`${name} allows a private reply only within 7 days of the comment, and that has passed.`, "expired");
+  if (ev.kind === "dm" && d.now() - lastIn > DM_WINDOW_MS) return back(`${name} allows replies only within 24 hours of their last message, and that has passed. Answer them in the ${name} app.`, "expired");
   if (ev.kind === "comment" && ev.state === "replied") return back("That comment already got its one private reply.", "skipped");
-  const g = await igClient(d, new Budget(2));
-  if (!g) return back(IG_SETUP);
+  const g = await client(d, ch, new Budget(2));
+  if (!g) return back(ch === "instagram" ? IG_SETUP : FB_SETUP);
   let r: GraphRes;
   try {
-    r = await deliver(g, ev, text);
-  } catch {
-    return back("Instagram asked me to slow down or refused the token, so nothing was sent. Tap Send again in a few minutes.");
+    r = await deliver(d, g, ev, text);
+  } catch (e) {
+    if (e instanceof Paused) return back(`${PAUSED_TEXT} Draft #${id} is kept.`);
+    return back(`${name} asked me to slow down or refused the key, so nothing was sent. Tap Send again in a few minutes.`);
   }
   if (!r.ok) {
-    if (r.err?.kind === "transient") return back("Instagram did not answer clearly. Check the chat in the app before you tap Send again, so they don't get it twice.", "failed");
-    return back(`Instagram refused it: ${r.err?.message ?? "unknown error"}.`, "failed");
+    if (r.err?.kind === "transient") return back(`${name} did not answer clearly. Check the chat in the app before you tap Send again, so they don't get it twice.`, "failed");
+    return back(`${name} refused it: ${r.err?.message ?? "unknown error"}.`, "failed");
   }
   const changed = !!edited.trim() && edited.trim() !== dr.draft;
   await d.DB.prepare("UPDATE ig_drafts SET state = ? WHERE id = ?").bind(changed ? "edited" : "sent", id).run();
   await setEv(d, ev.id, "replied");
+  if (ev.rule_id) {
+    // a keyword reply he approved: count it, and the auto-reply line is not repeated to this person
+    await d.DB.prepare("UPDATE ig_rules SET hits = hits + 1 WHERE id = ?").bind(ev.rule_id).run();
+    if (ev.user_id) await d.DB.prepare("INSERT INTO ig_users (user_id, username, disclosed) VALUES (?, ?, 1) ON CONFLICT(user_id) DO UPDATE SET disclosed = 1").bind(ev.user_id, ev.username).run();
+  }
   // his tap is the verdict on the engine that drafted it: sent as written is right, rewritten is wrong
   if (dr.row) {
     try {
@@ -936,5 +1119,6 @@ async function sendDraft(d: IgDeps, id: number | null, edited: string): Promise<
       console.log("draft verdict not saved", String(e).slice(0, 100));
     }
   }
-  return { text: `✅ Sent to @${ev.username ?? "them"}${changed ? " (your words)" : ""}.` };
+  const to = ev.username ? (ch === "instagram" ? `@${ev.username}` : ev.username) : "them";
+  return { text: `✅ Sent to ${to} on ${name}${changed ? " (your words)" : ""}.` };
 }
