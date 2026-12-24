@@ -78,8 +78,11 @@ pub fn claude_gave_up_early(o: &Result<std::process::Output, String>) -> bool {
 /// A tag every process of one job inherits (the sudo rules keep ZB_JOB), so what the job left behind is found
 /// even after it detached into its own session or lost its parent.
 pub fn job_tag() -> String {
+    // the counter makes it unique even for jobs started in the same clock tick (the time alone was not)
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("{}-{nanos}", std::process::id())
+    format!("{}-{nanos}-{n}", std::process::id())
 }
 
 /// End a job: first what it runs as another user (RUNNER_REAP_BIN, while its process tree is still there),

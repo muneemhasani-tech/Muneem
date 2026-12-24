@@ -688,7 +688,8 @@ fn alive(pid: &str) -> bool {
 fn reaper() -> String {
     format!("{}/deploy/zb-runner-kill", env!("CARGO_MANIFEST_DIR"))
 }
-const DETACHED: &str = "setsid sleep 300 >/dev/null 2>&1 < /dev/null &\necho $! > bg.pid";
+// the pause lets the child reach its own session before the job ends (else the group kill catches it first)
+const DETACHED: &str = "setsid sleep 300 >/dev/null 2>&1 < /dev/null &\necho $! > bg.pid\nsleep 0.5";
 
 #[tokio::test]
 async fn a_detached_child_survives_without_the_reaper() {
@@ -720,7 +721,7 @@ async fn the_reaper_ends_a_detached_child_on_timeout() {
     let e = setup_with(true, &format!("{DETACHED}\nsleep 30"), 1, &[("RUNNER_REAP_BIN", r.as_str())]);
     let id = e.daemon.delegate("x").await.unwrap();
     e.daemon.executor.run_claude(&id).await.unwrap();
-    assert!(result_of(&e.bridge, &id).contains("timed out"));
+    assert!(result_of(&e.bridge, &id).contains("timed out"), "{}", result_of(&e.bridge, &id));
     let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!alive(&pid), "detached child {pid} survived a timeout");
@@ -732,8 +733,16 @@ async fn the_reaper_ends_a_detached_child_on_stop() {
     let e = setup_with(true, &format!("{DETACHED}\nsleep 30"), 30, &[("RUNNER_REAP_BIN", r.as_str())]);
     let id = e.daemon.delegate("x").await.unwrap();
     let stop = async {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert!(e.daemon.executor.stop_running());
+        // stop once the job is running (under a loaded test run it may take a moment to start)
+        let mut stopped = false;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if e.ws.join("bg.pid").exists() && e.daemon.executor.stop_running() {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "the job never started: {}", result_of(&e.bridge, &id));
     };
     let (ran, _) = tokio::join!(e.daemon.executor.run_claude(&id), stop);
     ran.unwrap();
@@ -756,4 +765,14 @@ async fn the_reaper_leaves_other_jobs_alone() {
     let still = alive(&other_pid);
     let _ = std::process::Command::new("kill").args(["-KILL", &other_pid]).status();
     assert!(still, "the reaper ended another job's process");
+}
+
+#[test]
+fn job_tags_are_unique_even_when_started_together() {
+    let all: Vec<String> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..2000).map(|_| zerobrain::executor::job_tag()).collect::<Vec<_>>()))
+        .flat_map(|h| h.join().unwrap())
+        .collect();
+    let set: std::collections::HashSet<&String> = all.iter().collect();
+    assert_eq!(set.len(), all.len());
 }
