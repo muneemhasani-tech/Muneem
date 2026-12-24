@@ -149,6 +149,7 @@ import { VIDEO_HELP, editCommand, onVideoDone, onVideoNext, videoKeyOk } from ".
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS, SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
 import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
 import { IgDeps, igCommand, igTick, rewriteIgEdit } from "./instagram";
+import { waReceive, waVerify } from "./whatsapp";
 import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
 
 export interface Env {
@@ -179,6 +180,11 @@ export interface Env {
   LINKEDIN_TOKEN?: string;
   LINKEDIN_PERSON_URN?: string;
   LINKEDIN_VERSION?: string;
+  /** WhatsApp Cloud API replies (whatsapp.ts): off until all four are set and he sends /ig wa on. */
+  WA_TOKEN?: string;
+  WA_PHONE_NUMBER_ID?: string;
+  WA_APP_SECRET?: string;
+  WA_VERIFY_TOKEN?: string;
   /** Optional secret that encrypts refreshed tokens in D1 (WEBHOOK_SECRET is used without it). */
   SOCIAL_KEY?: string;
   META_GRAPH_VERSION?: string;
@@ -220,7 +226,7 @@ const ANSWER_BUDGET_MS = 25_000;
 const FALLBACK_RESERVE_MS = 8_000;
 
 // Secrets set from Windows PowerShell arrive with a trailing CR/LF; none of them may contain whitespace.
-const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "IG_ACCESS_TOKEN", "IG_USER_ID", "FB_PAGE_ID", "FB_PAGE_TOKEN", "THREADS_USER_ID", "THREADS_TOKEN", "LINKEDIN_TOKEN", "LINKEDIN_PERSON_URN", "SOCIAL_KEY"] as const;
+const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "IG_ACCESS_TOKEN", "IG_USER_ID", "FB_PAGE_ID", "FB_PAGE_TOKEN", "THREADS_USER_ID", "THREADS_TOKEN", "LINKEDIN_TOKEN", "LINKEDIN_PERSON_URN", "SOCIAL_KEY", "WA_TOKEN", "WA_PHONE_NUMBER_ID", "WA_APP_SECRET", "WA_VERIFY_TOKEN"] as const;
 export function cleanEnv(env: Env): Env {
   const out: Env = { ...env };
   for (const k of SECRET_KEYS) {
@@ -338,7 +344,7 @@ async function ensureSchema(env: Env) {
   schemaReady = true;
 }
 
-const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? "", env.GROQ_API_KEY ?? "", env.OPENROUTER_API_KEY ?? "", env.IG_ACCESS_TOKEN ?? "", env.FB_PAGE_TOKEN ?? "", env.THREADS_TOKEN ?? "", env.LINKEDIN_TOKEN ?? ""];
+const secretsOf = (env: Env) => [env.TELEGRAM_BOT_TOKEN, env.LLM_API_KEY, env.BACKUP_LLM_API_KEY ?? "", env.EDGE_KEY, env.WEBHOOK_SECRET, env.CALENDAR_ICS_URL ?? "", env.TEACHER_API_KEY ?? "", env.GROQ_API_KEY ?? "", env.OPENROUTER_API_KEY ?? "", env.IG_ACCESS_TOKEN ?? "", env.FB_PAGE_TOKEN ?? "", env.THREADS_TOKEN ?? "", env.LINKEDIN_TOKEN ?? "", env.WA_TOKEN ?? "", env.WA_APP_SECRET ?? "", env.WA_VERIFY_TOKEN ?? ""];
 
 async function nextRev(env: Env): Promise<number> {
   const r = await env.DB.prepare("INSERT INTO kv (k, v) VALUES ('mem_rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1 RETURNING v").first<{ v: string }>();
@@ -1986,6 +1992,9 @@ export default {
       return videoKeyOk(req, env.VIDEO_KEY) ? onVideoDone(req, { DB: env.DB, now }, (t) => tgSend(env, t)) : unauthorized();
     // media links for scheduled posts (Meta fetches them at publish time)
     if (url.pathname.startsWith("/m/") && req.method === "GET") return serveMedia(env, url.pathname.slice(3));
+    // WhatsApp Cloud API webhook: GET is Meta's one-time check, POST must carry Meta's signature (whatsapp.ts)
+    if (url.pathname === "/wa/webhook" && req.method === "GET") return waVerify(url, env.WA_VERIFY_TOKEN);
+    if (url.pathname === "/wa/webhook" && req.method === "POST") return waReceive(req, igDeps(env));
     return new Response("not found", { status: 404 });
   },
   async scheduled(_e: ScheduledController, env: Env, ctx: ExecutionContext) {

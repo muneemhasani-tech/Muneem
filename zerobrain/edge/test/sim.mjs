@@ -26,6 +26,10 @@ check("wrong webhook secret -> 403", (await hook(msg("hi"), "nope")).status === 
 check("wrong edge key -> 401", (await pull(0, 0, "nope")).status === 401);
 check("key in the URL path is not accepted any more", (await fetch(`${W}/bot${KEY}/getUpdates`, { method: "POST" })).status === 404);
 check("/health without the key -> 401", (await fetch(`${W}/health`)).status === 401);
+// WhatsApp webhook (whatsapp.ts): no WA_* secrets in the test Worker, so it must refuse everything (fail closed)
+check("WhatsApp webhook check refused with no verify word set", (await fetch(`${W}/wa/webhook?hub.mode=subscribe&hub.verify_token=&hub.challenge=1`)).status === 403);
+check("unsigned WhatsApp POST refused", (await fetch(`${W}/wa/webhook`, { method: "POST", headers: { "content-type": "application/json" }, body: '{"object":"whatsapp_business_account","entry":[]}' })).status === 403);
+check("forged WhatsApp signature refused", (await fetch(`${W}/wa/webhook`, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": `sha256=${"0".repeat(64)}` }, body: "{}" })).status === 403);
 await sleep(5200); // laptop "seen" by the 401? no: rejected before marking; wait out any earlier session
 
 // a changed menu reaches the phone by itself after the next reply, once
