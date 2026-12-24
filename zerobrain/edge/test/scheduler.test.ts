@@ -15,6 +15,7 @@ import {
   schedSchema,
   schedTick,
   scheduleCommand,
+  postingCheck,
   serveMedia,
   albumPart,
   type SchedDeps,
@@ -97,6 +98,13 @@ async function tick(d = deps()) {
   await schedTick(d);
   T += 60_000;
 }
+/** /schedule, then his ✅ Approve tap, as he does it in Telegram. */
+async function scheduleOk(d: SchedDeps, arg: string, update: any) {
+  const out = await scheduleCommand(d, arg, update);
+  const id = out.text.match(/^🗓 #(\d+)/)?.[1];
+  if (id) expect((await queueCommand(d, `ok ${id}`)).text).toContain(`✅ Approved. Post #${id}`);
+  return out;
+}
 const result = async (platform: string) => DB.prepare("SELECT * FROM sched_results WHERE platform = ?").bind(platform).first();
 
 describe("reading /schedule in his time zone (Asia/Dhaka via TZ_OFFSET)", () => {
@@ -129,10 +137,13 @@ describe("reading /schedule in his time zone (Asia/Dhaka via TZ_OFFSET)", () => 
 });
 
 describe("queueing from Telegram", () => {
-  it("shows the exact text and time with Post now / Move / Delete", async () => {
+  it("shows the exact text and time, and waits for Approve (then Post now / Move / Delete)", async () => {
     const out = await scheduleCommand(deps(), `tomorrow 9am ig fb\nNew listing, 3 beds.\n${IMG}`, null);
-    expect(out.text).toBe("🗓 #1 Sun 20 Dec 09:00 (your time) on Instagram, Facebook. 1 photo.\nText, exactly as it will go:\nNew listing, 3 beds.");
-    expect(out.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/queue now 1", "c:/queue move 1", "c:/queue del 1"]);
+    expect(out.text).toBe("🗓 #1 Sun 20 Dec 09:00 (your time) on Instagram, Facebook. 1 photo.\nText, exactly as it will go:\nNew listing, 3 beds.\n\nNothing goes out until you tap ✅ Approve.");
+    expect(out.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/queue ok 1", "c:/queue move 1", "c:/queue del 1"]);
+    const ok = await queueCommand(deps(), "ok 1");
+    expect(ok.text).toBe("✅ Approved. Post #1 goes out Sun 20 Dec 09:00 (your time) on Instagram, Facebook.");
+    expect(ok.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/queue now 1", "c:/queue move 1", "c:/queue del 1"]);
   });
   it("refuses, in one line each, what can't go out", async () => {
     const out = await scheduleCommand(deps({ FB_PAGE_TOKEN: "" }), "tomorrow 9am ig fb Text only", null);
@@ -174,8 +185,8 @@ describe("queueing from Telegram", () => {
     expect(cloudRoute(inc({ callback: "1", text: "c:/queue now 4" }))).toEqual({ kind: "cloud", cmd: { op: "queue", arg: "now 4" } });
   });
   it("/queue lists with buttons; Move offers times and moves; Delete stops it going out", async () => {
-    await scheduleCommand(deps(), `tomorrow 9am ig\nFirst\n${IMG}`, null);
-    await scheduleCommand(deps(), "fri 18:30 x Second", null);
+    await scheduleOk(deps(), `tomorrow 9am ig\nFirst\n${IMG}`, null);
+    await scheduleOk(deps(), "fri 18:30 x Second", null);
     const list = await queueCommand(deps(), "");
     expect(list.text).toContain("#1 Sun 20 Dec 09:00 · Instagram · image");
     expect(list.text).toContain("#2 Fri 25 Dec 18:30 · X · text");
@@ -195,7 +206,7 @@ describe("queueing from Telegram", () => {
     expect(posts(calls).every((c) => c.url.startsWith(IG))).toBe(true);
   });
   it("Post now brings it forward to this minute", async () => {
-    await scheduleCommand(deps(), "fri 18:30 x Now please", null);
+    await scheduleOk(deps(), "fri 18:30 x Now please", null);
     expect((await queueCommand(deps(), "now 1")).text).toContain("goes out within a minute");
     await tick();
     expect(sent.find((s) => s.text.startsWith("📋 Time to post on X"))).toBeTruthy();
@@ -204,7 +215,7 @@ describe("queueing from Telegram", () => {
 
 describe("publishing at the time", () => {
   it("Instagram photo: limit check, container, status polling, then media_publish and the link", async () => {
-    await scheduleCommand(deps(), `now ig\nNew listing\n${IMG}`, null);
+    await scheduleOk(deps(), `now ig\nNew listing\n${IMG}`, null);
     let status = "IN_PROGRESS";
     const calls = mockFetch([
       [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 3, config: { quota_total: 100, quota_duration: 86400 } }] })],
@@ -232,8 +243,8 @@ describe("publishing at the time", () => {
   });
 
   it("Instagram reel and carousel use the documented container parameters", async () => {
-    await scheduleCommand(deps(), `now ig\nTour\n${VID}`, null);
-    await scheduleCommand(deps(), `now ig\nTwo rooms\nmedia: ${IMG}, https://cdn.example.com/b.jpg`, null);
+    await scheduleOk(deps(), `now ig\nTour\n${VID}`, null);
+    await scheduleOk(deps(), `now ig\nTwo rooms\nmedia: ${IMG}, https://cdn.example.com/b.jpg`, null);
     let n = 0;
     const calls = mockFetch([
       [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 0, config: { quota_total: 100 } }] })],
@@ -250,7 +261,7 @@ describe("publishing at the time", () => {
   });
 
   it("an unclear media_publish answer is checked on the container, never published blind", async () => {
-    await scheduleCommand(deps(), `now ig\nOnce only\n${IMG}`, null);
+    await scheduleOk(deps(), `now ig\nOnce only\n${IMG}`, null);
     let container = "FINISHED";
     const calls = mockFetch([
       [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 0, config: { quota_total: 100 } }] })],
@@ -268,7 +279,7 @@ describe("publishing at the time", () => {
   });
 
   it("respects Instagram's 24 hour limit: the post waits and is not created", async () => {
-    await scheduleCommand(deps(), `now ig\nWaits\n${IMG}`, null);
+    await scheduleOk(deps(), `now ig\nWaits\n${IMG}`, null);
     const calls = mockFetch([[`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 50, config: { quota_total: 50 } }] })]]);
     await tick();
     expect(posts(calls)).toHaveLength(0);
@@ -280,7 +291,7 @@ describe("publishing at the time", () => {
 
   it("respects Threads' 250 a day from what this queue published", async () => {
     for (let i = 0; i < 250; i++) await DB.prepare("INSERT INTO sched_results (post_id, platform, step, done_at) VALUES (?, 'threads', 'done', ?)").bind(1000 + i, T0 - 3_600_000).run();
-    await scheduleCommand(deps(), "now threads Over the limit", null);
+    await scheduleOk(deps(), "now threads Over the limit", null);
     const calls = mockFetch([]);
     await tick();
     expect(calls).toHaveLength(0);
@@ -288,7 +299,7 @@ describe("publishing at the time", () => {
   });
 
   it("Facebook, Threads and LinkedIn: each platform's result or error is reported, with Retry for failures", async () => {
-    await scheduleCommand(deps(), "now fb threads li Open house (Saturday) #MRA", null);
+    await scheduleOk(deps(), "now fb threads li Open house (Saturday) #MRA", null);
     const calls = mockFetch([
       [`POST ${FB}/PAGE1/feed`, () => graphErr(400, 100, "(#100) Invalid parameter")],
       [`POST ${TH}/TH1/threads_publish`, () => res({ id: "THPOST1" })],
@@ -332,7 +343,7 @@ describe("publishing at the time", () => {
   });
 
   it("a LinkedIn or Facebook post with an unclear answer is marked unsure, not retried", async () => {
-    await scheduleCommand(deps(), "now li Hello", null);
+    await scheduleOk(deps(), "now li Hello", null);
     const calls = mockFetch([["POST https://api.linkedin.com/rest/posts", () => res({ message: "Internal error" }, 500)]]);
     await tick();
     await tick();
@@ -341,7 +352,7 @@ describe("publishing at the time", () => {
   });
 
   it("a refused LinkedIn token says how to make a new one, without the token", async () => {
-    await scheduleCommand(deps(), "now li Hello", null);
+    await scheduleOk(deps(), "now li Hello", null);
     mockFetch([["POST https://api.linkedin.com/rest/posts", () => res({ message: `Invalid access token ${LI_TOKEN}`, status: 401 }, 401)]]);
     await tick();
     const t = sent.at(-1)!.text;
@@ -351,7 +362,7 @@ describe("publishing at the time", () => {
   });
 
   it("LinkedIn image: initializeUpload, PUT the bytes, then the post points at the image", async () => {
-    await scheduleCommand(deps(), `now li\nNew office\n${IMG}`, null);
+    await scheduleOk(deps(), `now li\nNew office\n${IMG}`, null);
     const calls = mockFetch([
       ["POST https://api.linkedin.com/rest/images?action=initializeUpload", () => res({ value: { uploadUrl: "https://www.linkedin.com/dms-uploads/up1", image: "urn:li:image:IMG1" } })],
       [`GET ${IMG}`, () => new Response(new Uint8Array([1, 2, 3]))],
@@ -371,8 +382,8 @@ describe("publishing at the time", () => {
   });
 
   it("Facebook photo and several photos (unpublished uploads, then one post)", async () => {
-    await scheduleCommand(deps(), `now fb\nOne\n${IMG}`, null);
-    await scheduleCommand(deps(), `now fb\nTwo\nmedia: ${IMG} https://cdn.example.com/b.jpg`, null);
+    await scheduleOk(deps(), `now fb\nOne\n${IMG}`, null);
+    await scheduleOk(deps(), `now fb\nTwo\nmedia: ${IMG} https://cdn.example.com/b.jpg`, null);
     let n = 0;
     const calls = mockFetch([
       [`POST ${FB}/PAGE1/photos`, () => res({ id: `PH${++n}`, post_id: `PAGE1_${n}` })],
@@ -388,7 +399,7 @@ describe("publishing at the time", () => {
   });
 
   it("X and TikTok are not auto-posted: at the time he gets the caption ready to copy", async () => {
-    await scheduleCommand(deps(), `now x tiktok\nWatch the tour today\n${VID}`, null);
+    await scheduleOk(deps(), `now x tiktok\nWatch the tour today\n${VID}`, null);
     const calls = mockFetch([]);
     await tick();
     expect(calls).toHaveLength(0);
@@ -402,7 +413,7 @@ describe("publishing at the time", () => {
 
   it("media he sent from Telegram reaches Meta as this Worker's /m/ link, never a Telegram link", async () => {
     const update = { message: { caption: "/schedule now ig Sunset", photo: [{ file_id: "big", file_size: 2000 }] } };
-    await scheduleCommand(deps({ MEDIA }), "now ig Sunset", update);
+    await scheduleOk(deps({ MEDIA }), "now ig Sunset", update);
     const key = (await DB.prepare("SELECT r2_key FROM sched_media").first()).r2_key;
     const calls = mockFetch([
       [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 0, config: { quota_total: 100 } }] })],
@@ -410,5 +421,116 @@ describe("publishing at the time", () => {
     ]);
     await tick(deps({ MEDIA }));
     expect(bodyOf(posts(calls)[0]).image_url).toBe(`https://zb.example.workers.dev/m/${key}`);
+  });
+});
+
+describe("guardrails: nothing is published without his Approve tap", () => {
+  it("a post he did not approve is never published; at its time he is told once", async () => {
+    await scheduleCommand(deps(), "now fb Not yet", null);
+    const calls = mockFetch([[/./, () => res({ id: "SHOULD_NOT_HAPPEN" })]]);
+    await tick();
+    await tick();
+    await tick();
+    expect(posts(calls)).toHaveLength(0);
+    const nudges = sent.filter((s) => s.text.startsWith("⏸ Post #1 was due now"));
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0].markup.inline_keyboard[0][0].callback_data).toBe("c:/queue ok 1");
+    expect((await DB.prepare("SELECT state FROM sched_posts WHERE id = 1").first()).state).toBe("review");
+  });
+  it("approving after its time sends it within a minute; Post now and Retry ask for the OK first", async () => {
+    await scheduleCommand(deps(), "now fb Late approve", null);
+    T += 10 * 60_000;
+    expect((await queueCommand(deps(), "now 1")).text).toBe("Post #1 needs your OK first. Tap ✅ Approve to send it.");
+    expect((await queueCommand(deps(), "retry 1 facebook")).text).toContain("never approved");
+    expect((await queueCommand(deps(), "ok 1")).text).toBe("✅ Approved. Post #1 goes out within a minute (its time had passed) on Facebook.");
+    expect((await queueCommand(deps(), "ok 1")).text).toBe("Post #1 is already approved.");
+    const calls = mockFetch([[`POST ${FB}/PAGE1/feed`, () => res({ id: "PAGE1_9" })]]);
+    await tick();
+    expect(posts(calls)).toHaveLength(1);
+    expect(sent.some((s) => s.text.includes("✅ Facebook: https://www.facebook.com/PAGE1_9"))).toBe(true);
+    noLeaks(calls);
+  });
+  it("a row marked queued without an approval (old or tampered) is never published", async () => {
+    await DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, created_at, state) VALUES (?, 'facebook', 'sneaky', ?, 'queued')").bind(T - 60_000, T).run();
+    const calls = mockFetch([[/./, () => res({ id: "SHOULD_NOT_HAPPEN" })]]);
+    await tick();
+    await tick();
+    expect(posts(calls)).toHaveLength(0);
+  });
+  it("pause stops even approved posts; resume lets them go", async () => {
+    expect((await queueCommand(deps(), "pause")).text).toContain("Posting is paused");
+    await scheduleOk(deps(), "now fb Paused one", null);
+    const calls = mockFetch([[`POST ${FB}/PAGE1/feed`, () => res({ id: "PAGE1_7" })]]);
+    await tick();
+    expect(posts(calls)).toHaveLength(0);
+    expect((await queueCommand(deps(), "")).text).toContain("⏸ Posting is paused");
+    expect((await queueCommand(deps(), "resume")).text).toContain("Posting is on again");
+    await tick();
+    expect(posts(calls)).toHaveLength(1);
+  });
+  it("album photos can't be added after he approved the post", async () => {
+    const first = { message: { media_group_id: "G2", date: T0 / 1000, caption: "/schedule tomorrow 9am ig Two views", photo: [{ file_id: "a" }] } };
+    await scheduleCommand(deps({ MEDIA }), "tomorrow 9am ig Two views", first);
+    await queueCommand(deps({ MEDIA }), "ok 1");
+    const out = await albumPart(deps({ MEDIA }), { message: { media_group_id: "G2", date: T0 / 1000, photo: [{ file_id: "b" }] } });
+    expect((out as any).text).toContain("already approved, so I didn't add this photo");
+    expect((await DB.prepare("SELECT COUNT(*) AS n FROM sched_media WHERE post_id = 1").first()).n).toBe(1);
+  });
+  it("/queue lists posts waiting for his OK with an OK button", async () => {
+    await scheduleCommand(deps(), "tomorrow 9am fb Waiting", null);
+    const list = await queueCommand(deps(), "");
+    expect(list.text).toContain("· waiting for your OK");
+    expect(list.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/queue ok 1", "c:/queue move 1", "c:/queue del 1"]);
+    expect((await queueCommand(deps(), "del 1")).text).toBe("🗑 Post #1 deleted. Nothing was published.");
+  });
+});
+
+describe("/queue check: tests the keys, posts nothing", () => {
+  const only = { IG_ACCESS_TOKEN: "", THREADS_TOKEN: "", LINKEDIN_TOKEN: "" };
+  it("a good Page key: connected, can post, never expires; only GET requests, no key in any text or URL", async () => {
+    const calls = mockFetch([
+      [`GET ${FB}/me?fields=id,name`, () => res({ id: "PAGE1", name: "MRA Real Estate" })],
+      [`GET ${FB}/debug_token?`, () => res({ data: { is_valid: true, type: "PAGE", expires_at: 0, scopes: ["pages_manage_posts", "pages_show_list"] } })],
+    ]);
+    const text = await postingCheck(deps(only));
+    expect(text).toContain("Nothing was posted.");
+    expect(text).toContain('✅ Facebook: connected to the Page "MRA Real Estate". It can post. The key never expires.');
+    expect(text).toContain("⚪ Instagram: not connected yet.");
+    expect(text).toContain("⚪ Threads: not connected yet.");
+    expect(text).toContain("Every post waits for your ✅ Approve tap.");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+    // the key goes in the Authorization header; debug_token also needs it as input_token, as Meta's docs show, and only to Meta
+    for (const c of calls) if (!c.url.startsWith(`${FB}/debug_token?`)) expect(c.url).not.toContain(FB_TOKEN);
+    for (const c of calls) expect(c.url.startsWith("https://graph.facebook.com/")).toBe(true);
+    expect(text).not.toContain(FB_TOKEN);
+    expect((await queueCommand(deps(only), "check")).text).toBe(text);
+  });
+  it("a personal key instead of the Page's: says which and how to fix", async () => {
+    mockFetch([[`GET ${FB}/me?`, () => res({ id: "999", name: "Abdul" })]]);
+    expect(await postingCheck(deps(only))).toContain('❌ Facebook: this key belongs to "Abdul", not your Page.');
+  });
+  it("a key that can't post, or that expires, says so", async () => {
+    mockFetch([
+      [`GET ${FB}/me?`, () => res({ id: "PAGE1", name: "MRA Real Estate" })],
+      [`GET ${FB}/debug_token?`, () => res({ data: { expires_at: Date.UTC(2027, 1, 20, 6, 0) / 1000, scopes: ["pages_show_list"] } })],
+    ]);
+    const text = await postingCheck(deps(only));
+    expect(text).toContain("the key can't post (it needs pages_manage_posts)");
+    expect(text).toContain("The key expires Sat 20 Feb");
+  });
+  it("a refused key, and every platform checked when all are set", async () => {
+    const calls = mockFetch([
+      [`GET ${FB}/me?`, () => graphErr(400, 190, `Error validating access token ${FB_TOKEN}`)],
+      [`GET ${IG}/me?`, () => res({ user_id: "1789", username: "mra.realestate" })],
+      [`GET ${TH}/me?`, () => res({ id: "TH1", username: "mra.threads" })],
+      ["GET https://api.linkedin.com/v2/userinfo", () => res({ name: "MRA" })],
+    ]);
+    const text = await postingCheck(deps());
+    expect(text).toContain("❌ Facebook: the key was refused (expired or wrong). Make a new one.");
+    expect(text).toContain("✅ Instagram: connected to @mra.realestate.");
+    expect(text).toContain("✅ Threads: connected to @mra.threads.");
+    expect(text).toContain("✅ LinkedIn: connected as MRA.");
+    for (const t of TOKENS) expect(text).not.toContain(t);
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
   });
 });

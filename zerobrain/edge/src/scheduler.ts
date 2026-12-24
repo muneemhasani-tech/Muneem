@@ -215,6 +215,16 @@ export async function schedSchema(DB: D1Database) {
       "CREATE TABLE IF NOT EXISTS sched_results (post_id INTEGER NOT NULL, platform TEXT NOT NULL, step TEXT NOT NULL DEFAULT 'start', container_id TEXT, children TEXT, ext_id TEXT, permalink TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER, err TEXT, done_at INTEGER, PRIMARY KEY (post_id, platform))",
     ),
   ]);
+  // Guardrail columns (added 24 Dec 2026): a post goes out only after his ✅ Approve tap sets approved_at.
+  for (const col of ["approved_at INTEGER", "nudged INTEGER NOT NULL DEFAULT 0"]) {
+    try {
+      await DB.prepare(`ALTER TABLE sched_posts ADD COLUMN ${col}`).run();
+    } catch {
+      /* already there */
+    }
+  }
+  // anything queued before the guardrail existed waits for his OK like a new post
+  await DB.prepare("UPDATE sched_posts SET state = 'review' WHERE state = 'queued' AND approved_at IS NULL").run();
   ready.add(DB);
 }
 
@@ -227,6 +237,8 @@ interface Post {
   media_group: string | null;
   created_at: number;
   reported: number;
+  approved_at: number | null;
+  nudged: number;
 }
 interface MediaRow {
   id: number;
@@ -298,6 +310,12 @@ export async function serveMedia(env: SchedEnv, key: string): Promise<Response> 
 // ---------- /schedule and /queue ----------
 
 const queueButtons = (id: number) => kb([[cmdBtn("▶️ Post now", `/queue now ${id}`), cmdBtn("🕓 Move", `/queue move ${id}`), cmdBtn("🗑 Delete", `/queue del ${id}`)]]);
+const reviewButtons = (id: number) => kb([[cmdBtn("✅ Approve", `/queue ok ${id}`), cmdBtn("🕓 Move", `/queue move ${id}`), cmdBtn("🗑 Delete", `/queue del ${id}`)]]);
+export const NEEDS_OK = "Nothing goes out until you tap ✅ Approve.";
+const buttonsFor = (p: Post) => (p.state === "review" ? reviewButtons(p.id) : p.state === "queued" ? queueButtons(p.id) : undefined);
+async function paused(DB: D1Database): Promise<boolean> {
+  return (await DB.prepare("SELECT v FROM kv WHERE k = 'posting_paused'").first<{ v: string }>())?.v === "1";
+}
 
 function postText(p: Post, media: MediaRow[], off: number): string {
   const plats = platformsOf(p);
@@ -335,10 +353,10 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
     }
   }
   const group = update?.message?.media_group_id ? String(update.message.media_group_id) : null;
-  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
+  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, ?, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, ?, ?, ?, ?)").bind(row!.id, m.url ?? null, m.r2_key ?? null, m.kind, m.mime).run();
-  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off)}${group ? "\nMore photos from this album are added to it." : ""}`;
-  return { text, markup: queueButtons(row!.id) };
+  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off)}${group ? "\nMore photos from this album are added to it." : ""}\n\n${NEEDS_OK}`;
+  return { text, markup: reviewButtons(row!.id) };
 }
 
 /** The other photos of an album he sent with /schedule on the first one. "wait" = a post was just scheduled but
@@ -348,7 +366,8 @@ export async function albumPart(d: SchedDeps, update: any): Promise<Out | "wait"
   const group = m?.media_group_id ? String(m.media_group_id) : null;
   if (!group || (m.caption ?? "").trim()) return null;
   await schedSchema(d.DB);
-  const post = await d.DB.prepare("SELECT * FROM sched_posts WHERE media_group = ? AND state = 'queued'").bind(group).first<Post>();
+  const post = await d.DB.prepare("SELECT * FROM sched_posts WHERE media_group = ? AND state IN ('review','queued')").bind(group).first<Post>();
+  if (post && post.state !== "review") return { text: `Post #${post.id} is already approved, so I didn't add this photo. To change it, delete it and schedule it again.` };
   if (!post) {
     // only worth waiting for while he is in the middle of scheduling an album; other photos are answered at once
     const sentAt = Number(m.date ?? 0) * 1000;
@@ -367,7 +386,17 @@ export async function albumPart(d: SchedDeps, update: any): Promise<Out | "wait"
 
 export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   await schedSchema(d.DB);
-  const m = arg.trim().match(/^(now|move|del|delete|cancel|retry)?\s*#?(\d+)?\s*([\s\S]*)$/i);
+  const word = arg.trim().toLowerCase();
+  if (word === "check") return { text: await postingCheck(d) };
+  if (word === "pause" || word === "stop") {
+    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('posting_paused', '1') ON CONFLICT(k) DO UPDATE SET v = '1'").run();
+    return { text: "⏸ Posting is paused. Nothing will be published, even approved posts, until you send /queue resume.", markup: kb([[cmdBtn("▶️ Resume posting", "/queue resume")]]) };
+  }
+  if (word === "resume" || word === "start") {
+    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('posting_paused', '0') ON CONFLICT(k) DO UPDATE SET v = '0'").run();
+    return { text: "▶️ Posting is on again. Approved posts go out at their times." };
+  }
+  const m = arg.trim().match(/^(now|move|del|delete|cancel|retry|ok|approve|yes)?\s*#?(\d+)?\s*([\s\S]*)$/i);
   const op = (m?.[1] ?? "").toLowerCase();
   const id = m?.[2] ? Number(m[2]) : null;
   const rest = (m?.[3] ?? "").trim();
@@ -377,14 +406,27 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   if (!post) return { text: `No post #${id}.` };
   switch (op) {
     case "": {
-      return { text: postText(post, await mediaOfPost(d.DB, id), d.off), markup: post.state === "queued" ? queueButtons(id) : undefined };
+      const media = await mediaOfPost(d.DB, id);
+      return { text: `${postText(post, media, d.off)}${post.state === "review" ? `\n\n${NEEDS_OK}` : ""}`, markup: buttonsFor(post) };
+    }
+    case "ok":
+    case "approve":
+    case "yes": {
+      if (post.state !== "review") return { text: post.state === "queued" ? `Post #${id} is already approved.` : `Post #${id} can't be approved now (it is ${post.state}).` };
+      const late = post.due_at < d.now();
+      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?) WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), id).first<Post>();
+      if (!r) return { text: `Post #${id} can't be approved now.` };
+      const when = late ? "within a minute (its time had passed)" : `${exactWhen(r.due_at, d.off)} (your time)`;
+      const stop = (await paused(d.DB)) ? "\n⏸ Posting is paused, so it waits until you send /queue resume." : "";
+      return { text: `✅ Approved. Post #${id} goes out ${when} on ${platformsOf(r).map((x) => NAMES[x]).join(", ")}.${stop}`, markup: queueButtons(id) };
     }
     case "now": {
+      if (post.state === "review") return { text: `Post #${id} needs your OK first. Tap ✅ Approve to send it.`, markup: reviewButtons(id) };
       const r = await d.DB.prepare("UPDATE sched_posts SET due_at = ? WHERE id = ? AND state = 'queued' RETURNING id").bind(d.now(), id).first();
       return { text: r ? `▶️ Post #${id} goes out within a minute. I'll send you the links.` : `Post #${id} is not waiting (it is ${post.state}).` };
     }
     case "move": {
-      if (post.state !== "queued") return { text: `Post #${id} is not waiting (it is ${post.state}).` };
+      if (post.state !== "queued" && post.state !== "review") return { text: `Post #${id} is not waiting (it is ${post.state}).` };
       if (!rest)
         return {
           text: `🕓 When should #${id} go out instead? It is set for ${exactWhen(post.due_at, d.off)}. Tap one, or type /queue move ${id} fri 18:30`,
@@ -392,16 +434,18 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
         };
       const w = parseWhen(`${rest} \u0001`, d.now(), d.off);
       if ("error" in w || w.rest.replace(/\s*\u0001$/, "").trim() || w.repeat) return { text: `I couldn't read that time. Try: /queue move ${id} tomorrow 9am` };
-      await d.DB.prepare("UPDATE sched_posts SET due_at = ? WHERE id = ? AND state = 'queued'").bind(w.due, id).run();
+      await d.DB.prepare("UPDATE sched_posts SET due_at = ?, nudged = 0 WHERE id = ? AND state IN ('queued','review')").bind(w.due, id).run();
+      if (post.state === "review") return { text: `🕓 Post #${id} is now set for ${exactWhen(w.due, d.off)} (your time). ${NEEDS_OK}`, markup: reviewButtons(id) };
       return { text: `🕓 Post #${id} now goes out ${exactWhen(w.due, d.off)} (your time).`, markup: queueButtons(id) };
     }
     case "del":
     case "delete":
     case "cancel": {
-      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'cancelled', done_at = ? WHERE id = ? AND state = 'queued' RETURNING id").bind(d.now(), id).first();
+      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'cancelled', done_at = ? WHERE id = ? AND state IN ('queued','review') RETURNING id").bind(d.now(), id).first();
       return { text: r ? `🗑 Post #${id} deleted. Nothing was published.` : `Post #${id} can't be deleted now (it is ${post.state}).` };
     }
     case "retry": {
+      if (post.approved_at == null) return { text: `Post #${id} was never approved, so there is nothing to retry.` };
       const p = (ALIASES[rest.toLowerCase()] ?? rest.toLowerCase()) as Platform;
       const r = await d.DB.prepare("UPDATE sched_results SET step = 'start', attempts = 0, next_at = NULL, err = NULL, container_id = NULL, children = NULL WHERE post_id = ? AND platform = ? AND step IN ('failed','unsure') RETURNING platform").bind(id, p).first();
       if (!r) return { text: `Nothing to retry for ${NAMES[p] ?? rest} on post #${id}.` };
@@ -413,13 +457,14 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
 }
 
 async function queueList(d: SchedDeps): Promise<Out> {
-  const rows = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state IN ('queued','publishing') ORDER BY due_at LIMIT 10").all<Post>()).results;
+  const rows = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state IN ('review','queued','publishing') ORDER BY due_at LIMIT 10").all<Post>()).results;
   if (!rows.length) return { text: `Nothing is queued. ${SCHEDULE_USAGE.split("\n")[2]}` };
-  const lines = ["🗓 Queued (your time):"];
+  const lines = [(await paused(d.DB)) ? "⏸ Posting is paused (/queue resume turns it on).\n🗓 Queued (your time):" : "🗓 Queued (your time):"];
   const btns = [];
   for (const p of rows) {
     const media = await mediaOfPost(d.DB, p.id);
-    lines.push(`#${p.id} ${exactWhen(p.due_at, d.off)} · ${platformsOf(p).map((x) => NAMES[x]).join(", ")} · ${postKind(media)}${p.state === "publishing" ? " · publishing now" : ""}\n   "${p.caption.slice(0, 90)}${p.caption.length > 90 ? "..." : ""}"`);
+    lines.push(`#${p.id} ${exactWhen(p.due_at, d.off)} · ${platformsOf(p).map((x) => NAMES[x]).join(", ")} · ${postKind(media)}${p.state === "publishing" ? " · publishing now" : p.state === "review" ? " · waiting for your OK" : ""}\n   "${p.caption.slice(0, 90)}${p.caption.length > 90 ? "..." : ""}"`);
+    if (p.state === "review") btns.push([cmdBtn(`✅ OK #${p.id}`, `/queue ok ${p.id}`), cmdBtn("🕓 Move", `/queue move ${p.id}`), cmdBtn("🗑", `/queue del ${p.id}`)]);
     if (p.state === "queued") btns.push([cmdBtn(`▶️ #${p.id} now`, `/queue now ${p.id}`), cmdBtn("🕓 Move", `/queue move ${p.id}`), cmdBtn("🗑", `/queue del ${p.id}`)]);
   }
   lines.push("", "/queue <number> shows a post's full text.");
@@ -734,14 +779,21 @@ export async function schedTick(d: SchedDeps): Promise<void> {
   const now = d.now();
   const budget = new Budget(SCHED_TICK_CALLS);
   if (d.env.THREADS_TOKEN?.trim()) await refreshToken(d, "threads", budget);
-  const due = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state = 'queued' AND due_at <= ? ORDER BY due_at LIMIT 3").bind(now).all<Post>()).results;
+  // a post that reached its time without his OK: say so once, publish nothing
+  const waiting = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state = 'review' AND nudged = 0 AND due_at <= ? ORDER BY due_at LIMIT 3").bind(now).all<Post>()).results;
+  for (const p of waiting) {
+    const mark = await d.DB.prepare("UPDATE sched_posts SET nudged = 1 WHERE id = ? AND nudged = 0 RETURNING id").bind(p.id).first();
+    if (mark) await d.send(`⏸ Post #${p.id} was due now, but you haven't approved it, so nothing went out. Approve it to send it now, or delete it.`, reviewButtons(p.id));
+  }
+  if (await paused(d.DB)) return;
+  const due = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state = 'queued' AND approved_at IS NOT NULL AND due_at <= ? ORDER BY due_at LIMIT 3").bind(now).all<Post>()).results;
   for (const p of due) {
-    const claimed = await d.DB.prepare("UPDATE sched_posts SET state = 'publishing' WHERE id = ? AND state = 'queued' RETURNING id").bind(p.id).first();
+    const claimed = await d.DB.prepare("UPDATE sched_posts SET state = 'publishing' WHERE id = ? AND state = 'queued' AND approved_at IS NOT NULL RETURNING id").bind(p.id).first();
     if (!claimed) continue;
     for (const pl of platformsOf(p)) await d.DB.prepare("INSERT OR IGNORE INTO sched_results (post_id, platform) VALUES (?, ?)").bind(p.id, pl).run();
   }
   const open = (
-    await d.DB.prepare(`SELECT r.* FROM sched_results r JOIN sched_posts p ON p.id = r.post_id WHERE p.state = 'publishing' AND r.step NOT IN ('done','failed','unsure','manual') AND (r.next_at IS NULL OR r.next_at <= ?) ORDER BY r.post_id LIMIT 8`)
+    await d.DB.prepare(`SELECT r.* FROM sched_results r JOIN sched_posts p ON p.id = r.post_id WHERE p.state = 'publishing' AND p.approved_at IS NOT NULL AND r.step NOT IN ('done','failed','unsure','manual') AND (r.next_at IS NULL OR r.next_at <= ?) ORDER BY r.post_id LIMIT 8`)
       .bind(now)
       .all<Res>()
   ).results;
@@ -749,7 +801,7 @@ export async function schedTick(d: SchedDeps): Promise<void> {
   for (const r of open) {
     if (budget.left <= 0) break;
     const post = await d.DB.prepare("SELECT * FROM sched_posts WHERE id = ?").bind(r.post_id).first<Post>();
-    if (!post) continue;
+    if (!post || post.approved_at == null) continue; // never publish what he did not approve
     if (!ctxs.has(post.id)) ctxs.set(post.id, await ctxFor(d, budget, post));
     const c = ctxs.get(post.id)!;
     let next: Res;
@@ -806,5 +858,61 @@ async function housekeeping(d: SchedDeps) {
   await d.DB.prepare("DELETE FROM sched_posts WHERE created_at < ? AND state NOT IN ('queued','publishing')").bind(d.now() - 60 * DAY).run();
 }
 
+// ---------- /queue check: are the keys good? Reads only, never posts ----------
+
+/** One line per platform: connected to what, whether the key can post, when it runs out. Only GET requests. */
+export async function postingCheck(d: SchedDeps): Promise<string> {
+  const env = d.env;
+  const ig = await currentToken(d.DB, env, "instagram");
+  const th = await currentToken(d.DB, env, "threads");
+  const secrets = tokensOf(env, ig, th);
+  const get = (url: string, bearer?: string) => call(url, { method: "GET", bearer }, secrets);
+  const v = env.META_GRAPH_VERSION || GRAPH_VERSION;
+  const lines = ["🔎 Posting check. Nothing was posted."];
+  const why = (r: GraphRes) => (r.err?.kind === "token" ? "the key was refused (expired or wrong). Make a new one" : (r.err?.message ?? "no answer"));
+
+  // Facebook: the key must be the Page's own key, able to post, ideally never expiring
+  if (missingLine("facebook", env)) lines.push("⚪ Facebook: not connected yet.");
+  else {
+    const page = env.FB_PAGE_ID!.trim();
+    const token = env.FB_PAGE_TOKEN!.trim();
+    const me = await get(`https://graph.facebook.com/${v}/me?fields=id,name`, token);
+    if (!me.ok) lines.push(`❌ Facebook: ${why(me)}.`);
+    else if (String(me.data?.id) !== page)
+      lines.push(`❌ Facebook: this key belongs to "${String(me.data?.name ?? "someone else").slice(0, 60)}", not your Page. Pick the Page under "User or Page" in Graph API Explorer and copy that key.`);
+    else {
+      const dbg = await get(`https://graph.facebook.com/${v}/debug_token?${new URLSearchParams({ input_token: token })}`, token);
+      const info = dbg.ok ? dbg.data?.data ?? {} : null;
+      const scopes: string[] = Array.isArray(info?.scopes) ? info.scopes : [];
+      const exp = Number(info?.expires_at ?? NaN);
+      const expiry = !info ? "" : exp === 0 ? " The key never expires." : Number.isFinite(exp) ? ` The key expires ${exactWhen(exp * 1000, d.off)}.` : "";
+      if (info && !scopes.includes("pages_manage_posts")) lines.push(`❌ Facebook: connected to "${me.data?.name}", but the key can't post (it needs pages_manage_posts).${expiry}`);
+      else lines.push(`✅ Facebook: connected to the Page "${me.data?.name}". It can post.${expiry}`);
+    }
+  }
+
+  if (missingLine("instagram", env)) lines.push("⚪ Instagram: not connected yet.");
+  else {
+    const r = await get(`${IG_HOST}/${v}/me?fields=user_id,username`, ig!);
+    lines.push(r.ok ? `✅ Instagram: connected to @${r.data?.username ?? "your account"}.` : `❌ Instagram: ${why(r)}.`);
+  }
+
+  if (missingLine("threads", env)) lines.push("⚪ Threads: not connected yet.");
+  else {
+    const r = await get(`https://graph.threads.net/v1.0/me?${new URLSearchParams({ fields: "id,username", access_token: th! })}`);
+    lines.push(r.ok ? `✅ Threads: connected to @${r.data?.username ?? "your account"}.` : `❌ Threads: ${why(r)}.`);
+  }
+
+  if (missingLine("linkedin", env)) lines.push("⚪ LinkedIn: not connected yet.");
+  else {
+    const r = await get("https://api.linkedin.com/v2/userinfo", env.LINKEDIN_TOKEN!.trim());
+    lines.push(r.ok ? `✅ LinkedIn: connected as ${r.data?.name ?? "you"}.` : `❌ LinkedIn: ${why(r)}.`);
+  }
+
+  lines.push("📋 X and TikTok: I send you the text at the time, and you post it yourself.");
+  lines.push("", `🔒 Every post waits for your ✅ Approve tap.${(await paused(d.DB)) ? " ⏸ Posting is paused now." : ""}`);
+  return lines.join("\n");
+}
+
 export const SOCIAL_HELP =
-  "\n\n📸 Instagram replies (laptop on or off):\n/ig: status; /ig rules; /ig add <keyword> | <reply> | <link>; /ig off <keyword>; /ig leads; /ig drafts\n🗓 Post queue:\n/schedule <when> <platforms> <caption>: send a photo or video with this as its caption, or put a public media link on its own line (ig, fb, threads, li, x, tiktok, all)\n/queue: what's waiting, with Post now, Move and Delete";
+  "\n\n📸 Instagram replies (laptop on or off):\n/ig: status; /ig rules; /ig add <keyword> | <reply> | <link>; /ig off <keyword>; /ig leads; /ig drafts\n🗓 Post queue:\n/schedule <when> <platforms> <caption>: send a photo or video with this as its caption, or put a public media link on its own line (ig, fb, threads, li, x, tiktok, all)\n/queue: what's waiting, with Approve, Post now, Move and Delete\n/queue check: tests the keys, posts nothing\n/queue pause, /queue resume: stop or restart all posting";

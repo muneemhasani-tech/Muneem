@@ -43,6 +43,8 @@ for _ in $(seq 1 60); do
   [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/health || true)" = "401" ] && break
 done
 echo "== end-to-end simulation =="
-node test/sim.mjs | tail -3
+# the whole log is kept, and every failed check is shown, not only the last lines
+node test/sim.mjs >/tmp/zb-sim.log 2>&1 || { grep -E "^FAIL" /tmp/zb-sim.log; tail -2 /tmp/zb-sim.log; exit 1; }
+tail -2 /tmp/zb-sim.log
 echo "== stress: $N messages, $PAR at once =="
 node test/stress.mjs "$N" "$PAR" | grep -v "other replies"
