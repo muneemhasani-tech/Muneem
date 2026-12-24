@@ -6,7 +6,7 @@
 # Run: python fair_price.py <flats file> <area code> <sqft> [times posted]
 # The flats file is private (MRA prices): one line "AREA,sqft,price_in_thousands,times_posted;..." or one row a line.
 # Prints one JSON object. With the Kumo package missing it still answers, from the area median (model "median").
-import json, sys, statistics
+import json, os, sys, statistics
 
 
 def rows_of(path):
@@ -36,15 +36,16 @@ def main():
     if len(rows) >= 10:
         try:
             import numpy as np, pandas as pd, torch
-            from sdm import TableTensor, Task
+            from sdm import Stype, TableTensor, Task
             from sdm.models import KumoTabular
             X = pd.DataFrame({"area": pd.Categorical([r[0] for r in rows] + [area]),
                               "sqft": [r[1] for r in rows] + [sqft],
                               "times_posted": [r[3] for r in rows] + [times]})
+            st = {"area": Stype.categorical, "sqft": Stype.numerical, "times_posted": Stype.numerical}
             y = torch.tensor(np.log([r[2] for r in rows]), dtype=torch.float32).unsqueeze(-1)
-            m = KumoTabular(task=Task.regression, size="small", device="cpu")
-            m.fit(TableTensor.from_pandas(X.iloc[:-1]), y, num_estimators=4)
-            q = m.predict(TableTensor.from_pandas(X.iloc[[-1]])).to_pandas().iloc[0]
+            m = KumoTabular(task=Task.regression, size="small", device="cpu", pretrained=not os.environ.get("KUMO_SMOKE"))
+            m.fit(TableTensor.from_pandas(X.iloc[:-1], st), y, num_estimators=4)
+            q = m.predict(TableTensor.from_pandas(X.iloc[[-1]], st)).to_pandas().iloc[0]
             pick = lambda *names: next((float(q[n]) for n in names if n in q.index), None)
             mid = pick("q500")
             if mid is not None:
