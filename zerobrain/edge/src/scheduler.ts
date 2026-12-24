@@ -16,7 +16,7 @@
 import type { Markup } from "./buttons";
 import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
-import { Budget, GRAPH_VERSION, IG_HOST, Stop, call, currentToken, outboundPaused, refreshToken, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
+import { Budget, GRAPH_VERSION, IG_HOST, Stop, call, currentToken, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -402,11 +402,11 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   const word = arg.trim().toLowerCase();
   if (word === "check") return { text: await postingCheck(d) };
   if (word === "pause" || word === "stop") {
-    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('outbound_paused', '1') ON CONFLICT(k) DO UPDATE SET v = '1'").run();
+    await setPaused(d.DB, true);
     return { text: "⏸ Everything is paused: no posts (even approved ones) and no replies go out until you send /queue resume.", markup: kb([[cmdBtn("▶️ Resume", "/queue resume")]]) };
   }
   if (word === "resume" || word === "start") {
-    await d.DB.prepare("INSERT INTO kv (k, v) VALUES ('outbound_paused', '0') ON CONFLICT(k) DO UPDATE SET v = '0'").run();
+    await setPaused(d.DB, false);
     return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig)." };
   }
   const m = arg.trim().match(/^(now|move|del|delete|cancel|retry|ok|approve|yes)?\s*#?(\d+)?\s*([\s\S]*)$/i);
@@ -902,7 +902,11 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
       const expiry = !info ? "" : exp === 0 ? " The key never expires." : Number.isFinite(exp) ? ` The key expires ${exactWhen(exp * 1000, d.off)}.` : "";
       if (!info) lines.push(`🟡 Facebook: connected to the Page "${me.data?.name}", but I couldn't confirm it may post or when the key runs out (${why(dbg)}).`);
       else if (!scopes.includes("pages_manage_posts")) lines.push(`❌ Facebook: connected to "${me.data?.name}", but the key can't post (it needs pages_manage_posts).${expiry}`);
-      else lines.push(`✅ Facebook: connected to the Page "${me.data?.name}". It can post.${expiry}`);
+      else {
+        const replies = ["pages_messaging", "pages_read_user_content"].filter((s) => !scopes.includes(s));
+        const more = replies.length ? ` To answer messages and comments it also needs ${replies.join(" and ")}.` : " It can also read and answer messages and comments.";
+        lines.push(`✅ Facebook: connected to the Page "${me.data?.name}". It can post.${expiry}${more}`);
+      }
     }
   }
 

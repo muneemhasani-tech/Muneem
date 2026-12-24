@@ -549,7 +549,12 @@ const chReady = (ch: Channel, env: IgEnv) => (ch === "instagram" ? igReady(env) 
 export const FB_SETUP = "Facebook needs FB_PAGE_ID and FB_PAGE_TOKEN (a Page key with pages_messaging and pages_read_user_content): in zerobrain/edge run npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml.";
 
 export async function outboundPaused(DB: D1Database): Promise<boolean> {
-  return (await kvGet(DB, PAUSE_KEY)) === "1";
+  // posting_paused is the post queue's switch before 24 Dec 2026: a pause set then still holds
+  return (await kvGet(DB, PAUSE_KEY)) === "1" || (await kvGet(DB, "posting_paused")) === "1";
+}
+export async function setPaused(DB: D1Database, on: boolean) {
+  await kvSet(DB, PAUSE_KEY, on ? "1" : "0");
+  if (!on) await kvSet(DB, "posting_paused", "0");
 }
 export type Mode = "off" | "ask" | "auto";
 /** Instagram: on (ask) once connected unless he turned it off; Facebook: off until he turns it on. */
@@ -674,7 +679,7 @@ async function pollComments(d: IgDeps, g: Client) {
     if (fb) {
       // Meta hides who commented from this app (no App Review), so `from` is often missing; a private reply
       // needs only the comment's id, and can_reply_privately says whether one is still allowed
-      r = await g.get(`/${media}/comments`, { fields: "id,message,created_time,from,can_reply_privately", limit: "50" });
+      r = await g.get(`/${media}/comments`, { fields: "id,message,created_time,from,can_reply_privately", order: "reverse_chronological", limit: "50" });
     } else {
       // `from` gives the commenter's id; if Meta ever refuses the field (#100), the poll goes on without it
       const noFrom = (await kvGet(d.DB, "ig_nofrom")) === "1";
@@ -951,11 +956,11 @@ const DRAFTS_BTN = cmdBtn("✍️ Drafts", "/ig drafts");
 async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
   const t = arg.trim().toLowerCase();
   if (t === "pause" || t === "stop") {
-    await kvSet(d.DB, PAUSE_KEY, "1");
+    await setPaused(d.DB, true);
     return { text: PAUSED_TEXT, markup: kb([[cmdBtn("▶️ Resume", "/ig resume")]]) };
   }
   if (t === "resume" || t === "start") {
-    await kvSet(d.DB, PAUSE_KEY, "0");
+    await setPaused(d.DB, false);
     return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig)." };
   }
   const m = t.match(/^(\S+)\s*(on|off|ask|auto)?$/);
@@ -964,6 +969,10 @@ async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
   if (!chReady(ch, d.env)) return { text: ch === "instagram" ? IG_SETUP : FB_SETUP };
   const want = m![2] === "on" ? "ask" : (m![2] as Mode | undefined);
   if (!want) return igStatus(d);
+  if (want !== "off" && ch === "facebook") {
+    const why = await fbProbe(d);
+    if (why) return { text: `Facebook replies stay off: ${why}` };
+  }
   // turning on starts from now: nothing older is ever answered
   if (want !== "off" && (await modeOf(d.DB, ch)) === "off") await kvSet(d.DB, `${PFX[ch]}_baseline`, String(d.now()));
   await kvSet(d.DB, `inbox_${ch}`, want);
@@ -975,6 +984,22 @@ async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
         ? `🟢 ${name} replies are on, in ask mode: every reply, keyword ones too, comes to you as a draft, and nothing is sent until you tap Send. Only messages from now on are answered.`
         : `🟢 ${name} keyword replies now go out by themselves, with exactly the words you wrote for each keyword. Questions without a keyword still wait for your Send. /ig ${PFX[ch]} ask puts every reply back behind your Send tap.`;
   return { text, markup: kb([[cmdBtn("📋 Status", "/ig")]]) };
+}
+
+/** Before Facebook replies go on: can this key read the Page's messages and comments? null when it can. */
+async function fbProbe(d: IgDeps): Promise<string | null> {
+  let g: Client | null;
+  try {
+    g = await client(d, "facebook", new Budget(2));
+    if (!g) return FB_SETUP;
+    const conv = await g.get(`/${g.ig}/conversations`, { platform: "messenger", fields: "updated_time", limit: "1" });
+    if (!conv.ok) return `Facebook refused to show your Page's messages (${conv.err?.message ?? "no answer"}). Make a new Page key that includes pages_messaging and pages_read_user_content, store it, and try again.`;
+    const com = await g.get(`/${g.ig}/posts`, { fields: "comments.limit(1){id,created_time,can_reply_privately}", limit: "1" });
+    if (!com.ok) return `Facebook refused to show comments on your posts (${com.err?.message ?? "no answer"}). The Page key needs pages_read_user_content.`;
+    return null;
+  } catch {
+    return "Facebook refused the key or asked me to slow down. Try again in a few minutes.";
+  }
 }
 
 export async function igCommand(d: IgDeps, arg: string, edited = false): Promise<Out> {

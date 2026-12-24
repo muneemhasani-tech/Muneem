@@ -75,6 +75,14 @@ function world(w: World = {}) {
     [`POST ${FB}/PAGE1/messages`, w.send ?? (() => res({ recipient_id: "x", message_id: "mid.1" }))],
   ]);
 }
+/** /ig fb on|auto, with Facebook answering the read-only check that comes first. */
+async function fbSwitch(mode: "on" | "auto") {
+  mockFetch([
+    [`GET ${FB}/PAGE1/conversations?`, () => res({ data: [] })],
+    [`GET ${FB}/PAGE1/posts?`, () => res({ data: [] })],
+  ]);
+  return igCommand(deps(), `fb ${mode}`);
+}
 const comment = (id: string, message: string, at: number, extra: object = {}) => ({ id, message, created_time: iso(at), can_reply_privately: true, ...extra });
 const dm = (id: string, message: string, at: number, from = { id: "PSID9", name: "Rahim" }) => ({ id, message, created_time: iso(at), from });
 
@@ -93,7 +101,7 @@ describe("Facebook replies are off until he switches them on", () => {
     expect((await igCommand(deps({ FB_PAGE_TOKEN: "", IG_ACCESS_TOKEN: "IGTOKEN_test_0001xyz", IG_USER_ID: "1789" }), "fb on")).text).toBe(FB_SETUP);
   });
   it("switching on answers only what comes after; older comments and messages are never answered", async () => {
-    const on = await igCommand(deps(), "fb on");
+    const on = await fbSwitch("on");
     expect(on.text).toContain("Facebook replies are on, in ask mode");
     const calls = world({ comments: [comment("OLD", "PRICE please", T0 - 60_000), comment("NEW", "PRICE please", T0 + 30_000)], messages: [dm("m_old", "PRICE?", T0 - 120_000)] });
     T = T0 + 60_000;
@@ -109,7 +117,7 @@ describe("Facebook replies are off until he switches them on", () => {
 
 describe("ask mode (the default): every reply waits for his Send", () => {
   it("a keyword comment becomes a card with his own reply; Send sends one private reply by comment id", async () => {
-    await igCommand(deps(), "fb on");
+    await fbSwitch("on");
     const calls = world({ comments: [comment("C7", "What is the PRICE?", T0 + 30_000)] });
     T = T0 + 60_000;
     await igTick(deps());
@@ -128,7 +136,7 @@ describe("ask mode (the default): every reply waits for his Send", () => {
     noLeaks(calls);
   });
   it("a question in Messenger gets an AI draft card that names Facebook; nothing goes without Send", async () => {
-    await igCommand(deps(), "fb on");
+    await fbSwitch("on");
     const calls = world({ messages: [dm("m1", "Do you have flats in Gulshan?", T0 + 30_000)] });
     T = T0 + 60_000;
     await igTick(deps());
@@ -156,8 +164,8 @@ describe("ask mode (the default): every reply waits for his Send", () => {
 
 describe("auto mode: his keyword replies go by themselves; questions still wait", () => {
   it("a keyword message gets his reply at once, by Page-scoped id; STOP opts out; the Page's own messages are skipped", async () => {
-    await igCommand(deps(), "fb on");
-    expect((await igCommand(deps(), "fb auto")).text).toContain("keyword replies now go out by themselves");
+    await fbSwitch("on");
+    expect((await fbSwitch("auto")).text).toContain("keyword replies now go out by themselves");
     const calls = world({
       messages: [dm("m1", "PRICE please", T0 + 10_000), dm("m2", "price", T0 + 20_000, { id: "PAGE1", name: "MRA Real Estate" }), dm("m3", "stop", T0 + 30_000, { id: "PSID5", name: "Karim" })],
     });
@@ -173,7 +181,7 @@ describe("auto mode: his keyword replies go by themselves; questions still wait"
     noLeaks(calls);
   });
   it("a comment that can no longer get a private reply is not even read in", async () => {
-    await igCommand(deps(), "fb auto");
+    await fbSwitch("auto");
     const calls = world({ comments: [comment("C9", "PRICE", T0 + 10_000, { can_reply_privately: false })] });
     T = T0 + 60_000;
     await igTick(deps());
@@ -187,7 +195,7 @@ describe("the one stop switch blocks every reply and every post", () => {
     return { DB, env: ENV, now: () => T, off: OFF, send: async () => true, tgFile: async () => new Uint8Array(), origin: async () => null };
   }
   it("paused: an auto keyword reply is held and goes once after resume; a Send tap is kept, not sent", async () => {
-    await igCommand(deps(), "fb auto");
+    await fbSwitch("auto");
     expect((await igCommand(deps(), "pause")).text).toContain("Everything is paused");
     const calls = world({ messages: [dm("m1", "PRICE please", T0 + 10_000)] });
     T = T0 + 60_000;
@@ -205,7 +213,7 @@ describe("the one stop switch blocks every reply and every post", () => {
     expect(posts(calls)).toHaveLength(1);
   });
   it("a draft tapped while paused stays waiting and nothing is sent", async () => {
-    await igCommand(deps(), "fb on");
+    await fbSwitch("on");
     const calls = world({ messages: [dm("m1", "Is parking included?", T0 + 10_000)] });
     T = T0 + 60_000;
     await igTick(deps());
@@ -219,11 +227,36 @@ describe("the one stop switch blocks every reply and every post", () => {
     expect(posts(calls)).toHaveLength(1);
   });
   it("/ig fb off stops reading and sending at once", async () => {
-    await igCommand(deps(), "fb auto");
+    await fbSwitch("auto");
     expect((await igCommand(deps(), "fb off")).text).toBe("⏸ Facebook replies are off. Nothing is read or sent there.");
     const calls = world({ messages: [dm("m1", "PRICE", T0 + 10_000)] });
     T = T0 + 60_000;
     await igTick(deps());
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("switching Facebook on checks the key first", () => {
+  it("an old key without the reply permissions is refused in plain words, and replies stay off", async () => {
+    const calls = mockFetch([[`GET ${FB}/PAGE1/conversations?`, () => res({ error: { message: "(#200) Requires pages_messaging permission", type: "OAuthException", code: 200 } }, 403)]]);
+    const out = await igCommand(deps(), "fb on");
+    expect(out.text).toContain("Facebook replies stay off: Facebook refused to show your Page's messages");
+    expect(out.text).toContain("pages_messaging and pages_read_user_content");
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+    expect((await igCommand(deps(), "")).text).toContain("Facebook: ⏸ off");
+    noLeaks(calls);
+  });
+  it("comments refused: says which permission is missing", async () => {
+    mockFetch([
+      [`GET ${FB}/PAGE1/conversations?`, () => res({ data: [] })],
+      [`GET ${FB}/PAGE1/posts?`, () => res({ error: { message: "(#10) Requires pages_read_user_content", type: "OAuthException", code: 10 } }, 403)],
+    ]);
+    expect((await igCommand(deps(), "fb on")).text).toContain("needs pages_read_user_content");
+  });
+  it("a pause set before this version (posting_paused) still holds, and resume clears it", async () => {
+    await DB.prepare("INSERT INTO kv (k, v) VALUES ('posting_paused', '1')").run();
+    expect((await igCommand(deps(), "")).text).toContain("Everything is paused");
+    await igCommand(deps(), "resume");
+    expect((await igCommand(deps(), "")).text).not.toContain("Everything is paused");
   });
 });
