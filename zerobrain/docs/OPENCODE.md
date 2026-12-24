@@ -78,6 +78,32 @@ only if the laptop test (edge/sandbox/kumo/test_price.py) shows Kumo beats the a
    its python, and the flats file at `<DATA_DIR>/kumo/flats.txt`.
 5. Restart the daemon.
 
+## Running it as claude-runner
+
+The bot's keys are taken out of OpenCode's environment, but OpenCode started as the bot's own user could still
+read `.env` from disk. Run it as `claude-runner`, the user Claude Code already runs as (set up on 24 Dec 2026):
+
+1. A wrapper, `~/zb/bin/opencode-as-runner`:
+   ```sh
+   #!/bin/sh
+   exec sudo -n -u claude-runner -H /usr/local/bin/opencode "$@"
+   ```
+2. `/etc/sudoers.d/zerobrain-opencode` (mode 440; check with `visudo -c`). sudo drops the environment, so only
+   what OpenCode needs is kept:
+   ```
+   Defaults!/usr/local/bin/opencode env_keep += "OPENCODE_CONFIG_CONTENT OPENCODE_DISABLE_AUTOUPDATE OPENCODE_DISABLE_PROJECT_CONFIG ZB_OC_KEY PWD AGENT_MEMORY_PATH AGENT_ARTIFACT_DIR"
+   <you> ALL=(claude-runner) NOPASSWD: /usr/local/bin/opencode
+   ```
+3. Access for `claude-runner`: the job folders, memory and artifacts it already has for Claude Code; read on
+   `<DATA_DIR>/code_lessons.md` (create it first, so the teacher's later writes keep the access) and read on
+   `<DATA_DIR>/teach` with a default entry (`setfacl -m` and `setfacl -d -m u:claude-runner:rx`) for the free
+   teacher. Nothing else in the data folder.
+4. `OPENCODE_BIN=/home/<you>/zb/bin/opencode-as-runner` in `.env`, then restart.
+
+Checked on the laptop with pretend brains: a job writes its files as claude-runner, `env` inside a job shows no
+bot token, Worker key or LLM key (only the brain key in use), reading `.env` is refused, and a run in the
+teacher's folder finishes.
+
 ## What it gives up
 
 Free models solve about half as many hard coding tasks as Claude on public tests (Terminal-Bench 4.0:
