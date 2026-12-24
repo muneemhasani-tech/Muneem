@@ -7,7 +7,9 @@
 // - Threads: a container, a status check, threads_publish.
 // - LinkedIn (his personal profile): the Posts API, images through initializeUpload.
 // - YouTube: one video through a resumable upload session (youtube.ts); the privacy is his /queue youtube setting.
-// - X and TikTok are not auto-posted (X has no free tier; TikTok needs an audit): he gets the caption ready to copy.
+// - TikTok (tiktok.ts), once connected: the video goes to his TikTok inbox as a draft (Direct Post only when he turns
+//   it on); not connected, it is like X.
+// - X (no free tier) is not auto-posted: he gets the caption ready to copy.
 // Nothing is published that he did not schedule himself, and every queued post shows its exact text and time.
 //
 // Never twice: a publish step whose answer was unclear (5xx, no answer) is checked before anything is retried
@@ -18,6 +20,7 @@ import type { Markup } from "./buttons";
 import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
 import { ytCardLine, ytCheckLine, ytCheckPost, ytMissingLine, ytPrivacyCommand, ytSecrets, ytStep, type YtEnv } from "./youtube";
+import { ttConfigured, ttStarted, ttDoneNote, ttKeepAlive, ttMissing, ttMode, ttSecrets, ttStep, ttStoredAccess, ttCheckLine, ttFetchVideo, TT_TITLE_MAX, type TtEnv, type TtRes } from "./tiktok";
 import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
@@ -61,7 +64,7 @@ const CAPTION_MAX: Partial<Record<Platform, number>> = { instagram: 2200, thread
 export const SCHED_TICK_CALLS = 14;
 const RETRY_MIN = [1, 5, 15];
 
-export interface SchedEnv extends IgEnv, YtEnv {
+export interface SchedEnv extends IgEnv, YtEnv, TtEnv {
   FB_PAGE_ID?: string;
   FB_PAGE_TOKEN?: string;
   THREADS_USER_ID?: string;
@@ -111,6 +114,7 @@ const NEEDS: Partial<Record<Platform, Array<[keyof SchedEnv, string]>>> = {
 export function missingLine(p: Platform, env: SchedEnv): string | null {
   if (p === "instagram" && igReady(env)) return null; // its own key, or the Facebook Page key
   if (p === "youtube") return ytMissingLine(env);
+  if (p === "tiktok") return ttStarted(env) ? ttMissing(env) : null; // unconnected TikTok is posted by hand
   const miss = (NEEDS[p] ?? []).filter(([k]) => !String(env[k] ?? "").trim());
   if (!miss.length) return null;
   return `${NAMES[p]} needs ${miss.map(([k]) => k).join(" and ")}: in zerobrain/edge run npx wrangler secret put ${miss[0][0]} -c wrangler.live.toml (${miss[0][1]})${miss.length > 1 ? `, and the same for ${miss[1][0]} (${miss[1][1]})` : ""}.`;
@@ -185,9 +189,9 @@ export function postKind(media: Array<{ kind: MediaKind }>): PostKind {
   if (media.length === 1) return media[0].kind === "video" ? "video" : "image";
   return "carousel";
 }
-/** X, TikTok, and LinkedIn videos (not built yet) are sent to him ready to copy at the time. */
-export function isManual(p: Platform, kind: PostKind): boolean {
-  return p === "x" || p === "tiktok" || (p === "linkedin" && (kind === "video" || kind === "carousel"));
+/** X, TikTok before it is connected, and LinkedIn videos (not built yet) are sent to him ready to copy at the time. */
+export function isManual(p: Platform, kind: PostKind, env: SchedEnv = {}): boolean {
+  return p === "x" || (p === "tiktok" && !ttStarted(env)) || (p === "linkedin" && (kind === "video" || kind === "carousel"));
 }
 
 /** Threads counts an emoji as its UTF-8 bytes toward the 500 (its docs: "the number of UTF-8 bytes"), every other
@@ -227,7 +231,8 @@ export function checkPost(platforms: Platform[], caption: string, media: Array<{
     if (p === "facebook" && kind === "carousel" && media.some((m) => m.kind === "video")) errs.push("Facebook gets either photos or one video in a post, not both.");
     if (p === "tiktok" && kind !== "video") errs.push("TikTok needs a video.");
     if (p === "youtube") errs.push(...ytCheckPost(caption, media));
-    if (!isManual(p, kind)) {
+    if (p === "tiktok" && !isManual(p, kind, env) && ttMode(env) === "direct" && caption.length > TT_TITLE_MAX) errs.push(`TikTok takes at most ${TT_TITLE_MAX} characters; this caption has ${caption.length}.`);
+    if (!isManual(p, kind, env)) {
       const miss = missingLine(p, env);
       if (miss) errs.push(miss);
     }
@@ -353,14 +358,20 @@ async function paused(DB: D1Database): Promise<boolean> {
   return outboundPaused(DB);
 }
 
-function postText(p: Post, media: MediaRow[], off: number): string {
+function postText(p: Post, media: MediaRow[], off: number, env: SchedEnv = {}): string {
   const plats = platformsOf(p);
   const kind = postKind(media);
-  const manual = plats.filter((x) => isManual(x, kind));
+  const manual = plats.filter((x) => isManual(x, kind, env));
+  const tt = plats.includes("tiktok") && !manual.includes("tiktok")
+    ? ttMode(env) === "direct"
+      ? "TikTok: posted straight to your account (until TikTok audits the app, only you can see it)."
+      : "TikTok: the video goes to your TikTok inbox as a draft; I send you the caption, and you tap Post in TikTok."
+    : "";
   const what = media.length ? `${media.length} ${media.length === 1 ? (media[0].kind === "video" ? "video" : "photo") : "items"}` : "text only";
   return [
     `🗓 #${p.id} ${exactWhen(p.due_at, off)} (your time) on ${plats.map((x) => NAMES[x]).join(", ")}. ${what}.`,
     manual.length ? `${manual.map((x) => NAMES[x]).join(" and ")}: I send you the caption to post yourself at that time.` : "",
+    tt,
     "Text, exactly as it will go:",
     p.caption || "(no caption)",
   ]
@@ -403,7 +414,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   const group = update?.message?.media_group_id ? String(update.message.media_group_id) : null;
   const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, ?, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, ?, ?, ?, ?)").bind(row!.id, m.url ?? null, m.r2_key ?? null, m.kind, m.mime).run();
-  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off)}${await ytLine(d.DB, row!)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
+  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await ytLine(d.DB, row!)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
 }
 
@@ -457,7 +468,7 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   switch (op) {
     case "": {
       const media = await mediaOfPost(d.DB, id);
-      return { text: `${postText(post, media, d.off)}${await ytLine(d.DB, post)}${post.state === "review" ? `\n\n${NEEDS_OK}` : ""}`, markup: buttonsFor(post) };
+      return { text: `${postText(post, media, d.off, d.env)}${await ytLine(d.DB, post)}${post.state === "review" ? `\n\n${NEEDS_OK}` : ""}`, markup: buttonsFor(post) };
     }
     case "ok":
     case "approve":
@@ -844,12 +855,13 @@ async function ctxFor(d: SchedDeps, budget: Budget, post: Post): Promise<Ctx | s
   const origin = rows.some((m) => m.r2_key) ? await d.origin() : "";
   if (origin === null) return "I don't know this Worker's public address for the media link: set the PUBLIC_URL var.";
   const media = rows.map((m) => ({ ...m, public: m.url ?? `${origin!.replace(/\/$/, "")}/m/${m.r2_key}` }));
-  const secrets = [...tokensOf(d.env, await currentToken(d.DB, d.env, "instagram"), await currentToken(d.DB, d.env, "threads")), ...ytSecrets(d.env)];
+  const tt = await ttStoredAccess(d.DB, d.env, d.now());
+  const secrets = [...tokensOf(d.env, await currentToken(d.DB, d.env, "instagram"), await currentToken(d.DB, d.env, "threads"), ...ttSecrets(d.env, tt?.token)), ...ytSecrets(d.env)];
   return { d, budget, post, media, kind: postKind(rows), secrets };
 }
 
 async function stepOne(c: Ctx, r: Res): Promise<Res> {
-  if (r.step === "start" && isManual(r.platform, c.kind)) return manualStep(c, r);
+  if (r.step === "start" && isManual(r.platform, c.kind, c.d.env)) return manualStep(c, r);
   const miss = missingLine(r.platform, c.d.env);
   if (miss) return { ...r, step: "failed", err: miss };
   switch (r.platform) {
@@ -863,6 +875,8 @@ async function stepOne(c: Ctx, r: Res): Promise<Res> {
       return liStep(c, r);
     case "youtube":
       return ytStep({ DB: c.d.DB, env: c.d.env, now: c.d.now(), budget: c.budget, caption: c.post.caption, media: c.media, send: (t) => c.d.send(t) }, r);
+    case "tiktok":
+      return (await ttStep({ d: c.d, budget: c.budget, post: c.post, media: c.media, secrets: c.secrets, bytes: (m) => (m.r2_key ? mediaBytes(c.d, m as Ctx["media"][number]) : ttFetchVideo(m.public)) }, r as TtRes)) as Res;
     default:
       return manualStep(c, r);
   }
@@ -874,6 +888,7 @@ export async function schedTick(d: SchedDeps): Promise<void> {
   const now = d.now();
   const budget = new Budget(SCHED_TICK_CALLS);
   if (d.env.THREADS_TOKEN?.trim()) await refreshToken(d, "threads", budget);
+  if (ttConfigured(d.env)) await ttKeepAlive(d, budget).catch((e) => console.log("tiktok renew failed", String(e?.message ?? e).slice(0, 100)));
   // a post that reached its time without his OK: say so once, publish nothing
   const waiting = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state = 'review' AND nudged = 0 AND due_at <= ? ORDER BY due_at LIMIT 3").bind(now).all<Post>()).results;
   for (const p of waiting) {
@@ -926,7 +941,7 @@ async function reportFinished(d: SchedDeps) {
     if (!claimed) continue;
     const lines = [`📣 Post #${p.id} (${exactWhen(p.due_at, d.off)}):`];
     for (const r of res) {
-      if (r.step === "done") lines.push(`✅ ${NAMES[r.platform]}: ${r.permalink ?? "published (no link given)"}`);
+      if (r.step === "done") lines.push(`✅ ${NAMES[r.platform]}: ${r.permalink ?? (r.platform === "tiktok" ? ttDoneNote(r) : "published (no link given)")}`);
       else if (r.step === "manual") lines.push(`📋 ${NAMES[r.platform]}: caption sent above for you to post`);
       else lines.push(`${r.step === "unsure" ? "❓" : "❌"} ${NAMES[r.platform]}: ${r.err ?? "failed"}`);
     }
@@ -1025,7 +1040,10 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
   }
 
   lines.push(await ytCheckLine(d.DB, env));
-  lines.push("📋 X and TikTok: I send you the text at the time, and you post it yourself.");
+  if (ttStarted(env)) {
+    lines.push("📋 X: I send you the text at the time, and you post it yourself.");
+    lines.push(await ttCheckLine(d, (ms) => exactWhen(ms, d.off)));
+  } else lines.push("📋 X and TikTok: I send you the text at the time, and you post it yourself.");
   lines.push("", `🔒 Every post waits for your ✅ Approve tap.${(await paused(d.DB)) ? " ⏸ Everything is paused now." : ""}`);
   return lines.join("\n");
 }
