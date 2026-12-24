@@ -24,7 +24,9 @@ const DAY = 86_400_000;
 export type Platform = "instagram" | "facebook" | "threads" | "linkedin" | "x" | "tiktok";
 export const PLATFORMS: Platform[] = ["instagram", "facebook", "threads", "linkedin", "x", "tiktok"];
 /** What "all" means: the platforms ZeroBrain can publish to itself. */
-export const AUTO: Platform[] = ["instagram", "facebook", "threads", "linkedin"];
+/** What "all" means: the platforms posted for him. LinkedIn is left out at his request (24 Dec 2026); it still
+ *  works when he names it. */
+export const AUTO: Platform[] = ["instagram", "facebook", "threads"];
 export const NAMES: Record<Platform, string> = { instagram: "Instagram", facebook: "Facebook", threads: "Threads", linkedin: "LinkedIn", x: "X", tiktok: "TikTok" };
 const ALIASES: Record<string, Platform> = {
   ig: "instagram",
@@ -117,6 +119,8 @@ export interface Parsed {
   platforms: Platform[];
   caption: string;
   urls: string[];
+  /** he wrote "all": unconnected platforms are dropped instead of refused */
+  all?: true;
 }
 export const SCHEDULE_USAGE =
   "Usage: /schedule <when> <platforms> then the caption.\nExamples:\n/schedule tomorrow 9am ig fb New listing in Bashundhara\n/schedule fri 18:30 all\nYour caption here\n/schedule in 2h threads li Short text post\nSend a photo or video with this as its caption, or put a public media link on its own line. Platforms: ig, fb, threads, li, x, tiktok, all.";
@@ -144,10 +148,12 @@ export function parseSchedule(arg: string, now: number, off: number): Parsed | {
     rest = w.rest.replace(/\s*\u0001$/, "");
   }
   const platforms: Platform[] = [];
+  let all = false;
   for (;;) {
     const m = rest.match(/^[\s,+&]*(?:and\s+)?([a-z]+)(?=[\s,+&:]|$)/i);
     const word = m?.[1].toLowerCase();
     if (!m || !word || (word !== "all" && !ALIASES[word])) break;
+    if (word === "all") all = true;
     for (const p of word === "all" ? AUTO : [ALIASES[word]]) if (!platforms.includes(p)) platforms.push(p);
     rest = rest.slice(m[0].length);
   }
@@ -163,7 +169,7 @@ export function parseSchedule(arg: string, now: number, off: number): Parsed | {
     else if (isMediaUrl(t) && /\.(jpe?g|png|webp|mp4|mov|m4v)(\?|#|$)/i.test(t)) urls.push(t);
     else lines.push(line);
   }
-  return { due, platforms, caption: lines.join("\n").trim(), urls };
+  return { due, platforms, caption: lines.join("\n").trim(), urls, ...(all ? { all: true as const } : {}) };
 }
 
 export type PostKind = "text" | "image" | "carousel" | "video";
@@ -337,6 +343,13 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   if (edited) return { text: "Edits don't change the queue. Use /queue to move or delete a post, then schedule it again." };
   const p = parseSchedule(arg, d.now(), d.off);
   if ("error" in p) return { text: p.error };
+  let skipped = "";
+  if (p.all) {
+    const off = p.platforms.filter((x) => AUTO.includes(x) && missingLine(x, d.env));
+    p.platforms = p.platforms.filter((x) => !off.includes(x));
+    if (!p.platforms.length) return { text: "Not queued: none of your platforms is connected yet. /queue check shows what is." };
+    if (off.length) skipped = `\n(Not connected, so left out: ${off.map((x) => NAMES[x]).join(", ")}.)`;
+  }
   const tm = telegramMedia(update);
   const media: Array<{ url?: string; r2_key?: string; kind: MediaKind; mime: string }> = p.urls.map((u) => ({ url: u, kind: urlKind(u), mime: "" }));
   if (tm) media.unshift({ kind: tm.kind, mime: tm.mime });
@@ -355,7 +368,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   const group = update?.message?.media_group_id ? String(update.message.media_group_id) : null;
   const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, ?, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, ?, ?, ?, ?)").bind(row!.id, m.url ?? null, m.r2_key ?? null, m.kind, m.mime).run();
-  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off)}${group ? "\nMore photos from this album are added to it." : ""}\n\n${NEEDS_OK}`;
+  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
 }
 
@@ -886,7 +899,8 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
       const scopes: string[] = Array.isArray(info?.scopes) ? info.scopes : [];
       const exp = Number(info?.expires_at ?? NaN);
       const expiry = !info ? "" : exp === 0 ? " The key never expires." : Number.isFinite(exp) ? ` The key expires ${exactWhen(exp * 1000, d.off)}.` : "";
-      if (info && !scopes.includes("pages_manage_posts")) lines.push(`❌ Facebook: connected to "${me.data?.name}", but the key can't post (it needs pages_manage_posts).${expiry}`);
+      if (!info) lines.push(`🟡 Facebook: connected to the Page "${me.data?.name}", but I couldn't confirm it may post or when the key runs out (${why(dbg)}).`);
+      else if (!scopes.includes("pages_manage_posts")) lines.push(`❌ Facebook: connected to "${me.data?.name}", but the key can't post (it needs pages_manage_posts).${expiry}`);
       else lines.push(`✅ Facebook: connected to the Page "${me.data?.name}". It can post.${expiry}`);
     }
   }
@@ -903,8 +917,7 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
     lines.push(r.ok ? `✅ Threads: connected to @${r.data?.username ?? "your account"}.` : `❌ Threads: ${why(r)}.`);
   }
 
-  if (missingLine("linkedin", env)) lines.push("⚪ LinkedIn: not connected yet.");
-  else {
+  if (!missingLine("linkedin", env)) {
     const r = await get("https://api.linkedin.com/v2/userinfo", env.LINKEDIN_TOKEN!.trim());
     lines.push(r.ok ? `✅ LinkedIn: connected as ${r.data?.name ?? "you"}.` : `❌ LinkedIn: ${why(r)}.`);
   }

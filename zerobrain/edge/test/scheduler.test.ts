@@ -111,7 +111,8 @@ describe("reading /schedule in his time zone (Asia/Dhaka via TZ_OFFSET)", () => 
   it("tomorrow 9am, fri 18:30, in 2h, now; platforms; the caption on the same or the next line", () => {
     expect(OFF).toBe(360);
     expect(parseSchedule("tomorrow 9am ig fb New listing in Bashundhara", T0, OFF)).toEqual({ due: Date.UTC(2026, 11, 20, 3, 0), platforms: ["instagram", "facebook"], caption: "New listing in Bashundhara", urls: [] });
-    expect(parseSchedule("fri 18:30 all\nLine one\nLine two", T0, OFF)).toEqual({ due: Date.UTC(2026, 11, 25, 12, 30), platforms: AUTO, caption: "Line one\nLine two", urls: [] });
+    expect(parseSchedule("fri 18:30 all\nLine one\nLine two", T0, OFF)).toEqual({ due: Date.UTC(2026, 11, 25, 12, 30), platforms: AUTO, caption: "Line one\nLine two", urls: [], all: true });
+    expect(AUTO).toEqual(["instagram", "facebook", "threads"]); // no LinkedIn in "all", at his request
     expect(parseSchedule("in 2h threads, li: Short post", T0, OFF)).toMatchObject({ due: T0 + 2 * 3_600_000, platforms: ["threads", "linkedin"], caption: "Short post" });
     expect(parseSchedule("now x tiktok Caption", T0, OFF)).toMatchObject({ due: T0, platforms: ["x", "tiktok"] });
     expect(parseSchedule("tonight ig", T0, OFF)).toMatchObject({ due: Date.UTC(2026, 11, 19, 14, 0), caption: "" });
@@ -532,5 +533,25 @@ describe("/queue check: tests the keys, posts nothing", () => {
     expect(text).toContain("✅ LinkedIn: connected as MRA.");
     for (const t of TOKENS) expect(text).not.toContain(t);
     expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+});
+
+describe("all = the connected platforms, LinkedIn left out", () => {
+  it("drops what is not connected and says so; refuses when nothing is", async () => {
+    const out = await scheduleCommand(deps({ IG_ACCESS_TOKEN: "", THREADS_TOKEN: "" }), "tomorrow 9am all Open house Saturday", null);
+    expect(out.text).toContain("on Facebook. text only.");
+    expect(out.text).toContain("(Not connected, so left out: Instagram, Threads.)");
+    expect(out.text).not.toContain("LinkedIn");
+    const none = await scheduleCommand(deps({ IG_ACCESS_TOKEN: "", THREADS_TOKEN: "", FB_PAGE_TOKEN: "" }), "tomorrow 9am all Hi", null);
+    expect(none.text).toBe("Not queued: none of your platforms is connected yet. /queue check shows what is.");
+  });
+  it("the check leaves LinkedIn out unless it is connected, and says when it can't confirm the key", async () => {
+    mockFetch([
+      [`GET ${FB}/me?`, () => res({ id: "PAGE1", name: "MRA Real Estate" })],
+      [`GET ${FB}/debug_token?`, () => graphErr(500, 2, "Service temporarily unavailable")],
+    ]);
+    const text = await postingCheck(deps({ IG_ACCESS_TOKEN: "", THREADS_TOKEN: "", LINKEDIN_TOKEN: "" }));
+    expect(text).toContain(`🟡 Facebook: connected to the Page "MRA Real Estate", but I couldn't confirm it may post`);
+    expect(text).not.toContain("LinkedIn");
   });
 });
