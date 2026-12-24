@@ -336,6 +336,9 @@ pub fn command(bin: &str, brain: &Brain, job: &Job) -> tokio::process::Command {
         .arg("-m").arg(format!("{}/{}", brain.provider, brain.model))
         .arg(&job.prompt)
         .current_dir(&job.ws)
+        // OpenCode takes its project folder from $PWD when it is set, not from the folder it was started in: an
+        // inherited PWD (the daemon's own folder) would make it work in the wrong place
+        .env("PWD", &job.ws)
         .env("OPENCODE_CONFIG_CONTENT", config(brain, job).to_string())
         .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
         .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1");
@@ -758,6 +761,7 @@ mod tests {
         let envs: HashMap<String, Option<String>> =
             cmd.as_std().get_envs().map(|(k, v)| (k.to_string_lossy().into(), v.map(|v| v.to_string_lossy().into()))).collect();
         assert_eq!(envs.get(KEY_VAR), Some(&Some("secret-cf".to_string())));
+        assert_eq!(envs.get("PWD"), Some(&Some("/tmp".to_string())), "the job's folder, not an inherited one");
         for k in ["TELEGRAM_BOT_TOKEN", "LLM_API_KEY", "EDGE_KEY", "CF_AI_TOKEN"] {
             assert_eq!(envs.get(k), Some(&None), "{k} must be removed");
         }
