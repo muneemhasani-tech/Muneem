@@ -680,3 +680,80 @@ async fn code_map_is_handed_to_claude_only_when_on_and_the_folder_is_indexed() {
     let args2 = std::fs::read_to_string(e2.root.join("claude-args")).unwrap();
     assert!(!args2.contains("--mcp-config") && !args2.contains("mcp__codegraph"), "{args2}");
 }
+
+// ---- jobs that run as another user: what they leave behind is ended by RUNNER_REAP_BIN (deploy/zb-runner-kill) ----
+fn alive(pid: &str) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists() && !std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z"))
+}
+fn reaper() -> String {
+    format!("{}/deploy/zb-runner-kill", env!("CARGO_MANIFEST_DIR"))
+}
+const DETACHED: &str = "setsid sleep 300 >/dev/null 2>&1 < /dev/null &\necho $! > bg.pid";
+
+#[tokio::test]
+async fn a_detached_child_survives_without_the_reaper() {
+    // why the reaper exists: killing the process group misses a child in its own session
+    let e = setup(true, &format!("{DETACHED}\nexit 0"), 30);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let survived = alive(&pid);
+    let _ = std::process::Command::new("kill").args(["-KILL", &pid]).status();
+    assert!(survived, "expected the detached child {pid} to outlive a group kill");
+}
+
+#[tokio::test]
+async fn the_reaper_ends_a_detached_child_after_a_normal_exit() {
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nexit 0"), 30, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!alive(&pid), "detached child {pid} survived the reaper");
+}
+
+#[tokio::test]
+async fn the_reaper_ends_a_detached_child_on_timeout() {
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nsleep 30"), 1, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    assert!(result_of(&e.bridge, &id).contains("timed out"));
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!alive(&pid), "detached child {pid} survived a timeout");
+}
+
+#[tokio::test]
+async fn the_reaper_ends_a_detached_child_on_stop() {
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nsleep 30"), 30, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(e.daemon.executor.stop_running());
+    };
+    let (ran, _) = tokio::join!(e.daemon.executor.run_claude(&id), stop);
+    ran.unwrap();
+    assert!(result_of(&e.bridge, &id).contains("stopped"), "{}", result_of(&e.bridge, &id));
+    let pid = std::fs::read_to_string(e.ws.join("bg.pid")).unwrap().trim().to_string();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!alive(&pid), "detached child {pid} survived /stop");
+}
+
+#[tokio::test]
+async fn the_reaper_leaves_other_jobs_alone() {
+    // a process of another job (different tag, own session) is not touched
+    let other = std::process::Command::new("setsid").args(["sleep", "300"]).env("ZB_JOB", "1-1").spawn().unwrap();
+    let r = reaper();
+    let e = setup_with(true, &format!("{DETACHED}\nexit 0"), 30, &[("RUNNER_REAP_BIN", r.as_str())]);
+    let id = e.daemon.delegate("x").await.unwrap();
+    e.daemon.executor.run_claude(&id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let other_pid = other.id().to_string();
+    let still = alive(&other_pid);
+    let _ = std::process::Command::new("kill").args(["-KILL", &other_pid]).status();
+    assert!(still, "the reaper ended another job's process");
+}

@@ -57,7 +57,7 @@ pub struct Executor {
     /// Only one Claude job at a time (cost, file contention, predictability).
     pub gate: tokio::sync::Semaphore,
     /// Process group of the Claude Code run in progress, so /stop can end it.
-    running: Mutex<Option<u32>>,
+    running: Mutex<Option<(u32, String)>>,
     halted: std::sync::atomic::AtomicBool,
 }
 
@@ -72,6 +72,56 @@ pub fn claude_gave_up_early(o: &Result<std::process::Output, String>) -> bool {
             let turns = env.as_ref().and_then(|v| v["num_turns"].as_u64()).unwrap_or(0);
             is_error && turns <= 1
         }
+    }
+}
+
+/// A tag every process of one job inherits (the sudo rules keep ZB_JOB), so what the job left behind is found
+/// even after it detached into its own session or lost its parent.
+pub fn job_tag() -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{}-{nanos}", std::process::id())
+}
+
+/// End a job: first what it runs as another user (RUNNER_REAP_BIN, while its process tree is still there),
+/// then its own process group.
+pub fn reap_job(pid: u32, tag: &str, reap_bin: Option<&str>) {
+    if let Some(b) = reap_bin {
+        let _ = std::process::Command::new(b).arg(pid.to_string()).arg(tag).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    if pid != 0 {
+        kill_group(pid);
+    }
+}
+
+/// Run a command in its own process group with a wall-clock limit, wait for the process (not pipe EOF), and
+/// leave nothing of it running afterwards. Err is "could not start: …" or "took longer than N s".
+pub async fn output_reaped(mut cmd: tokio::process::Command, secs: u64, reap_bin: Option<&str>) -> Result<std::process::Output, String> {
+    let tag = job_tag();
+    cmd.env("ZB_JOB", &tag).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+    let mut child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
+    let pid = child.id().unwrap_or(0);
+    let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
+    let out_task = tokio::spawn(async move {
+        let mut b = Vec::new();
+        if let Some(h) = so.as_mut() {
+            let _ = tokio::io::AsyncReadExt::read_to_end(h, &mut b).await;
+        }
+        b
+    });
+    let err_task = tokio::spawn(async move {
+        let mut b = Vec::new();
+        if let Some(h) = se.as_mut() {
+            let _ = tokio::io::AsyncReadExt::read_to_end(h, &mut b).await;
+        }
+        b
+    });
+    let waited = tokio::time::timeout(Duration::from_secs(secs), child.wait()).await;
+    reap_job(pid, &tag, reap_bin);
+    let grab = |t: tokio::task::JoinHandle<Vec<u8>>| async move { tokio::time::timeout(Duration::from_secs(2), t).await.ok().and_then(|r| r.ok()).unwrap_or_default() };
+    match waited {
+        Err(_) => Err(format!("took longer than {secs} s")),
+        Ok(Err(e)) => Err(format!("could not start: {e}")),
+        Ok(Ok(status)) => Ok(std::process::Output { status, stdout: grab(out_task).await, stderr: grab(err_task).await }),
     }
 }
 
@@ -328,13 +378,14 @@ impl Executor {
     /// Start a headless run and wait for the process (not pipe EOF), with the wall-clock timeout, /stop, and
     /// nothing in its process group outliving it.
     async fn spawn_wait(&self, mut cmd: tokio::process::Command) -> Result<std::process::Output, String> {
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+        let tag = job_tag();
+        cmd.env("ZB_JOB", &tag).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
         let bin = cmd.as_std().get_program().to_string_lossy().to_string();
         match cmd.spawn() {
             Err(e) => Err(format!("could not start '{bin}': {e}")),
             Ok(mut child) => {
                 let pid = child.id().unwrap_or(0);
-                *self.running.lock().unwrap() = Some(pid);
+                *self.running.lock().unwrap() = Some((pid, tag.clone()));
                 // Read the pipes in tasks and wait for the *process*: a background child that inherited stdout
                 // would otherwise hold us until it exits.
                 let mut so = child.stdout.take();
@@ -354,9 +405,7 @@ impl Executor {
                     b
                 });
                 let waited = tokio::time::timeout(Duration::from_secs(self.cfg.claude_timeout_secs), child.wait()).await;
-                if pid != 0 {
-                    kill_group(pid);
-                }
+                reap_job(pid, &tag, self.cfg.runner_reap_bin.as_deref());
                 *self.running.lock().unwrap() = None;
                 let stopped = self.halted.swap(false, std::sync::atomic::Ordering::SeqCst);
                 match waited {
@@ -377,11 +426,11 @@ impl Executor {
     /// Crash recovery: tasks we were running when the daemon died become FAILED.
     /// /stop: end the Claude Code run in progress (its whole process group). True if one was running.
     pub fn stop_running(&self) -> bool {
-        let pid = *self.running.lock().unwrap();
-        match pid {
-            Some(p) if p != 0 => {
+        let running = self.running.lock().unwrap().clone();
+        match running {
+            Some((p, tag)) if p != 0 => {
                 self.halted.store(true, std::sync::atomic::Ordering::SeqCst);
-                kill_group(p);
+                reap_job(p, &tag, self.cfg.runner_reap_bin.as_deref());
                 true
             }
             _ => false,

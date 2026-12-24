@@ -68,6 +68,10 @@ pub struct Config {
     pub code_engine: crate::opencode::CodeEngine,
     /// OPENCODE_BIN (default `opencode`): may be a wrapper that runs it as another user, like CLAUDE_BIN.
     pub opencode_bin: String,
+    /// RUNNER_REAP_BIN (unset = off): when jobs run as another user (CLAUDE_BIN / OPENCODE_BIN wrappers), a command
+    /// that ends what a job left running as that user, given the job's first pid and its ZB_JOB tag (deploy/zb-runner-kill).
+    /// Needed because sudo cannot pass a KILL on: without it a stopped or timed-out job keeps running.
+    pub runner_reap_bin: Option<String>,
     /// The free brains OpenCode may use, from the keys set (CF_ACCOUNT_ID + CF_AI_TOKEN, a Z.ai key, OPENCODE_ZEN_FREE, Gemini).
     pub opencode_brains: Vec<crate::opencode::Brain>,
     /// Folders of public code (OPENCODE_PUBLIC_DIRS, comma-separated): the only jobs Gemini's free tier may see.
@@ -309,6 +313,7 @@ impl Config {
             swarm_max_agents: num("SWARM_MAX_AGENTS", "5")?.clamp(1, 8) as usize,
             code_engine: crate::opencode::CodeEngine::parse(&opt("CODE_ENGINE", "claude"))?,
             opencode_bin: opt("OPENCODE_BIN", "opencode"),
+            runner_reap_bin: Some(opt("RUNNER_REAP_BIN", "")).filter(|s| !s.trim().is_empty()),
             opencode_brains: crate::opencode::brains(v),
             opencode_public_dirs: opt("OPENCODE_PUBLIC_DIRS", "").split(',').map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
             opencode_max_steps: num("OPENCODE_MAX_STEPS", "60")?.clamp(5, 400) as u32,

@@ -4,6 +4,7 @@ const sent = [];
 const full = []; // the same messages with their buttons
 const calls = []; // answerCallbackQuery / setWebhook / getWebhookInfo
 let llmMode = "ok";
+let tgFail = 0; // /_tgfail/N: Telegram refuses the next N sendMessage calls (a failed reply)
 let zaiMode = "off"; // the backup provider: off (503) unless a check turns it on
 const zaiAuth = [];
 let lastLlm = [];
@@ -14,6 +15,8 @@ http
     for await (const c of req) body += c;
     const j = body ? JSON.parse(body) : {};
     const out = (code, v) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
+    if (req.url.startsWith("/_tgfail/")) { tgFail = Number(req.url.slice(9)); return out(200, { tgFail }); }
+    if (req.url.endsWith("/sendMessage") && tgFail > 0) { tgFail--; return out(502, { ok: false, description: "Bad Gateway (test)" }); }
     if (req.url.endsWith("/sendMessage")) {
       // what the owner reads: the HTML without its tags (the raw HTML and parse mode are kept too)
       const text = j.parse_mode === "HTML" ? j.text.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") : j.text;

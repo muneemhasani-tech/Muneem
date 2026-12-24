@@ -495,6 +495,27 @@ async function logCloudReply(env: Env, updateId: number, question: string, reply
   await env.DB.prepare("INSERT INTO edge_log (update_id, at, question, reply) VALUES (?, ?, ?, ?)").bind(updateId, now(), question.slice(0, 4000), reply.slice(0, 8000)).run();
 }
 
+/** A reply is kept until Telegram has it. If the send fails, the sweep's retry sends this same reply again
+ *  instead of running the command a second time (a second reminder, a second job, a second answer row). */
+const UNSENT = (updateId: number) => `unsent:${updateId}`;
+async function sendSaved(env: Env, updateId: number, text: string, markup?: Markup): Promise<boolean> {
+  await kvSet(env, UNSENT(updateId), JSON.stringify({ text, markup: markup ?? null }));
+  const sent = await tgSend(env, text, markup);
+  if (sent) await env.DB.prepare("DELETE FROM kv WHERE k = ?").bind(UNSENT(updateId)).run();
+  return sent;
+}
+async function resendSaved(env: Env, updateId: number, question: string): Promise<boolean | null> {
+  const saved = await kvGet(env, UNSENT(updateId));
+  if (saved == null) return null;
+  const u = JSON.parse(saved) as { text: string; markup: Markup | null };
+  const sent = await tgSend(env, u.text, u.markup ?? undefined);
+  if (sent) {
+    await env.DB.prepare("DELETE FROM kv WHERE k = ?").bind(UNSENT(updateId)).run();
+    await logCloudReply(env, updateId, question, u.text.slice(0, 1500));
+  }
+  return sent;
+}
+
 /** Claim one queued update for the edge (atomic), answer or hold it, and mark it done only once the reply
  *  went out. A failed send puts it back in the queue; a handler killed mid-way is re-queued by the sweep. */
 async function edgeHandle(env: Env, updateId: number, body: any) {
@@ -516,18 +537,21 @@ async function edgeHandle(env: Env, updateId: number, body: any) {
 /** true once a reply reached Telegram (a held message counts: its notice went out and it waits for the laptop). */
 async function answer(env: Env, updateId: number, incIn: Incoming, start: number, body?: any): Promise<boolean> {
   // the laptop's /wrong is the cloud's /fix (this path runs only while the laptop is off)
+  // a retry of a command that already ran: send the reply it made, never run it again
+  const again = await resendSaved(env, updateId, incIn.text);
+  if (again != null) return again;
   const fix = incIn.callback == null ? wrongAsFix(incIn.text) : null;
   const inc: Incoming = fix ? { ...incIn, text: fix } : incIn;
   const cr = cloudRoute(inc);
   if (cr) {
     const ok = async (question: string, text: string) => {
-      const sent = await tgSend(env, text);
+      const sent = await sendSaved(env, updateId, text);
       if (sent) await logCloudReply(env, updateId, question, text.slice(0, 1500));
       return sent;
     };
     const okm = async (question: string, out: Out) => {
       if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
-      const sent = await tgSend(env, out.text, out.markup);
+      const sent = await sendSaved(env, updateId, out.text, out.markup);
       // a changed menu reaches the phone by itself, once, after the next reply
       if (sent && !(cr.kind === "cloud" && cr.cmd.op === "menu") && (await kvGet(env, "menu_version")) !== MENU_VERSION) {
         if (await tgSend(env, MENU_TEXT.replace("Your buttons are under the chat.", "Your buttons are new. Here is what each one does."), MENU_KEYBOARD)) await kvSet(env, "menu_version", MENU_VERSION);
@@ -569,7 +593,7 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
     return false; // stays 'held' (the final update only touches 'edge_working'); the laptop gets the message itself
   };
   const reply = async (question: string, text: string) => {
-    const ok = await tgSend(env, text);
+    const ok = await sendSaved(env, updateId, text);
     if (ok) await logCloudReply(env, updateId, question, text);
     return ok;
   };
@@ -619,7 +643,7 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
         const kind = kindOf(inc.text, false);
         if ((kind === "plan" || kind === "long") && !inc.edited) {
           const w = await startWork(workDeps(env), inc.text, kind, updateId);
-          const sent = await tgSend(env, w.text, w.markup);
+          const sent = await sendSaved(env, updateId, w.text, w.markup);
           if (sent) await logCloudReply(env, updateId, inc.text, w.text);
           return sent;
         }
@@ -646,7 +670,7 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
         const text = `☁️ ${out}`;
         const fbk = aid ? feedbackKeyboard(aid) : undefined;
         const related = relatedRows(inc.text);
-        const sent = await tgSend(env, text, related.length ? afterMarkup(related, fbk) : fbk);
+        const sent = await sendSaved(env, updateId, text, related.length ? afterMarkup(related, fbk) : fbk);
         if (sent) await logCloudReply(env, updateId, inc.edited ? `(edited) ${inc.text}` : inc.text, text);
         if (sent) {
           // both sides remember this exchange: the laptop pulls it with its next sync
@@ -1891,8 +1915,11 @@ async function sweep(env: Env) {
   await env.DB.prepare("UPDATE updates SET state = 'queued' WHERE state = 'enriching' AND received_at < ?").bind(now() - 120_000).run();
   // cloud-only work that failed: retried for 10 minutes, then dropped
   await env.DB.prepare("UPDATE updates SET state = 'ignored' WHERE state = 'cloud' AND received_at < ?").bind(now() - 600_000).run();
-  const retry = await env.DB.prepare("SELECT update_id, body FROM updates WHERE state = 'cloud' AND received_at < ? ORDER BY update_id LIMIT 3").bind(now() - 60_000).all<{ update_id: number; body: string }>();
+  // up to 20 a minute (was 3): a burst of failed sends is cleared in minutes, well inside the 10-minute window
+  const retry = await env.DB.prepare("SELECT update_id, body FROM updates WHERE state = 'cloud' AND received_at < ? ORDER BY update_id LIMIT 20").bind(now() - 60_000).all<{ update_id: number; body: string }>();
   for (const r of retry.results) await edgeHandle(env, r.update_id, JSON.parse(r.body));
+  // a saved reply whose message is finished or dropped is never needed again
+  await env.DB.prepare("DELETE FROM kv WHERE k LIKE 'unsent:%' AND CAST(substr(k, 8) AS INTEGER) NOT IN (SELECT update_id FROM updates WHERE state IN ('cloud','edge_working','queued','enriching'))").run();
   for (const [name, job] of [["reminders", fireReminders], ["brief", morningBrief], ["alerts", laptopAlerts]] as const) {
     try {
       await job(env);

@@ -370,6 +370,18 @@ check("replies go out in ZeroBrain's look: HTML, bold point, bold labels, no emo
 await tap("c:/property"); f = await settleFull();
 check("buttons are a symbol and plain words", f.length === 1 && f[0].markup.inline_keyboard.flat().every((b) => /^\S+ [\p{L}\p{N}]/u.test(b.text)), JSON.stringify(f));
 
+// a reply Telegram refuses is sent again by the sweep, without running the command a second time
+await sleep(5200); await sent(); // laptop off: the cloud answers
+await fetch(`${M}/_tgfail/1`);
+await hook(msg("/remind tomorrow 9:00 call the deed writer ZZSIM")); let rs = await settle(1, 3000);
+check("a refused reply is not shown", rs.length === 0, JSON.stringify(rs));
+await sleep(61000); // the sweep retries a failed cloud reply after a minute
+await sweepNow(); rs = await settle(1, 8000);
+check("the sweep sends the same reply again", rs.length === 1 && rs[0].includes("ZZSIM"), JSON.stringify(rs));
+await hook(msg("/reminders")); rs = await settle(1);
+check("...and the reminder exists once, not twice", rs.length === 1 && (rs[0].match(/ZZSIM/g) ?? []).length === 1, JSON.stringify(rs));
+await beat(); // the laptop is back (the minute above outlasted its last heartbeat)
+
 await pull(0); // the laptop polls again (the test run above took longer than LAPTOP_TIMEOUT_S)
 const h = await (await fetch(`${W}/health`, { headers: { "x-edge-key": KEY } })).json();
 check("/health with the key", h.ok === true && h.laptop_online === true /* the 🎓 check just sent a heartbeat */ && typeof h.sweep_at_ms === "number" && typeof h.brain_seen_ms === "number", JSON.stringify(h));

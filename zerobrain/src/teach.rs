@@ -19,7 +19,6 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -341,18 +340,14 @@ impl Teacher {
             if let Some(b) = self.cfg.teach_max_budget_usd.as_ref().or(self.cfg.claude_max_budget_usd.as_ref()) {
                 cmd.arg("--max-budget-usd").arg(b);
             }
-            cmd.current_dir(&dir)
-                .env_remove("TELEGRAM_BOT_TOKEN")
-                .env_remove("LLM_API_KEY")
-                .env_remove("EDGE_KEY")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            let res = tokio::time::timeout(std::time::Duration::from_secs(self.cfg.teach_timeout_secs), cmd.output())
+            cmd.current_dir(&dir).env_remove("TELEGRAM_BOT_TOKEN").env_remove("LLM_API_KEY").env_remove("EDGE_KEY");
+            // its own process group, ended afterwards (also what it ran as claude-runner), so nothing outlives it
+            let res = crate::executor::output_reaped(cmd, self.cfg.teach_timeout_secs, self.cfg.runner_reap_bin.as_deref())
                 .await
-                .map_err(|_| format!("Claude Code took longer than {} s", self.cfg.teach_timeout_secs))
-                .and_then(|r| r.map_err(|e| format!("could not start '{}': {e}", self.cfg.claude_bin)));
+                .map_err(|e| match e.strip_prefix("could not start: ") {
+                    Some(why) => format!("could not start '{}': {why}", self.cfg.claude_bin),
+                    None => format!("Claude Code {e}"),
+                });
             if let Ok(out) = &res {
                 self.ledger.record_heavy_json("teach", serde_json::from_str::<Value>(String::from_utf8_lossy(&out.stdout).trim()).ok().as_ref());
             }
@@ -396,12 +391,9 @@ impl Teacher {
             let router = &crate::engines::catalog().router;
             let brains = crate::opencode::order(&self.cfg.opencode_brains, true, &eng.stats("code", router), router);
             let secs = self.cfg.teach_timeout_secs;
-            let ran = crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, Some(&reqwest::Client::new()), |mut cmd| async move {
-                cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-                tokio::time::timeout(std::time::Duration::from_secs(secs), cmd.output())
-                    .await
-                    .map_err(|_| format!("took longer than {secs} s"))?
-                    .map_err(|e| format!("could not start: {e}"))
+            let reap = self.cfg.runner_reap_bin.clone();
+            let ran = crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, Some(&reqwest::Client::new()), |cmd| async move {
+                crate::executor::output_reaped(cmd, secs, reap.as_deref()).await
             })
             .await;
             let _ = std::fs::remove_dir_all(&dir);

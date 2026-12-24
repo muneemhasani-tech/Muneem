@@ -1,0 +1,23 @@
+#!/bin/sh
+# zb-runner-kill <job's first pid> <ZB_JOB tag>: ends what one ZeroBrain job left running as the user it runs as
+# (claude-runner). The bot cannot do this itself: it starts jobs through sudo, and sudo cannot pass a KILL on.
+# Install as root:  install -m 755 deploy/zb-runner-kill /usr/local/bin/zb-runner-kill
+# and let the bot run it as that user only (/etc/sudoers.d/zerobrain-reap):
+#   muneem ALL=(claude-runner) NOPASSWD: /usr/local/bin/zb-runner-kill
+# Ends only this user's own processes: those carrying the job's tag (inherited by everything the job started,
+# even after it detached or lost its parent), those below the job's first process, and those still in its group.
+set -u
+pid="${1:-}"; tag="${2:-}"
+case "$pid" in ''|*[!0-9]*) echo "usage: zb-runner-kill <pid> <tag>" >&2; exit 2;; esac
+[ "$pid" -gt 1 ] || exit 2
+case "$tag" in ''|*[!0-9-]*) echo "usage: zb-runner-kill <pid> <tag>" >&2; exit 2;; esac
+me=$(id -u)
+below() { for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; below "$c"; done; }
+list="$(below "$pid") $(pgrep -g "$pid" -u "$me" 2>/dev/null)"
+for p in $(pgrep -u "$me" 2>/dev/null); do
+  tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx "ZB_JOB=$tag" && list="$list $p"
+done
+for p in $list; do
+  [ "$p" != "$$" ] && [ "$(stat -c %u "/proc/$p" 2>/dev/null)" = "$me" ] && kill -KILL "$p" 2>/dev/null
+done
+exit 0
