@@ -35,6 +35,8 @@ SWEEP_AFTER_S = "60"
 #   THREADS_USER_ID, THREADS_TOKEN       Threads posting: user id and long-lived token (refreshed weekly like Instagram's)
 #   LINKEDIN_TOKEN, LINKEDIN_PERSON_URN  LinkedIn personal profile: token with w_member_social (60 days, no refresh) and
 #                                        urn:li:person:<id>
+#   WA_TOKEN, WA_PHONE_NUMBER_ID,        WhatsApp Cloud API replies (src/whatsapp.ts, docs/connect-whatsapp.md): off until all
+#   WA_APP_SECRET, WA_VERIFY_TOKEN       four are set AND /ig wa on; Meta's webhook goes to /wa/webhook
 #   SOCIAL_KEY (optional)                encrypts refreshed tokens in D1; WEBHOOK_SECRET is used when it is not set
 # Optional vars: PUBLIC_URL (this Worker's https address, for media links; learned from Telegram's calls otherwise),
 # IG_DIGEST_HOUR (daily lead digest, default 20), IG_DISCLOSURE, META_GRAPH_VERSION (default v25.0), LINKEDIN_VERSION.

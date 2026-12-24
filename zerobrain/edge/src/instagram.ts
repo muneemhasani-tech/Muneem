@@ -55,6 +55,12 @@ export interface IgEnv {
   FB_PAGE_TOKEN?: string;
   FB_PAGE_ID?: string;
   LINKEDIN_TOKEN?: string;
+  /** WhatsApp Cloud API (whatsapp.ts): the system-user key, the business number's id, the Meta app secret that
+   *  signs webhooks, and the word Meta repeats back when the webhook is first checked. */
+  WA_TOKEN?: string;
+  WA_PHONE_NUMBER_ID?: string;
+  WA_APP_SECRET?: string;
+  WA_VERIFY_TOKEN?: string;
 }
 
 export interface IgDeps {
@@ -101,7 +107,7 @@ export function parseIso(s: unknown): number {
 }
 /** Every token this Worker holds, so error texts can be scrubbed of all of them. */
 export function tokensOf(env: IgEnv, ...more: Array<string | null | undefined>): string[] {
-  return [env.IG_ACCESS_TOKEN, env.THREADS_TOKEN, env.FB_PAGE_TOKEN, env.LINKEDIN_TOKEN, ...more].filter((s): s is string => !!s && s.length >= 6);
+  return [env.IG_ACCESS_TOKEN, env.THREADS_TOKEN, env.FB_PAGE_TOKEN, env.LINKEDIN_TOKEN, env.WA_TOKEN, env.WA_APP_SECRET, env.WA_VERIFY_TOKEN, ...more].filter((s): s is string => !!s && s.length >= 6);
 }
 export function redact(text: string, secrets: string[]): string {
   let t = text;
@@ -392,7 +398,7 @@ export type IgCmd =
   | { op: "usage"; msg: string };
 
 export const IG_USAGE =
-  "Replies on Instagram and Facebook (/inbox works too):\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send\n/ig ig on, /ig fb on: Instagram or Facebook replies on (ask mode: each reply waits for your Send); /ig ig off, /ig fb off\n/ig ig auto, /ig fb auto: keyword replies go by themselves; /ig ig ask, /ig fb ask: back behind your Send\n/ig pause, /ig resume: stop or restart every post and reply";
+  "Replies on Instagram, Facebook and WhatsApp (/inbox works too):\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send\n/ig ig on, /ig fb on: Instagram or Facebook replies on (ask mode: each reply waits for your Send); /ig ig off, /ig fb off\n/ig ig auto, /ig fb auto: keyword replies go by themselves; /ig ig ask, /ig fb ask: back behind your Send\n/ig wa on, /ig wa off, /ig wa ask, /ig wa auto: the same for WhatsApp\n/ig pause, /ig resume: stop or restart every post and reply";
 
 export function parseIgCommand(arg: string): IgCmd {
   const t = arg.trim();
@@ -455,7 +461,7 @@ export interface Ev {
   state: string;
   rule_id: number | null;
   tries: number;
-  /** instagram (the default) or facebook */
+  /** instagram (the default), facebook or whatsapp */
   channel?: string | null;
 }
 export type Decision = { act: "reply"; rule: Rule } | { act: "draft" } | { act: "optout" } | { act: "skip"; state: string; why: string };
@@ -477,7 +483,7 @@ export function decide(ev: Ev, o: { now: number; baseline: number; ownIds: strin
 // ---------- AI drafts: written by the engines, sent only on his tap ----------
 
 export const DRAFT_SYSTEM = [
-  "You draft a reply the owner may send to a person who wrote to his business on Instagram or Facebook. He reads it first and decides.",
+  "You draft a reply the owner may send to a person who wrote to his business on Instagram, Facebook or WhatsApp. He reads it first and decides.",
   "Rules:",
   "- Use only facts from the owner's notes below.",
   "- Never state or promise a price, discount, availability, date, size, legal or tax point, or any terms unless that exact detail is in his notes. If they ask for one of those and the notes do not have it, say he will confirm it personally.",
@@ -488,7 +494,7 @@ export const DRAFT_SYSTEM = [
 ].join("\n");
 
 export function draftMessages(ev: Pick<Ev, "kind" | "username" | "text"> & { channel?: string | null }, context: string): Msg[] {
-  const on = ev.channel === "facebook" ? " on Facebook" : " on Instagram";
+  const on = ` on ${CH_NAME[evChannel(ev)]}`;
   const where = ev.kind === "comment" ? `commented on one of his posts${on}` : `sent him a message${on}`;
   return [
     { role: "system", content: `${DRAFT_SYSTEM}\n\n${context || "His notes: none match this message."}` },
@@ -539,11 +545,20 @@ const draftButtons = (id: number) => kb([[cmdBtn("✅ Send", `/ig send ${id}`), 
 // - One stop switch (/ig pause, shared with /queue pause) blocks every outbound send, checked in deliver itself.
 // - What was there before a channel was switched on is never answered.
 
-export type Channel = "instagram" | "facebook";
-export const CHANNELS: Channel[] = ["instagram", "facebook"];
-export const CH_NAME: Record<Channel, string> = { instagram: "Instagram", facebook: "Facebook" };
-const PFX: Record<Channel, string> = { instagram: "ig", facebook: "fb" };
-const CH_ALIAS: Record<string, Channel> = { instagram: "instagram", ig: "instagram", insta: "instagram", facebook: "facebook", fb: "facebook", messenger: "facebook", page: "facebook" };
+export type Channel = "instagram" | "facebook" | "whatsapp";
+export const CHANNELS: Channel[] = ["instagram", "facebook", "whatsapp"];
+export const CH_NAME: Record<Channel, string> = { instagram: "Instagram", facebook: "Facebook", whatsapp: "WhatsApp" };
+const PFX: Record<Channel, string> = { instagram: "ig", facebook: "fb", whatsapp: "wa" };
+export const CH_ALIAS: Record<string, Channel> = { instagram: "instagram", ig: "instagram", insta: "instagram", facebook: "facebook", fb: "facebook", messenger: "facebook", page: "facebook", whatsapp: "whatsapp", wa: "whatsapp" };
+/** Graph calls per tick for WhatsApp: nothing to poll (Meta's webhook brings the messages), only sends. */
+export const WA_TICK_CALLS = 6;
+/** He pays for nothing (24 Dec 2026). Meta gives each number 1,000 free delivered service messages a month (counted
+ *  in the WhatsApp account's own time zone); ZeroBrain stops at 950 sends in his local month, so a different time zone
+ *  or a few sends at the month's edge can never reach a paid one. */
+export const WA_FREE_PER_MONTH = 950;
+const waMonthKey = (t: number, off: number) => `wa_sent_${localDateKey(t, off).slice(0, 7)}`;
+export const waSentThisMonth = (DB: D1Database, t: number, off: number) => kvNum(DB, waMonthKey(t, off));
+export const WA_CAP_TEXT = `This month's free WhatsApp replies are used up (ZeroBrain stops at ${WA_FREE_PER_MONTH}, below Meta's 1,000 free a month, so nothing is ever charged). Nothing was sent. Answer them from the WhatsApp Business app, or wait for the 1st of next month.`;
 /** Graph calls per tick for Facebook (shares the cron's 50 with Instagram and the post queue). */
 export const FB_TICK_CALLS = 10;
 /** The kv key of the one stop switch, shared with the post queue (scheduler.ts). */
@@ -551,8 +566,13 @@ export const PAUSE_KEY = "outbound_paused";
 export const PAUSED_TEXT = "⏸ Everything is paused: no posts and no replies go out until you send /ig resume (or /queue resume).";
 
 export const fbReady = (env: IgEnv) => !!(env.FB_PAGE_TOKEN?.trim() && env.FB_PAGE_ID?.trim());
-const chReady = (ch: Channel, env: IgEnv) => (ch === "instagram" ? igReady(env) : fbReady(env));
+/** WhatsApp needs all four: without the app secret no webhook can be trusted, without the verify word none set up. */
+export const waReady = (env: IgEnv) => !!(env.WA_TOKEN?.trim() && env.WA_PHONE_NUMBER_ID?.trim() && env.WA_APP_SECRET?.trim() && env.WA_VERIFY_TOKEN?.trim());
+export const chReady = (ch: Channel, env: IgEnv) => (ch === "instagram" ? igReady(env) : ch === "facebook" ? fbReady(env) : waReady(env));
 export const FB_SETUP = "Facebook needs FB_PAGE_ID and FB_PAGE_TOKEN (a Page key with pages_messaging and pages_read_user_content): in zerobrain/edge run npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml.";
+export const WA_SETUP =
+  "WhatsApp needs WA_TOKEN, WA_PHONE_NUMBER_ID, WA_APP_SECRET and WA_VERIFY_TOKEN: in zerobrain/edge run npx wrangler secret put WA_TOKEN -c wrangler.live.toml, then the same for the other three (steps: zerobrain/docs/connect-whatsapp.md).";
+const SETUP: Record<Channel, string> = { instagram: IG_SETUP, facebook: FB_SETUP, whatsapp: WA_SETUP };
 
 export async function outboundPaused(DB: D1Database): Promise<boolean> {
   // posting_paused is the post queue's switch before 24 Dec 2026: a pause set then still holds
@@ -563,7 +583,7 @@ export async function setPaused(DB: D1Database, on: boolean) {
   if (!on) await kvSet(DB, "posting_paused", "0");
 }
 export type Mode = "off" | "ask" | "auto";
-/** Every channel is off until he turns it on (/ig ig on, /ig fb on); on means ask mode. */
+/** Every channel is off until he turns it on (/ig ig on, /ig fb on, /ig wa on); on means ask mode. */
 export async function modeOf(DB: D1Database, ch: Channel): Promise<Mode> {
   const v = await kvGet(DB, `inbox_${ch}`);
   if (v === "off" || v === "ask" || v === "auto") return v;
@@ -571,6 +591,12 @@ export async function modeOf(DB: D1Database, ch: Channel): Promise<Mode> {
 }
 
 class Paused extends Error {}
+/** WhatsApp's 24 hour service window has closed: only a paid, pre-approved template could reach them now. */
+class WindowClosed extends Error {}
+/** This month's free WhatsApp replies are used up: the next one could be charged, so it is not sent. */
+class FreeCapReached extends Error {}
+export const waWindowText = (lastIn: number, off: number) =>
+  `WhatsApp lets a business send its own words only within 24 hours of the person's last message. Their window closed at ${fmtDay(lastIn + DM_WINDOW_MS, off)} ${fmtTime(lastIn + DM_WINDOW_MS, off)}, so I did not send it. After that only a paid, pre-approved template can reach them, and I never send those. If they write again, the window opens again.`;
 
 // ---------- the client for one tick ----------
 
@@ -603,14 +629,19 @@ async function tokenTrouble(d: IgDeps, ch: Channel, why: string) {
   const today = localDateKey(d.now(), d.off);
   if ((await kvGet(d.DB, `${p}_token_alert`)) === today) return;
   await kvSet(d.DB, `${p}_token_alert`, today);
-  const fix = ch === "instagram" && !igViaPage(d.env) ? "Make a new long-lived token in your Meta app and run, in zerobrain/edge: npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml" : "Make a new Page key and run, in zerobrain/edge: npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml";
+  const fix =
+    ch === "instagram" && !igViaPage(d.env)
+      ? "Make a new long-lived token in your Meta app and run, in zerobrain/edge: npx wrangler secret put IG_ACCESS_TOKEN -c wrangler.live.toml"
+      : ch === "whatsapp"
+        ? "Make a new system user key for WhatsApp and run, in zerobrain/edge: npx wrangler secret put WA_TOKEN -c wrangler.live.toml"
+        : "Make a new Page key and run, in zerobrain/edge: npx wrangler secret put FB_PAGE_TOKEN -c wrangler.live.toml";
   await d.send(`⚠️ ${CH_NAME[ch]} refused the key: ${why}. Replies there are paused. ${fix}`);
 }
 
 async function client(d: IgDeps, ch: Channel, budget: Budget): Promise<Client | null> {
   const v = d.env.META_GRAPH_VERSION || GRAPH_VERSION;
-  const token = ch === "instagram" ? await currentToken(d.DB, d.env, "instagram") : d.env.FB_PAGE_TOKEN?.trim();
-  const id = ch === "instagram" ? d.env.IG_USER_ID?.trim() : d.env.FB_PAGE_ID?.trim();
+  const token = ch === "instagram" ? await currentToken(d.DB, d.env, "instagram") : ch === "facebook" ? d.env.FB_PAGE_TOKEN?.trim() : d.env.WA_TOKEN?.trim();
+  const id = ch === "instagram" ? d.env.IG_USER_ID?.trim() : ch === "facebook" ? d.env.FB_PAGE_ID?.trim() : d.env.WA_PHONE_NUMBER_ID?.trim();
   if (!token || !id) return null;
   const base = ch === "instagram" ? `${igHost(d.env)}/${v}` : `${FB_HOST}/${v}`;
   const secrets = tokensOf(d.env, token);
@@ -646,8 +677,8 @@ async function ownAccount(d: IgDeps, g: Client): Promise<Own> {
   const key = `${PFX[g.ch]}_own`;
   const raw = await kvGet(d.DB, key);
   if (raw) return JSON.parse(raw);
-  if (g.ch === "facebook") {
-    const own: Own = { ids: [`fb:${g.ig}`], name: null };
+  if (g.ch !== "instagram") {
+    const own: Own = { ids: [`${PFX[g.ch]}:${g.ig}`], name: null };
     await kvSet(d.DB, key, JSON.stringify(own));
     return own;
   }
@@ -658,12 +689,12 @@ async function ownAccount(d: IgDeps, g: Client): Promise<Own> {
   return own;
 }
 
-async function addEvent(d: IgDeps, ch: Channel, e: { ext_id: string; kind: "comment" | "dm"; media_id: string | null; user_id: string | null; username: string | null; text: string; at: number }) {
+export async function addEvent(d: IgDeps, ch: Channel, e: { ext_id: string; kind: "comment" | "dm"; media_id: string | null; user_id: string | null; username: string | null; text: string; at: number }) {
   await d.DB.prepare("INSERT OR IGNORE INTO ig_events (ext_id, kind, media_id, user_id, username, text, at, state, seen, channel) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)")
     .bind(e.ext_id, e.kind, e.media_id, e.user_id, e.username, e.text.slice(0, 2000), e.at, d.now(), ch)
     .run();
 }
-async function seenUser(d: IgDeps, userId: string, username: string | null, at: number) {
+export async function seenUser(d: IgDeps, userId: string, username: string | null, at: number) {
   await d.DB.prepare("INSERT INTO ig_users (user_id, username, last_in) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET last_in = MAX(COALESCE(last_in, 0), excluded.last_in), username = COALESCE(excluded.username, username)")
     .bind(userId, username, at)
     .run();
@@ -769,17 +800,36 @@ async function saveLead(d: IgDeps, ev: Ev, keyword: string) {
   const dup = await d.DB.prepare("SELECT 1 AS x FROM ig_leads WHERE COALESCE(user_id, username, comment) = COALESCE(?, ?, ?) AND keyword = ? AND at > ?").bind(ev.user_id, ev.username, ev.text.slice(0, 1000), keyword, d.now() - DAY).first();
   if (dup) return;
   await d.DB.prepare("INSERT INTO ig_leads (username, user_id, comment, keyword, media_id, source, phone, at, channel) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(ev.username, ev.user_id, ev.text.slice(0, 1000), keyword, ev.media_id, ev.kind, findPhone(ev.text), d.now(), evChannel(ev))
+    .bind(ev.username, ev.user_id, ev.text.slice(0, 1000), keyword, ev.media_id, ev.kind, findPhone(ev.text) ?? waNumber(ev), d.now(), evChannel(ev))
     .run();
 }
 
-const evChannel = (ev: Pick<Ev, "channel">): Channel => (ev.channel === "facebook" ? "facebook" : "instagram");
+const evChannel = (ev: Pick<Ev, "channel">): Channel => (ev.channel === "facebook" || ev.channel === "whatsapp" ? ev.channel : "instagram");
+/** On WhatsApp the person's number is how they wrote to us: it is the lead's phone. */
+const waNumber = (ev: Pick<Ev, "channel" | "user_id">) => (ev.channel === "whatsapp" && ev.user_id?.startsWith("wa:") ? `+${ev.user_id.slice(3)}` : null);
+/** When the person last wrote: their newest message opens a new 24 hour window. */
+async function lastInOf(d: IgDeps, ev: Pick<Ev, "at" | "user_id">): Promise<number> {
+  const user = ev.user_id ? await d.DB.prepare("SELECT last_in FROM ig_users WHERE user_id = ?").bind(ev.user_id).first<{ last_in: number | null }>() : null;
+  return Math.max(ev.at, user?.last_in ?? 0);
+}
 
 /** One message to this person: a private reply to their comment, or a DM inside the 24 hour window. Nothing goes
  *  out while the stop switch is on: this is the one place every reply passes through. */
-async function deliver(d: IgDeps, g: Client, ev: Pick<Ev, "kind" | "ext_id" | "user_id">, text: string): Promise<GraphRes> {
+async function deliver(d: IgDeps, g: Client, ev: Pick<Ev, "kind" | "ext_id" | "user_id" | "at">, text: string): Promise<GraphRes> {
   if (await outboundPaused(d.DB)) throw new Paused("paused");
   const body = clipBytes(text, MAX_TEXT_BYTES);
+  if (g.ch === "whatsapp") {
+    // checked here too, so neither an auto reply nor his Send tap can go out after the window closed
+    if (d.now() - (await lastInOf(d, ev)) > DM_WINDOW_MS) throw new WindowClosed("window");
+    const to = String(ev.user_id ?? "").replace(/^wa:/, "");
+    if (!/^\d{6,20}$/.test(to)) throw new WindowClosed("no number");
+    // only free messages ever: a free-form reply inside the window, and only while this month's free ones last
+    const month = waMonthKey(d.now(), d.off);
+    if ((await kvNum(d.DB, month)) >= WA_FREE_PER_MONTH) throw new FreeCapReached("cap");
+    const r = await g.post(`/${g.ig}/messages`, { messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { preview_url: false, body } });
+    if (r.ok) await d.DB.prepare("INSERT INTO kv (k, v) VALUES (?, '1') ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(v AS INTEGER) + 1 AS TEXT)").bind(month).run();
+    return r;
+  }
   if (g.ch === "facebook") {
     const recipient = ev.kind === "comment" ? { comment_id: ev.ext_id.slice(3) } : { id: String(ev.user_id ?? "").replace(/^fb:/, "") };
     return g.post(`/${g.ig}/messages`, { recipient, message: { text: body }, messaging_type: "RESPONSE" });
@@ -796,6 +846,17 @@ async function setEv(d: IgDeps, id: number, state: string, err: string | null = 
 /** A failed send is retried only when Meta clearly refused it (throttling, a bad token, out of calls) or the stop
  *  switch was on. An unclear answer (5xx, no answer) is not retried: a person must never get it twice. */
 async function sendFailed(d: IgDeps, ev: Ev, e: unknown, r?: GraphRes): Promise<void> {
+  if (e instanceof WindowClosed) return setEv(d, ev.id, "old", "the 24 hour window closed");
+  if (e instanceof FreeCapReached) {
+    await setEv(d, ev.id, "skipped", "this month's free WhatsApp replies are used up");
+    // auto mode has no card: tell him once a month
+    const key = `${waMonthKey(d.now(), d.off)}_told`;
+    if (!(await kvGet(d.DB, key))) {
+      await kvSet(d.DB, key, "1");
+      await d.send(`⏸ ${WA_CAP_TEXT}`);
+    }
+    return;
+  }
   if (e instanceof Stop || e instanceof Paused) {
     await setEv(d, ev.id, "new");
     throw e instanceof Paused ? new Stop("paused") : e;
@@ -849,6 +910,7 @@ async function handleEvent(d: IgDeps, g: Client, ev: Ev, rules: Rule[], own: Own
 function whoWhere(ev: Pick<Ev, "kind" | "username" | "channel">): string {
   const ch = evChannel(ev);
   const who = ev.username ? (ch === "instagram" ? `@${ev.username}` : ev.username) : "Someone";
+  if (ch === "whatsapp") return `${who} sent a message on WhatsApp`;
   return `${who} ${ev.kind === "comment" ? "commented" : "sent a message"} on ${CH_NAME[ch]}`;
 }
 
@@ -857,8 +919,15 @@ async function keywordDraft(d: IgDeps, ev: Ev, rule: Rule, text: string) {
   await saveLead(d, ev, rule.keyword);
   const row = await d.DB.prepare("INSERT INTO ig_drafts (event_id, draft, warn, row, at) VALUES (?, ?, '', 0, ?) RETURNING id").bind(ev.id, text, d.now()).first<{ id: number }>();
   await setEv(d, ev.id, "draft", null, rule.id);
-  const card = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", `Your reply for "${rule.keyword}":`, text, "\nNothing is sent until you tap Send."].join("\n");
+  const card = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", `Your reply for "${rule.keyword}":`, text, await windowLine(d, ev), "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
   await d.send(card, draftButtons(row!.id));
+}
+
+/** WhatsApp cards say until when a reply can still go: after that WhatsApp refuses free text. */
+async function windowLine(d: IgDeps, ev: Ev): Promise<string> {
+  if (evChannel(ev) !== "whatsapp") return "";
+  const until = (await lastInOf(d, ev)) + DM_WINDOW_MS;
+  return `\n⏳ WhatsApp allows your reply until ${fmtDay(until, d.off)} ${fmtTime(until, d.off)} (24 hours after their last message). After that I can't send it.`;
 }
 
 async function makeDraft(d: IgDeps, ev: Ev) {
@@ -874,7 +943,7 @@ async function makeDraft(d: IgDeps, ev: Ev) {
     const warn = draftWarnings(draft, context).join("; ");
     const row = await d.DB.prepare("INSERT INTO ig_drafts (event_id, draft, warn, row, at) VALUES (?, ?, ?, ?, ?) RETURNING id").bind(ev.id, draft, warn, a.row || 0, d.now()).first<{ id: number }>();
     await setEv(d, ev.id, "draft");
-    const text = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", "My draft:", draft, warn ? `\n⚠️ Check: ${warn}.` : "", "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
+    const text = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", "My draft:", draft, warn ? `\n⚠️ Check: ${warn}.` : "", await windowLine(d, ev), "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
     await d.send(text, draftButtons(row!.id));
   } catch (e) {
     const tries = ev.tries + 1;
@@ -890,15 +959,18 @@ async function channelTick(d: IgDeps, ch: Channel) {
   const p = PFX[ch];
   // what was there before replies were switched on is never answered (no surprise DMs to old commenters)
   if (!(await kvGet(d.DB, `${p}_baseline`))) await kvSet(d.DB, `${p}_baseline`, String(d.now()));
-  const budget = new Budget(ch === "instagram" ? IG_TICK_CALLS : FB_TICK_CALLS);
+  const budget = new Budget(ch === "instagram" ? IG_TICK_CALLS : ch === "facebook" ? FB_TICK_CALLS : WA_TICK_CALLS);
   if (ch === "instagram") await refreshToken(d, "instagram", budget);
   if ((await kvNum(d.DB, `${p}_backoff_until`)) > d.now()) return;
   const g = await client(d, ch, budget);
   if (!g) return;
   try {
     const own = await ownAccount(d, g);
-    await pollComments(d, g);
-    await pollDms(d, g, own);
+    // WhatsApp has nothing to poll: Meta's signed webhook (whatsapp.ts) already stored the new messages
+    if (ch !== "whatsapp") {
+      await pollComments(d, g);
+      await pollDms(d, g, own);
+    }
     const rules = (await d.DB.prepare("SELECT * FROM ig_rules WHERE active = 1").all<Rule>()).results;
     const baseline = await kvNum(d.DB, `${p}_baseline`);
     const evs = (await d.DB.prepare("SELECT * FROM ig_events WHERE state = 'new' AND channel = ? ORDER BY at LIMIT ?").bind(ch, EVENTS_PER_TICK).all<Ev>()).results;
@@ -954,8 +1026,8 @@ interface Lead {
   channel: string | null;
 }
 const leadLine = (l: Lead, off: number) => {
-  const ch = l.channel === "facebook" ? "Facebook" : "Instagram";
-  const who = l.username ? (l.channel === "facebook" ? l.username : `@${l.username}`) : "someone";
+  const ch = CH_NAME[evChannel(l)];
+  const who = l.username ? (ch !== "Instagram" ? l.username : `@${l.username}`) : "someone";
   return `• ${who} (${ch} ${l.source === "dm" ? "message" : "comment"}, ${l.keyword}, ${fmtDay(l.at, off)} ${fmtTime(l.at, off)}): "${l.comment.slice(0, 90)}"${l.phone ? ` 📞 ${l.phone}` : ""}`;
 };
 
@@ -977,12 +1049,16 @@ async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
   const m = t.match(/^(\S+)\s*(on|off|ask|auto)?$/);
   const ch = m ? CH_ALIAS[m[1]] : undefined;
   if (!ch) return null;
-  if (!chReady(ch, d.env)) return { text: ch === "instagram" ? IG_SETUP : FB_SETUP };
+  if (!chReady(ch, d.env)) return { text: SETUP[ch] };
   const want = m![2] === "on" ? "ask" : (m![2] as Mode | undefined);
   if (!want) return igStatus(d);
   if (want !== "off" && ch === "facebook") {
     const why = await fbProbe(d);
     if (why) return { text: `Facebook replies stay off: ${why}` };
+  }
+  if (want !== "off" && ch === "whatsapp") {
+    const why = await waProbe(d);
+    if (why) return { text: `WhatsApp replies stay off: ${why}` };
   }
   // turning on starts from now: nothing older is ever answered
   if (want !== "off" && (await modeOf(d.DB, ch)) === "off") await kvSet(d.DB, `${PFX[ch]}_baseline`, String(d.now()));
@@ -1013,9 +1089,25 @@ async function fbProbe(d: IgDeps): Promise<string | null> {
   }
 }
 
+/** Before WhatsApp replies go on: does the key reach this business number? null when it does. */
+async function waProbe(d: IgDeps): Promise<string | null> {
+  try {
+    const g = await client(d, "whatsapp", new Budget(1));
+    if (!g) return WA_SETUP;
+    const r = await g.get(`/${g.ig}`, { fields: "display_phone_number,verified_name" });
+    if (!r.ok) return `WhatsApp refused to show your business number (${r.err?.message ?? "no answer"}). Check WA_PHONE_NUMBER_ID, and that the key has whatsapp_business_messaging.`;
+    return null;
+  } catch {
+    return "WhatsApp refused the key or asked me to slow down. Try again in a few minutes.";
+  }
+}
+
 export async function igCommand(d: IgDeps, arg: string, edited = false): Promise<Out> {
   // the stop switch works whatever is connected
   if (/^\s*(pause|stop|resume|start)\s*$/i.test(arg)) return (await switchCommand(d, arg))!;
+  // /ig wa ... while WhatsApp is not set up: say what WhatsApp needs, whatever else is connected
+  const first = CH_ALIAS[arg.trim().split(/\s+/)[0]?.toLowerCase() ?? ""];
+  if (first === "whatsapp" && !waReady(d.env)) return { text: WA_SETUP };
   if (!CHANNELS.some((ch) => chReady(ch, d.env))) return { text: `${IG_SETUP}\n${FB_SETUP}` };
   await igSchema(d.DB);
   const sw = await switchCommand(d, arg);
@@ -1061,7 +1153,7 @@ export async function igCommand(d: IgDeps, arg: string, edited = false): Promise
         await d.DB.prepare("SELECT dr.id, dr.draft, e.username, e.text, e.channel FROM ig_drafts dr JOIN ig_events e ON e.id = dr.event_id WHERE dr.state = 'wait' ORDER BY dr.id LIMIT 8").all<{ id: number; draft: string; username: string; text: string; channel: string }>()
       ).results;
       if (!rows.length) return { text: "No drafts waiting." };
-      const text = ["✍️ Waiting for your Send:", ...rows.map((r) => `#${r.id} ${r.channel === "facebook" ? "Facebook" : "Instagram"}, ${r.username ?? "someone"}: "${r.text.slice(0, 60)}"\n   → ${r.draft.slice(0, 140)}`)].join("\n");
+      const text = ["✍️ Waiting for your Send:", ...rows.map((r) => `#${r.id} ${CH_NAME[evChannel(r)]}, ${r.username ?? "someone"}: "${r.text.slice(0, 60)}"\n   → ${r.draft.slice(0, 140)}`)].join("\n");
       return { text, markup: kb(rows.map((r) => [cmdBtn(`✅ Send #${r.id}`, `/ig send ${r.id}`), cmdBtn("✏️ Edit", `/ig edit ${r.id}`), cmdBtn("❌ Skip", `/ig skip ${r.id}`)])) };
     }
     case "edit": {
@@ -1099,6 +1191,7 @@ async function igStatus(d: IgDeps): Promise<Out> {
     const how = mode === "off" ? `⏸ off (/ig ${PFX[ch]} on turns it on)` : mode === "ask" ? "🟢 on, every reply waits for your Send" : "🟢 on, keyword replies go by themselves";
     lines.push(`${CH_NAME[ch]}: ${how}.${mode !== "off" && polled ? ` Last check ${fmtTime(polled, d.off)}.` : ""}${until > d.now() ? ` Pausing until ${fmtTime(until, d.off)}: ${CH_NAME[ch]} asked me to slow down.` : ""}`);
   }
+  if (waReady(d.env)) lines.push(`WhatsApp free replies this month: ${await waSentThisMonth(d.DB, d.now(), d.off)} of ${WA_FREE_PER_MONTH} (ZeroBrain never sends a paid one).`);
   if (await outboundPaused(d.DB)) lines.push(PAUSED_TEXT);
   lines.push(`Keywords on: ${rules}. Leads: ${today} in the last day, ${week} this week. Drafts waiting: ${drafts}.`);
   if (!rules) lines.push(IG_USAGE.split("\n")[3]);
@@ -1121,21 +1214,25 @@ async function sendDraft(d: IgDeps, id: number | null, edited: string): Promise<
   const name = CH_NAME[ch];
   if (await outboundPaused(d.DB)) return back(`${PAUSED_TEXT} Draft #${id} is kept: tap Send again after you resume.`);
   if (byteLen(text) > MAX_TEXT_BYTES) return back(`That is too long (${byteLen(text)} of ${MAX_TEXT_BYTES} bytes). Tap Edit and shorten it.`);
-  const user = ev.user_id ? await d.DB.prepare("SELECT last_in FROM ig_users WHERE user_id = ?").bind(ev.user_id).first<{ last_in: number | null }>() : null;
-  const lastIn = Math.max(ev.at, user?.last_in ?? 0);
+  const lastIn = await lastInOf(d, ev);
   if (ev.kind === "comment" && d.now() - ev.at > REPLY_WINDOW_MS) return back(`${name} allows a private reply only within 7 days of the comment, and that has passed.`, "expired");
+  if (ch === "whatsapp" && d.now() - lastIn > DM_WINDOW_MS) return back(`⏳ ${waWindowText(lastIn, d.off)}`, "expired");
   if (ev.kind === "dm" && d.now() - lastIn > DM_WINDOW_MS) return back(`${name} allows replies only within 24 hours of their last message, and that has passed. Answer them in the ${name} app.`, "expired");
   if (ev.kind === "comment" && ev.state === "replied") return back("That comment already got its one private reply.", "skipped");
   const g = await client(d, ch, new Budget(2));
-  if (!g) return back(ch === "instagram" ? IG_SETUP : FB_SETUP);
+  if (!g) return back(SETUP[ch]);
   let r: GraphRes;
   try {
     r = await deliver(d, g, ev, text);
   } catch (e) {
     if (e instanceof Paused) return back(`${PAUSED_TEXT} Draft #${id} is kept.`);
+    if (e instanceof WindowClosed) return back(`⏳ ${waWindowText(lastIn, d.off)}`, "expired");
+    if (e instanceof FreeCapReached) return back(`⏸ ${WA_CAP_TEXT}`);
     return back(`${name} asked me to slow down or refused the key, so nothing was sent. Tap Send again in a few minutes.`);
   }
   if (!r.ok) {
+    // WhatsApp's own answer when the window closed (error 131047), in plain words
+    if (ch === "whatsapp" && r.err?.code === 131047) return back(`⏳ ${waWindowText(lastIn, d.off)}`, "expired");
     if (r.err?.kind === "transient") return back(`${name} did not answer clearly. Check the chat in the app before you tap Send again, so they don't get it twice.`, "failed");
     return back(`${name} refused it: ${r.err?.message ?? "unknown error"}.`, "failed");
   }
