@@ -305,6 +305,22 @@ pub fn approval_keyboard(text: &str) -> Option<Value> {
     Some(json!({ "inline_keyboard": rows }))
 }
 
+/// 👍 / 👎 under a finished job of the owner's ("✅ TASK-… COMPLETED"), so rating it is one tap. A press
+/// arrives as "/good TASK-…" or "/bad TASK-…": a person's verdict on the engine that ran the job.
+pub fn rating_keyboard(text: &str) -> Option<Value> {
+    let first = text.lines().next()?;
+    let mut w = first.split(' ');
+    let (icon, id, status) = (w.next()?, w.next()?, w.next()?);
+    let ok_id = id.starts_with("TASK-") && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if w.next().is_some() || !matches!((icon, status), ("✅", "COMPLETED") | ("❌", "FAILED")) || !ok_id {
+        return None;
+    }
+    Some(json!({ "inline_keyboard": [[
+        {"text": "👍 Good", "callback_data": format!("/good {id}")},
+        {"text": "👎 Not right", "callback_data": format!("/bad {id}")}
+    ]] }))
+}
+
 impl Telegram {
     /// Sends `text` in parts; `keyboard` goes under the last part, after the whole message was read.
     async fn send_parts(&self, text: &str, keyboard: Option<Value>) -> Result<()> {
@@ -345,7 +361,7 @@ pub const MAX_DOWNLOAD_BYTES: u64 = 20 * 1024 * 1024;
 #[async_trait]
 impl Notifier for Telegram {
     async fn send(&self, text: &str) -> Result<()> {
-        self.send_parts(text, approval_keyboard(text)).await
+        self.send_parts(text, approval_keyboard(text).or_else(|| rating_keyboard(text))).await
     }
 
     async fn send_with_buttons(&self, text: &str, keyboard: &Value) -> Result<()> {
@@ -446,6 +462,12 @@ mod tests {
         assert!(approval_keyboard("/approve CAP-1 | /deny CAP-2").is_none(), "mismatched ids");
         assert!(approval_keyboard("/approve CAP-1; rm -rf | /deny CAP-1; rm -rf").is_none());
         assert!(approval_keyboard("no approvals here").is_none());
+        let k = rating_keyboard("✅ TASK-20261224-100000 COMPLETED\nfixed the test").unwrap();
+        assert_eq!(k["inline_keyboard"][0][0]["callback_data"], "/good TASK-20261224-100000");
+        assert_eq!(k["inline_keyboard"][0][1]["callback_data"], "/bad TASK-20261224-100000");
+        assert!(rating_keyboard("❌ TASK-20261224-100000 FAILED\nx").is_some());
+        assert!(rating_keyboard("✅ [from Claude, not one of your requests] TASK-20261224-100000 COMPLETED").is_none(), "only his own jobs");
+        assert!(rating_keyboard("✅ TASK-1;rm COMPLETED").is_none());
     }
 
     fn upd(from: i64, chat_id: i64, ty: &str, text: Option<&str>) -> Value {

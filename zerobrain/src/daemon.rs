@@ -71,7 +71,7 @@ pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/engines – each free engine today: calls, tokens, failures, right and wrong\n/skills – list skills; /skill <name> [args]\n/notes – send a recording with the caption notes: summary, decisions, action items\n/meetings – recent meeting notes (recordings from the laptop recorder are picked up by themselves)\n/recording – the line to tell people you are recording, in English and Bangla\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
-const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
+const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/good TASK-… or /bad TASK-… – rate a finished job (or tap 👍/👎 under it)\n/fairprice <area> <sqft> [asking price] – a fair price from past flats (when NVIDIA Kumo is on)\n/sold <area> <sqft> <price> – add a real price so the next fair price learns from it\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
 
 /// The one line the owner hears about which path a job took: only when the engines tried and Claude Code takes over.
 pub const ENGINES_FELL_BACK: &str = "🔁 The free engines couldn't get this right, so Claude Code is taking it.";
@@ -355,11 +355,41 @@ impl Daemon {
                     Err(e) => self.reply(&format!("❌ {e}")).await,
                 };
             }
+            "/good" | "/bad" if arg.starts_with("TASK-") && !arg.contains(char::is_whitespace) => {
+                // a person's verdict on a headless job: the brain that ran it learns from it (overrides the machine's)
+                let good = cmd_l == "/good";
+                self.engine_ledger.set_verdict(arg, None, good, "thumb");
+                return self.reply(if good { "👍 noted for that job." } else { "👎 noted for that job. The engine that ran it moves down for coding work, and tonight's lesson looks at it." }).await;
+            }
             "/good" | "/bad" => {
                 let Some(of) = self.calllog.last_turn() else { return self.reply("❌ no answer to rate yet (since the last restart)").await };
                 let good = cmd_l == "/good";
                 self.engine_ledger.set_verdict(&of, None, good, "thumb");
                 return self.reply(if good { "👍 noted." } else { "👎 noted. /wrong <the right answer> tells me what it should have been." }).await;
+            }
+            "/fairprice" | "/sold" => {
+                let Some(k) = crate::kumo::Kumo::from_config(&self.cfg) else {
+                    return self.reply("The fair-price check isn't switched on yet (it needs NVIDIA Kumo on this laptop).").await;
+                };
+                let (area, sqft, price) = match crate::kumo::parse_args(arg) {
+                    Ok(x) => x,
+                    Err(e) => return self.reply(&format!("❌ {e}")).await,
+                };
+                if cmd_l == "/sold" {
+                    let Some(price) = price else { return self.reply("❌ what price? e.g. /sold gulshan 2500 3.2 crore").await };
+                    return match k.sold(&area, sqft, price) {
+                        Ok(miss) => {
+                            let check = miss.map(|m| format!(" My last estimate for it was {:.0}% off.", m * 100.0)).unwrap_or_default();
+                            self.reply(&format!("📌 Added {} for {:.0} sqft in {}. The next fair price learns from it.{check}", crate::kumo::taka(price), sqft, crate::kumo::area_name(&area))).await
+                        }
+                        Err(e) => self.reply(&format!("❌ {e}")).await,
+                    };
+                }
+                let _ = self.reply("🏷 Working out a fair price, this takes about a minute…").await;
+                return match k.estimate(&area, sqft).await {
+                    Ok(e) => self.reply(&crate::kumo::reply(&area, sqft, price, &e, k.accuracy())).await,
+                    Err(e) => self.reply(&format!("❌ {e}")).await,
+                };
             }
             "/engines" => {
                 let p = crate::engines::plan_from_config(&self.cfg);

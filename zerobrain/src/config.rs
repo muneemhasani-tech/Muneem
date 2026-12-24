@@ -63,6 +63,21 @@ pub struct Config {
     pub swarm: crate::swarm::SwarmMode,
     /// Most sub-agents one headless run may have working at once (SWARM_MAX_AGENTS, 1..=8, default 5).
     pub swarm_max_agents: usize,
+    /// Which engine runs headless jobs and the nightly teacher (CODE_ENGINE: claude | opencode | claude-then-opencode,
+    /// default claude). OpenCode is the free second engine; see src/opencode.rs.
+    pub code_engine: crate::opencode::CodeEngine,
+    /// OPENCODE_BIN (default `opencode`): may be a wrapper that runs it as another user, like CLAUDE_BIN.
+    pub opencode_bin: String,
+    /// The free brains OpenCode may use, from the keys set (CF_ACCOUNT_ID + CF_AI_TOKEN, a Z.ai key, OPENCODE_ZEN_FREE, Gemini).
+    pub opencode_brains: Vec<crate::opencode::Brain>,
+    /// Folders of public code (OPENCODE_PUBLIC_DIRS, comma-separated): the only jobs Gemini's free tier may see.
+    pub opencode_public_dirs: Vec<PathBuf>,
+    /// Most model steps one OpenCode run may take (OPENCODE_MAX_STEPS, default 60).
+    pub opencode_max_steps: u32,
+    /// Python with NVIDIA's Kumo package (KUMO_PYTHON, e.g. ~/kumo-test/venv/bin/python): /fairprice and /sold are off without it.
+    pub kumo_python: Option<String>,
+    /// The fair-price script (KUMO_SCRIPT, default edge/sandbox/kumo/fair_price.py next to the daemon's folder).
+    pub kumo_script: PathBuf,
     /// Code map for Claude Code jobs (CodeGraph, MIT): off unless CODEGRAPH=on. See src/codemap.rs.
     pub codemap: Option<crate::codemap::CodeMap>,
     /// Fast Brain loads a small memory preload and looks up the rest with `memory_recall` (RECALL_ON_DEMAND, default true).
@@ -292,6 +307,13 @@ impl Config {
             teach_timeout_secs: num("TEACH_TIMEOUT_SECS", "900")?.max(60) as u64,
             swarm: crate::swarm::SwarmMode::parse(&opt("SWARM", "on"))?,
             swarm_max_agents: num("SWARM_MAX_AGENTS", "5")?.clamp(1, 8) as usize,
+            code_engine: crate::opencode::CodeEngine::parse(&opt("CODE_ENGINE", "claude"))?,
+            opencode_bin: opt("OPENCODE_BIN", "opencode"),
+            opencode_brains: crate::opencode::brains(v),
+            opencode_public_dirs: opt("OPENCODE_PUBLIC_DIRS", "").split(',').map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+            opencode_max_steps: num("OPENCODE_MAX_STEPS", "60")?.clamp(5, 400) as u32,
+            kumo_python: Some(opt("KUMO_PYTHON", "")).filter(|s| !s.trim().is_empty()),
+            kumo_script: PathBuf::from(opt("KUMO_SCRIPT", "edge/sandbox/kumo/fair_price.py")),
             codemap: crate::codemap::CodeMap::from_settings(&opt("CODEGRAPH", "off"), &opt("CODEGRAPH_BIN", "codegraph"))?,
             recall_on_demand: !matches!(opt("RECALL_ON_DEMAND", "true").trim().to_lowercase().as_str(), "false" | "0" | "no" | "off"),
             backup_llm,
@@ -322,6 +344,11 @@ impl Config {
         for k in Config::engine_key_names() {
             if let Some(x) = self.engine_env.get(&k) {
                 v.push(x);
+            }
+        }
+        for b in &self.opencode_brains {
+            if let Some(k) = &b.key {
+                v.push(k);
             }
         }
         if let Some(e) = &self.email {

@@ -307,6 +307,13 @@ impl Teacher {
         if !weak.is_empty() {
             q["engine_weak_spots"] = json!(weak);
         }
+        {
+            let eng = crate::engines::EngineLedger::open(&self.cfg.data_dir, self.cfg.tz_offset_minutes);
+            let runs = crate::opencode::recent_runs(&self.cfg.data_dir, &eng, 7, 30);
+            if !runs.is_empty() {
+                q["code_runs"] = Value::Array(runs);
+            }
+        }
         let until = q["until"].as_i64().unwrap_or(0);
 
         // 2. a folder with only the queue in it, readable by this user alone
@@ -316,38 +323,104 @@ impl Teacher {
         let text = redact(&serde_json::to_string_pretty(&q)?, &self.cfg.secrets());
         write_private(&dir.join("queue.json"), &text)?;
 
-        // 3. headless Claude Code, read-only
-        let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
-        cmd.arg("-p")
-            .arg(teach_prompt(audit))
-            .arg("--append-system-prompt")
-            .arg(TEACH_SYSTEM)
-            .arg("--allowedTools")
-            .arg("Read")
-            .arg("--output-format")
-            .arg("json");
-        if let Some(b) = self.cfg.teach_max_budget_usd.as_ref().or(self.cfg.claude_max_budget_usd.as_ref()) {
-            cmd.arg("--max-budget-usd").arg(b);
+        // 3. headless Claude Code, read-only; or the free engine (OpenCode with a private-safe brain), also read-only
+        let engine = self.cfg.code_engine;
+        let mut claude_failed: Option<anyhow::Error> = None;
+        let mut answer: Option<Value> = None;
+        let mut engine_name = "Claude Code";
+        if engine != crate::opencode::CodeEngine::OpenCode {
+            let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
+            cmd.arg("-p")
+                .arg(format!("{}{}", teach_prompt(audit), crate::opencode::TEACH_CODE_ASK))
+                .arg("--append-system-prompt")
+                .arg(TEACH_SYSTEM)
+                .arg("--allowedTools")
+                .arg("Read")
+                .arg("--output-format")
+                .arg("json");
+            if let Some(b) = self.cfg.teach_max_budget_usd.as_ref().or(self.cfg.claude_max_budget_usd.as_ref()) {
+                cmd.arg("--max-budget-usd").arg(b);
+            }
+            cmd.current_dir(&dir)
+                .env_remove("TELEGRAM_BOT_TOKEN")
+                .env_remove("LLM_API_KEY")
+                .env_remove("EDGE_KEY")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let res = tokio::time::timeout(std::time::Duration::from_secs(self.cfg.teach_timeout_secs), cmd.output())
+                .await
+                .map_err(|_| format!("Claude Code took longer than {} s", self.cfg.teach_timeout_secs))
+                .and_then(|r| r.map_err(|e| format!("could not start '{}': {e}", self.cfg.claude_bin)));
+            if let Ok(out) = &res {
+                self.ledger.record_heavy_json("teach", serde_json::from_str::<Value>(String::from_utf8_lossy(&out.stdout).trim()).ok().as_ref());
+            }
+            let early = crate::executor::claude_gave_up_early(&res);
+            let parsed = match &res {
+                Err(e) => Err(anyhow!("{e}")),
+                Ok(out) if !out.status.success() => Err(anyhow!(
+                    "Claude Code exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()
+                )),
+                Ok(out) => parse_claude(&String::from_utf8_lossy(&out.stdout)),
+            };
+            match parsed {
+                Ok(a) => answer = Some(a),
+                Err(e) if engine == crate::opencode::CodeEngine::ClaudeThenOpenCode && early => claude_failed = Some(e),
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(e);
+                }
+            }
         }
-        cmd.current_dir(&dir)
-            .env_remove("TELEGRAM_BOT_TOKEN")
-            .env_remove("LLM_API_KEY")
-            .env_remove("EDGE_KEY")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let out = tokio::time::timeout(std::time::Duration::from_secs(self.cfg.teach_timeout_secs), cmd.output())
-            .await
-            .map_err(|_| anyhow!("Claude Code took longer than {} s", self.cfg.teach_timeout_secs))?
-            .map_err(|e| anyhow!("could not start '{}': {e}", self.cfg.claude_bin))?;
+        if answer.is_none() {
+            engine_name = "The free teacher";
+            let job = crate::opencode::Job {
+                reference: format!("teach-{}", (now + Duration::minutes(self.cfg.tz_offset_minutes as i64)).format("%Y-%m-%d")),
+                prompt: format!("{}{}", teach_prompt(audit), crate::opencode::TEACH_CODE_ASK),
+                system: TEACH_SYSTEM.to_string(),
+                ws: dir.clone(),
+                extra_dirs: vec![],
+                allowed_tools: "Read".into(),
+                agents: None,
+                mcp: None,
+                instructions: vec![],
+                // the queue holds his chats and notes: private, so never Gemini's free tier
+                private: true,
+                max_steps: 20,
+                env: vec![],
+            };
+            let eng = crate::engines::EngineLedger::open(&self.cfg.data_dir, self.cfg.tz_offset_minutes);
+            let router = &crate::engines::catalog().router;
+            let brains = crate::opencode::order(&self.cfg.opencode_brains, true, &eng.stats("code", router), router);
+            let secs = self.cfg.teach_timeout_secs;
+            let ran = crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, |mut cmd| async move {
+                cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+                tokio::time::timeout(std::time::Duration::from_secs(secs), cmd.output())
+                    .await
+                    .map_err(|_| format!("took longer than {secs} s"))?
+                    .map_err(|e| format!("could not start: {e}"))
+            })
+            .await;
+            let _ = std::fs::remove_dir_all(&dir);
+            let ran = ran.map_err(|e| anyhow!("{}{e}", claude_failed.as_ref().map(|c| format!("{c}; then ")).unwrap_or_default()))?;
+            if !ran.ok {
+                let tried: Vec<String> = ran.tried.iter().map(|(b, w)| format!("{b}: {}", w.chars().take(150).collect::<String>())).collect();
+                return Err(anyhow!("the free teacher could not finish ({})", tried.join("; ")));
+            }
+            answer = Some(first_json(&ran.outcome.text).ok_or_else(|| anyhow!("the free teacher's answer had no JSON object"))?);
+        }
         let _ = std::fs::remove_dir_all(&dir);
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        self.ledger.record_heavy_json("teach", serde_json::from_str::<Value>(stdout.trim()).ok().as_ref());
-        if !out.status.success() {
-            return Err(anyhow!("Claude Code exited with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).chars().take(300).collect::<String>()));
-        }
-        let answer = parse_claude(&stdout)?;
+        let answer = answer.expect("one teacher answered");
+        // the coding agent's own lessons stay on this laptop (code_lessons.md), checked here like the Worker checks chat lessons
+        let code_lessons: Vec<crate::opencode::CodeLesson> = answer["code_lessons"]
+            .as_array()
+            .map(|a| a.iter().take(4).filter_map(|l| serde_json::from_value(l.clone()).ok()).collect())
+            .unwrap_or_default();
+        let (code_kept, _) = crate::opencode::merge_lessons(&self.cfg.data_dir, &code_lessons, 12);
+
 
         // 4. back to the Worker, which checks and tests each lesson
         let local = now + Duration::minutes(self.cfg.tz_offset_minutes as i64);
@@ -380,14 +453,17 @@ impl Teacher {
         let tests = r["tests_added"].as_u64().unwrap_or(0);
         let rejected = r["rejected"].as_array().map_or(0, |a| a.len());
         let read = n_fb + n_ans + corrections.len();
-        if queued + retired == 0 && tests == 0 && !manual && !first_round {
+        if queued + retired == 0 && tests == 0 && code_kept == 0 && !manual && !first_round {
             return Ok(None);
         }
-        let mut msg = format!("🎓 Claude Code read {read} answer{} and rating{} and wrote {queued} lesson{}", if read == 1 { "" } else { "s" }, if read == 1 { "" } else { "s" }, if queued == 1 { "" } else { "s" });
+        let mut msg = format!("🎓 {engine_name} read {read} answer{} and rating{} and wrote {queued} lesson{}", if read == 1 { "" } else { "s" }, if read == 1 { "" } else { "s" }, if queued == 1 { "" } else { "s" });
         if tests > 0 {
             msg.push_str(&format!(" and {tests} new test{}", if tests == 1 { "" } else { "s" }));
         }
         msg.push('.');
+        if code_kept > 0 {
+            msg.push_str(&format!(" It also wrote {code_kept} lesson{} for the free coding engine.", if code_kept == 1 { "" } else { "s" }));
+        }
         if retired > 0 {
             msg.push_str(&format!(" Its weekly review took back {retired} old lesson{}.", if retired == 1 { "" } else { "s" }));
         }
