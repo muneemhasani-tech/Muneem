@@ -430,7 +430,30 @@ fn now_ms() -> i64 {
 /// call (out of quota, bad key, server down, crashed at start), so two brains never edit the same files.
 /// Every run is a row in the engine ledger (kind `code`). `exec` starts the command and waits for it with
 /// the caller's timeout and kill rules (Err = timed out, stopped or could not start).
-pub async fn run_with<F, Fut>(bin: &str, brains: &[Brain], job: &Job, ledger: &EngineLedger, mut exec: F) -> anyhow::Result<Ran>
+/// One tiny request to a brain before OpenCode starts on it: a brain that is out of free uses, has a bad key or
+/// is down is skipped at once, instead of OpenCode waiting and retrying on it (which can outlast the job's time).
+/// OpenCode's own free models can only be reached through OpenCode, so they are not checked.
+pub async fn probe(http: &reqwest::Client, b: &Brain) -> Option<RunError> {
+    let base = b.base_url.as_ref()?;
+    let res = http
+        .post(format!("{}/chat/completions", base.trim_end_matches('/')))
+        .bearer_auth(b.key.as_deref().unwrap_or(""))
+        .timeout(std::time::Duration::from_secs(25))
+        .json(&json!({ "model": b.model, "messages": [{ "role": "user", "content": "Reply with: ok" }], "max_tokens": 1, "stream": false }))
+        .send()
+        .await;
+    match res {
+        Err(e) => Some(RunError { class: "server", message: format!("not reachable: {}", e.without_url()) }),
+        Ok(r) if r.status().is_success() => None,
+        Ok(r) => {
+            let status = r.status().as_u16() as u64;
+            let body: String = r.text().await.unwrap_or_default().chars().take(200).collect();
+            Some(RunError { class: classify(Some(status), &body), message: format!("HTTP {status} before starting") })
+        }
+    }
+}
+
+pub async fn run_with<F, Fut>(bin: &str, brains: &[Brain], job: &Job, ledger: &EngineLedger, check: Option<&reqwest::Client>, mut exec: F) -> anyhow::Result<Ran>
 where
     F: FnMut(tokio::process::Command) -> Fut,
     Fut: Future<Output = Result<Output, String>>,
@@ -444,8 +467,25 @@ where
     }
     let mut tried = Vec::new();
     let mut last: Option<Ran> = None;
-    for b in brains {
+    for (i, b) in brains.iter().enumerate() {
         let started = std::time::Instant::now();
+        // skip a busy or broken brain before OpenCode starts on it (the last one is always tried)
+        if let (Some(http), true) = (check, i + 1 < brains.len()) {
+            if let Some(e) = probe(http, b).await {
+                ledger.record(&Row {
+                    at: now_ms(),
+                    engine: b.id.clone(),
+                    kind: "code".into(),
+                    ms: started.elapsed().as_millis() as u64,
+                    ok: 0,
+                    err: e.class.to_string(),
+                    reference: job.reference.clone(),
+                    ..Default::default()
+                });
+                tried.push((b.id.clone(), format!("{}: {}", e.class, e.message)));
+                continue;
+            }
+        }
         let res = exec(command(bin, b, job)).await;
         let ms = started.elapsed().as_millis() as u64;
         let (outcome, ok, why) = match &res {
@@ -484,7 +524,11 @@ where
         }
         last = Some(done);
     }
-    Ok(last.expect("at least one brain was tried"))
+    match last {
+        Some(r) => Ok(Ran { tried, ..r }),
+        // every brain was skipped by its check (only possible when the last was skipped too, which it never is)
+        None => Err(anyhow::anyhow!("no free brain could take the job ({})", tried.iter().map(|(b, w)| format!("{b}: {w}")).collect::<Vec<_>>().join("; "))),
+    }
 }
 
 // ---------- the learning loop: what each run did, and the lessons the teacher writes from it ----------
@@ -754,7 +798,7 @@ mod tests {
 {"type":"text","part":{"text":"done"}}"#;
         // first brain out of quota before any tool call -> second brain runs it
         let mut n = 0;
-        let ran = run_with("opencode", &all, &job(true), &ledger, |_c| {
+        let ran = run_with("opencode", &all, &job(true), &ledger, None, |_c| {
             n += 1;
             let o = if n == 1 { out(1, quota) } else { out(0, good) };
             async move { Ok(o) }
@@ -770,7 +814,7 @@ mod tests {
         let mut m = 0;
         let half = r#"{"type":"tool_use","part":{}}
 {"type":"error","error":{"data":{"message":"rate limit","statusCode":429}}}"#;
-        let ran = run_with("opencode", &all, &job(true), &ledger, |_c| {
+        let ran = run_with("opencode", &all, &job(true), &ledger, None, |_c| {
             m += 1;
             async move { Ok(out(1, half)) }
         })
@@ -779,7 +823,7 @@ mod tests {
         assert_eq!((m, ran.ok, ran.brain.as_str()), (1, false, "oc-cf-glm"));
         // a timeout is never handed on either
         let mut k = 0;
-        let ran = run_with("opencode", &all, &job(true), &ledger, |_c| {
+        let ran = run_with("opencode", &all, &job(true), &ledger, None, |_c| {
             k += 1;
             async move { Err("timed out".to_string()) }
         })
@@ -787,7 +831,7 @@ mod tests {
         .unwrap();
         assert_eq!((k, ran.ok), (1, false));
         // no private-safe brain: a plain error, nothing run
-        assert!(run_with("opencode", &[], &job(true), &ledger, |_c| async { Ok(out(0, "")) }).await.is_err());
+        assert!(run_with("opencode", &[], &job(true), &ledger, None, |_c| async { Ok(out(0, "")) }).await.is_err());
     }
 
     #[test]

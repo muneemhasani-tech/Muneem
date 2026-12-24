@@ -242,7 +242,7 @@ impl Executor {
             let eng = crate::engines::EngineLedger::open(&self.cfg.data_dir, self.cfg.tz_offset_minutes);
             let router = &crate::engines::catalog().router;
             let brains = crate::opencode::order(&self.cfg.opencode_brains, job.private, &eng.stats("code", router), router);
-            match crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, |cmd| self.spawn_wait(cmd)).await {
+            match crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, Some(&reqwest::Client::new()), |cmd| self.spawn_wait(cmd)).await {
                 Err(e) => (Some(e.to_string()), String::new()),
                 Ok(r) => {
                     let why = (!r.ok).then(|| {

@@ -396,7 +396,7 @@ impl Teacher {
             let router = &crate::engines::catalog().router;
             let brains = crate::opencode::order(&self.cfg.opencode_brains, true, &eng.stats("code", router), router);
             let secs = self.cfg.teach_timeout_secs;
-            let ran = crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, |mut cmd| async move {
+            let ran = crate::opencode::run_with(&self.cfg.opencode_bin, &brains, &job, &eng, Some(&reqwest::Client::new()), |mut cmd| async move {
                 cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
                 tokio::time::timeout(std::time::Duration::from_secs(secs), cmd.output())
                     .await

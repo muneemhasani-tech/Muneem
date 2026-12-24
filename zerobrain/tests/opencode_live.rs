@@ -61,7 +61,7 @@ async fn a_busy_brain_hands_on_and_the_next_one_does_the_job() {
         env: vec![],
     };
     let home = d.path().join("home");
-    let ran = run_with(&bin, &[brain("busy", 8793), brain("good", 8794)], &job, &ledger, |mut cmd| {
+    let ran = run_with(&bin, &[brain("busy", 8793), brain("good", 8794)], &job, &ledger, Some(&reqwest::Client::new()), |mut cmd| {
         let home = home.clone();
         async move {
             cmd.env("HOME", &home).env("XDG_CONFIG_HOME", home.join(".config")).env("XDG_DATA_HOME", home.join(".data"));
@@ -79,7 +79,7 @@ async fn a_busy_brain_hands_on_and_the_next_one_does_the_job() {
     assert!(ran.ok, "tried: {:?}", ran.tried);
     assert_eq!(ran.brain, "good");
     assert_eq!(ran.tried[0].0, "busy");
-    assert!(ran.tried[0].1.starts_with("quota"), "{:?}", ran.tried);
+    assert!(ran.tried[0].1.starts_with("quota: HTTP 429 before starting"), "the busy brain is skipped before OpenCode starts: {:?}", ran.tried);
     assert_eq!(ran.outcome.text, "Done: wrote hello.txt.");
     assert!(ran.outcome.tools >= 1);
     assert_eq!(std::fs::read_to_string(ws.join("hello.txt")).unwrap(), "hi from the pretend brain\n");
