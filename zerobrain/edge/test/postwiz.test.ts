@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { d1 } from "./d1";
 import { allMask, captionScreen, mediaMessage, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft } from "../src/postwiz";
 import { captionMessages, cleanCaption, parseCaptions, VOICE_REPLY } from "../src/voice";
+import { CHECKLIST_LINK, CHECKLIST_REPLY, parseIgCommand, triggerWord } from "../src/instagram";
 import { DRAFT_SYSTEM } from "../src/instagram";
 import { cloudRoute } from "../src/extras";
 
@@ -204,5 +205,43 @@ describe("posting by tapping, through the whole Worker", () => {
     tg.length = 0;
     await press("t:w:p:1");
     expect(said()).toMatch(/Send the photo or video again/);
+
+    // a caption that asks people to comment a word, with no reply for it yet: one tap sets up the checklist reply
+    await run({ update_id: id++, message: { message_id: 70, from: { id: 42 }, chat, date: 3, caption: "BUYING A FLAT IN DHAKA? RATED.\nComment FLAT and we'll send you the checklist.", video: { file_id: "VID3", file_size: 6, mime_type: "video/mp4" } } });
+    tg.length = 0;
+    await press("t:w:g:1:m:0");
+    expect(said()).toMatch(/comment FLAT\. Nothing answers FLAT yet/);
+    const offer = sends().find((c) => JSON.stringify(c.body.reply_markup ?? {}).includes("c:/ig checklist FLAT"));
+    expect(offer, "the one-tap checklist reply button").toBeTruthy();
+    tg.length = 0;
+    await press("c:/ig checklist FLAT");
+    expect(DB.raw.prepare("SELECT keyword, reply, link, active FROM ig_rules").all()).toEqual([
+      { keyword: "FLAT", reply: CHECKLIST_REPLY, link: CHECKLIST_LINK, active: 1 },
+    ]);
+    expect(said()).toMatch(/Keyword "FLAT" is on/);
+    // the next post with FLAT doesn't ask again
+    await run({ update_id: id++, message: { message_id: 80, from: { id: 42 }, chat, date: 4, caption: "Again.\nComment FLAT for the checklist.", video: { file_id: "VID4", file_size: 6, mime_type: "video/mp4" } } });
+    tg.length = 0;
+    await press("t:w:g:1:m:0");
+    expect(said()).toMatch(/post card above/);
+    expect(said()).not.toMatch(/Nothing answers FLAT/);
+    expect(outside).toEqual([]);
+  });
+});
+
+describe("trigger word replies (the in-house ManyChat)", () => {
+  it("finds the trigger word in a script or a caption", () => {
+    expect(triggerWord(["Script ... Trigger word: costs."])).toBe("COSTS");
+    expect(triggerWord(["Hook\nComment FLAT and we'll send you the checklist."])).toBe("FLAT");
+    expect(triggerWord(["Leave a comment below."])).toBeNull();
+    expect(triggerWord(["Comment below if you agree"])).toBeNull();
+  });
+  it("/ig checklist WORD saves the checklist reply; a bad word gets help", () => {
+    expect(parseIgCommand("checklist flat")).toEqual({ op: "add", keyword: "FLAT", reply: CHECKLIST_REPLY, link: CHECKLIST_LINK });
+    expect(parseIgCommand("checklist").op).toBe("usage");
+    expect(parseIgCommand("checklist two words!").op).toBe("add");
+    expect(parseIgCommand("checklist !!").op).toBe("usage");
+    expect(CHECKLIST_LINK).toBe("https://mrarealestatebd.com/checklist-gate.html?checklist=flat");
+    expect(`c:/ig checklist ${"A".repeat(20)}`.length).toBeLessThanOrEqual(64);
   });
 });

@@ -399,7 +399,31 @@ export type IgCmd =
   | { op: "usage"; msg: string };
 
 export const IG_USAGE =
-  "Replies on Instagram, Facebook and WhatsApp (/inbox works too):\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send\n/ig ig on, /ig fb on: Instagram or Facebook replies on (ask mode: each reply waits for your Send); /ig ig off, /ig fb off\n/ig ig auto, /ig fb auto: keyword replies go by themselves; /ig ig ask, /ig fb ask: back behind your Send\n/ig wa on, /ig wa off, /ig wa ask, /ig wa auto: the same for WhatsApp\n/ig pause, /ig resume: stop or restart every post and reply";
+  "Replies on Instagram, Facebook and WhatsApp (/inbox works too):\n/ig: status\n/ig rules: your keywords\n/ig add <keyword> | <reply> | <optional link>: e.g. /ig add PRICE | Here is the price list for Bashundhara | https://example.com/prices\n/ig checklist <word>: that word gets a thank-you and MRA's checklist link\n/ig off <keyword>, /ig on <keyword>\n/ig leads: the last 7 days\n/ig drafts: answers waiting for your Send\n/ig ig on, /ig fb on: Instagram or Facebook replies on (ask mode: each reply waits for your Send); /ig ig off, /ig fb off\n/ig ig auto, /ig fb auto: keyword replies go by themselves; /ig ig ask, /ig fb ask: back behind your Send\n/ig wa on, /ig wa off, /ig wa ask, /ig wa auto: the same for WhatsApp\n/ig pause, /ig resume: stop or restart every post and reply";
+
+// The checklist reply (26 Dec 2026): a reel's trigger word ("Comment FLAT") answers with MRA's checklist page, whose
+// short form collects the lead into MRA's Google Form before the checklist opens.
+export const CHECKLIST_LINK = "https://mrarealestatebd.com/checklist-gate.html?checklist=flat";
+export const CHECKLIST_REPLY = "Hi, thanks for your comment. Here is the free checklist from MRA Real Estate:";
+
+/** The trigger word a script or caption asks people to comment: "Trigger word: FLAT", or "Comment FLAT" in capitals. */
+export function triggerWord(texts: string[]): string | null {
+  for (const t of texts) {
+    const m = t.match(/trigger\s*word\s*[:\-]?\s*["'“]?([A-Za-z][A-Za-z0-9]{1,19})\b/i);
+    if (m) return m[1].toUpperCase();
+  }
+  for (const t of texts) {
+    const m = t.match(/\bComment\s+["'“]?([A-Z][A-Z0-9]{1,19})\b/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/** Is there an active reply for this keyword already? */
+export async function hasRule(DB: D1Database, keyword: string): Promise<boolean> {
+  await igSchema(DB);
+  return !!(await DB.prepare("SELECT 1 FROM ig_rules WHERE LOWER(keyword) = LOWER(?) AND active = 1").bind(keyword).first());
+}
 
 export function parseIgCommand(arg: string): IgCmd {
   const t = arg.trim();
@@ -423,6 +447,11 @@ export function parseIgCommand(arg: string): IgCmd {
       if ([...kw].length > 40) return { op: "usage", msg: "Keep the keyword under 40 characters." };
       if (link && !/^https:\/\/\S+$/i.test(link)) return { op: "usage", msg: "The link must start with https:// and have no spaces." };
       return { op: "add", keyword: kw, reply, link: link || null };
+    }
+    case "checklist": {
+      const kw = rest.split(/\s+/)[0] ?? "";
+      if (!/^[A-Za-z][A-Za-z0-9]{1,19}$/.test(kw)) return { op: "usage", msg: "Which word? /ig checklist FLAT" };
+      return { op: "add", keyword: kw.toUpperCase(), reply: CHECKLIST_REPLY, link: CHECKLIST_LINK };
     }
     case "on":
     case "off":

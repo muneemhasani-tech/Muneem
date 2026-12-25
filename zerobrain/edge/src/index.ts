@@ -150,7 +150,7 @@ import { PROPERTY_HELP, costCommand, docsCommand, emiCommand, feeCommand, listin
 import { VIDEO_HELP, editCommand, onVideoDone, onVideoNext, videoKeyOk } from "./video";
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS, SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
 import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
-import { IgDeps, igCommand, igTick, rewriteIgEdit } from "./instagram";
+import { IgDeps, hasRule, igCommand, igTick, rewriteIgEdit, triggerWord } from "./instagram";
 import { waReceive, waVerify } from "./whatsapp";
 import { kvMedia } from "./kvmedia";
 import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
@@ -902,10 +902,10 @@ async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>
   const upd = { message: d.message };
   const outs: Out[] = [];
   const missing: string[] = [];
+  let caps: Partial<Record<CapPlatform, string>> = {};
   if (r.mode === "m") {
     outs.push(await scheduleCommand(deps, scheduleArg(r.when, ps.map((x) => x.code), d.text), upd));
   } else {
-    let caps: Partial<Record<CapPlatform, string>> = {};
     try {
       caps = parseCaptions(await askLLM(env, captionMessages(d.text, ps.map((x) => x.p)), start), ps.map((x) => x.p));
     } catch (e) {
@@ -922,7 +922,14 @@ async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>
   if (made) await kvSet(env, "post_draft", "null");
   const lines = [made ? `📣 ${made} post card${made > 1 ? "s" : ""} above (${r.whenLabel.toLowerCase()}). Read each one, then tap ✅ Approve. Nothing goes out before that.` : "No post was made. The message above says why."];
   if (missing.length) lines.push(`I couldn't write the caption for ${missing.join(", ")}. Send the video again and pick "Use my text" for ${missing.length > 1 ? "those" : "that one"}.`);
-  return okm(`(posting buttons: ${ps.map((x) => x.label).join(", ")}, ${r.mode === "a" ? "MRA captions" : "his text"}, ${r.whenLabel})`, { text: lines.join("\n\n") });
+  // the captions ask people to comment a word: offer the checklist reply for it, once, if none is set up
+  let markup: Out["markup"];
+  const kw = made ? triggerWord([d.text, ...Object.values(caps)]) : null;
+  if (kw && !(await hasRule(env.DB, kw).catch(() => true))) {
+    lines.push(`Your captions ask people to comment ${kw}. Nothing answers ${kw} yet. One tap sets up the reply: "thanks, here is the checklist" with the link to MRA's checklist page, where the form collects the lead.`);
+    markup = kb([[cmdBtn(`🔗 Reply to ${kw} with the checklist`, `/ig checklist ${kw}`)]]);
+  }
+  return okm(`(posting buttons: ${ps.map((x) => x.label).join(", ")}, ${r.mode === "a" ? "MRA captions" : "his text"}, ${r.whenLabel})`, { text: lines.join("\n\n"), markup });
 }
 
 /** /captions <script or idea>: one caption for each platform, in MRA's voice, each in its own message to copy. */
