@@ -65,10 +65,44 @@ describe("MRA's voice", () => {
     expect(sys).toContain("[YOUTUBE]");
     expect(sys).not.toContain("[TIKTOK]");
     expect(sys).toMatch(/ALL CAPS/);
-    expect(sys).toMatch(/Use emoji, exclamation marks/);
+    expect(sys).toMatch(/No emoji, no exclamation marks/);
     expect(sys).not.toMatch(/At most one emoji/);
     expect(sys).toMatch(/Rules can change\. Verify before you pay\./);
     expect(captionMessages("Stamp duty idea", ["facebook"])[1].content).toBe("<<<\nStamp duty idea\n>>>");
+  });
+  it("follows the owner's Caption Rulebook on every caption (26 Dec 2026)", () => {
+    const all = captionMessages("idea", ["facebook", "instagram", "threads", "youtube", "tiktok"])[0].content as string;
+    // method
+    expect(all).toMatch(/Full English, simple words, short sentences, no Banglish/);
+    expect(all).toMatch(/Find the one idea/);
+    expect(all).toMatch(/from the script only\. Add nothing the script does not support/);
+    expect(all).toMatch(/one main keyword phrase[^\n]*one place word[^\n]*first line of every caption/);
+    expect(all).toMatch(/Follow the script's order/);
+    expect(all).toMatch(/8 words or fewer in ALL CAPS, holding the keyword/);
+    expect(all).toMatch(/long-tail phrases a buyer would type/);
+    expect(all).toMatch(/No keyword stuffing/);
+    expect(all).toMatch(/"terms vary"/);
+    expect(all).toMatch(/Every caption on every platform ends with a call to action\. When the script names a trigger word, every caption uses that same word/);
+    expect(all).toMatch(/short loop of about 5 seconds/);
+    // hard rules
+    expect(all).toMatch(/No em dashes/);
+    expect(all).toMatch(/"same road"/);
+    expect(all).toMatch(/Never frame developers negatively[^\n]*read the installment sheet/);
+    expect(all).toMatch(/No tax, stamp duty, fee or legal rate that is not in the owner's text/);
+    expect(all).toMatch(/no guaranteed returns, no price predictions, no price claims beyond the script/);
+    expect(all).toMatch(/does not offer general residential rentals\. Only luxury residential rentals and full building leases/);
+    // platforms
+    expect(all).toMatch(/FACEBOOK: the full structure spelled out in plain sentences[^\n]*opening line states the topic, then the points, then one safety rule, then the call to action/);
+    expect(all).toMatch(/INSTAGRAM:[^\n]*payoff line[^\n]*save it and send it to someone[^\n]*"link in bio" only, never a raw link[^\n]*5 to 7 hashtags in layers: broad topic, local, intent, brand/);
+    expect(all).toMatch(/THREADS: 3 to 5 short conversational lines, under 500 characters\. End with a question, then the call to action\. No hashtags/);
+    expect(all).toMatch(/YOUTUBE: line 1 is the Shorts title, short, keyword first[^\n]*mrarealestatebd\.com[^\n]*about 4 hashtags including #Shorts/);
+    expect(all).toMatch(/TIKTOK: very short[^\n]*surprise as a question only; the video carries the rest[^\n]*"link in bio", never a raw link[^\n]*about 5 hashtags/);
+    expect(all).not.toMatch(/LINKEDIN|\[X\]/);
+  });
+  it("takes out any em dash the writer still adds", () => {
+    expect(cleanCaption("Price checked \u2014 papers checked.")).toBe("Price checked, papers checked.");
+    expect(cleanCaption("3\u20135 lines")).toBe("3\u20135 lines");
+    expect(parseCaptions("[THREADS]\nOne\u2014two", ["threads"])).toEqual({ threads: "One, two" });
   });
   it("reads the writer's answer per platform and cleans each caption", () => {
     const got = parseCaptions("[FACEBOOK]\nBUYING COSTS.\nLine two\n\n[THREADS]\n```\nShort one\n```\n[TIKTOK]\n", ["facebook", "threads", "tiktok"]);
