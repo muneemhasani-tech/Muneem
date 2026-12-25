@@ -94,10 +94,14 @@ describe("MRA's voice", () => {
     // platforms
     expect(all).toMatch(/FACEBOOK: the full structure spelled out in plain sentences[^\n]*opening line states the topic, then the points, then one safety rule, then the call to action/);
     expect(all).toMatch(/INSTAGRAM:[^\n]*payoff line[^\n]*save it and send it to someone[^\n]*"link in bio" only, never a raw link[^\n]*5 to 7 hashtags in layers: broad topic, local, intent, brand/);
-    expect(all).toMatch(/THREADS: 3 to 5 short conversational lines, under 500 characters\. End with a question, then the call to action\. No hashtags/);
+    expect(all).toMatch(/THREADS: 3 to 5 short conversational lines, each on its own line, under 500 characters\. End with a question, then the call to action\. No hashtags/);
     expect(all).toMatch(/YOUTUBE: line 1 is the Shorts title, short, keyword first[^\n]*mrarealestatebd\.com[^\n]*about 4 hashtags including #Shorts/);
     expect(all).toMatch(/TIKTOK: very short[^\n]*surprise as a question only; the video carries the rest[^\n]*"link in bio", never a raw link[^\n]*about 5 hashtags/);
     expect(all).not.toMatch(/LINKEDIN|\[X\]/);
+    // found in the first live test (26 Dec 2026): Instagram dropped the trigger word, questions ended in "."
+    expect(all).toMatch(/INSTAGRAM:[^\n]*still end with the trigger word call to action/);
+    expect(all).toMatch(/A question always ends with a question mark/);
+    expect(all).toMatch(/THREADS: 3 to 5 short conversational lines, each on its own line/);
   });
   it("takes out any em dash the writer still adds", () => {
     expect(cleanCaption("Price checked \u2014 papers checked.")).toBe("Price checked, papers checked.");
