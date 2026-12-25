@@ -150,6 +150,7 @@ import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS, SPATIAL_HELP, SpatialDeps, dist
 import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
 import { IgDeps, igCommand, igTick, rewriteIgEdit } from "./instagram";
 import { waReceive, waVerify } from "./whatsapp";
+import { kvMedia } from "./kvmedia";
 import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
 
 export interface Env {
@@ -205,6 +206,8 @@ export interface Env {
   PUBLIC_URL?: string;
   /** R2 bucket for photos and videos he schedules from Telegram. */
   MEDIA?: R2Bucket;
+  /** Free stand-in for MEDIA when there is no R2 bucket (R2 needs a payment card): Workers KV, see kvmedia.ts. */
+  MEDIA_KV?: KVNamespace;
   TELEGRAM_API_BASE?: string; // tests point this at a mock
   LAPTOP_TIMEOUT_S?: string;
   /** the Mac video worker's own key (desktop/premiere/worker.py); unset = /video/* is off */
@@ -240,6 +243,8 @@ const FALLBACK_RESERVE_MS = 8_000;
 const SECRET_KEYS = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID", "WEBHOOK_SECRET", "EDGE_KEY", "LLM_API_KEY", "BACKUP_LLM_API_KEY", "CALENDAR_ICS_URL", "TEACHER_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "IG_ACCESS_TOKEN", "IG_USER_ID", "FB_PAGE_ID", "FB_PAGE_TOKEN", "THREADS_USER_ID", "THREADS_TOKEN", "LINKEDIN_TOKEN", "LINKEDIN_PERSON_URN", "SOCIAL_KEY", "WA_TOKEN", "WA_PHONE_NUMBER_ID", "WA_APP_SECRET", "WA_VERIFY_TOKEN", "YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN", "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN"] as const;
 export function cleanEnv(env: Env): Env {
   const out: Env = { ...env };
+  // no R2 bucket but a KV namespace: photos and videos he schedules are kept in KV instead (free, no card)
+  if (!out.MEDIA && out.MEDIA_KV) out.MEDIA = kvMedia(out.MEDIA_KV) as unknown as R2Bucket;
   for (const k of SECRET_KEYS) {
     const v = out[k];
     if (typeof v === "string") (out as unknown as Record<string, string>)[k] = v.trim();

@@ -5,6 +5,8 @@ import { d1 } from "./d1";
 import { bodyOf, graphErr, mockFetch, res, type Call } from "./fetchmock";
 import { cloudRoute, parseCloudCommand, tzOffsetMinutes } from "../src/extras";
 import { Budget, refreshToken } from "../src/instagram";
+import { cleanEnv } from "../src/index";
+import { KV_MAX_BYTES, KV_MEDIA_TTL_S, kvMedia } from "../src/kvmedia";
 import {
   AUTO,
   R2_SETUP,
@@ -166,6 +168,35 @@ describe("queueing from Telegram", () => {
     expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([0xff, 0xd8, 0xff, 1, 2, 3]);
     expect((await serveMedia({ MEDIA }, "../etc")).status).toBe(404);
   });
+  it("without R2, the free KV store keeps the video he sends and serves it at the /m/ link (cleanEnv binds it)", async () => {
+    const kv = new Map<string, { v: ArrayBuffer; meta: any; ttl?: number }>();
+    const MEDIA_KV = {
+      put: async (k: string, v: ArrayBuffer, o: any) => void kv.set(k, { v, meta: o?.metadata, ttl: o?.expirationTtl }),
+      getWithMetadata: async (k: string) => (kv.has(k) ? { value: kv.get(k)!.v, metadata: kv.get(k)!.meta } : { value: null, metadata: null }),
+      delete: async (k: string) => void kv.delete(k),
+    } as any;
+    const env = cleanEnv({ ...(ENV as any), MEDIA_KV }) as any;
+    expect(env.MEDIA).toBeTruthy();
+    const update = { message: { caption: "/schedule now fb Buying costs", video: { file_id: "V1", file_size: 6, mime_type: "video/mp4", file_name: "set3.mp4" } } };
+    const out = await scheduleCommand({ ...deps(), env }, "now fb Buying costs", update);
+    expect(out.text).not.toContain(R2_SETUP);
+    const m = await DB.prepare("SELECT r2_key, kind FROM sched_media").first();
+    expect(m.kind).toBe("video");
+    const stored = kv.get(`sched/${m.r2_key}`)!;
+    expect(stored.ttl).toBe(KV_MEDIA_TTL_S);
+    const r = await serveMedia(env, m.r2_key);
+    expect(r.headers.get("content-type")).toBe("video/mp4");
+    expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([0xff, 0xd8, 0xff, 1, 2, 3]);
+    // an R2 bucket, when there is one, is used instead
+    expect(cleanEnv({ ...(ENV as any), MEDIA, MEDIA_KV }).MEDIA).toBe(MEDIA);
+  });
+
+  it("the KV store refuses a file over KV's 25 MiB limit instead of storing part of it", async () => {
+    const store = kvMedia({ put: async () => {}, getWithMetadata: async () => ({ value: null }), delete: async () => {} } as any);
+    await expect(store.put("k", new Uint8Array(KV_MAX_BYTES + 1))).rejects.toThrow("too big");
+    expect(await store.get("k")).toBeNull();
+  });
+
   it("adds the other photos of an album to the post", async () => {
     const first = { message: { media_group_id: "G1", date: T0 / 1000, caption: "/schedule tomorrow 9am ig Two views", photo: [{ file_id: "a" }] } };
     await scheduleCommand(deps({ MEDIA }), "tomorrow 9am ig Two views", first);

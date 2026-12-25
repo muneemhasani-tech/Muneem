@@ -120,7 +120,7 @@ export function missingLine(p: Platform, env: SchedEnv): string | null {
   return `${NAMES[p]} needs ${miss.map(([k]) => k).join(" and ")}: in zerobrain/edge run npx wrangler secret put ${miss[0][0]} -c wrangler.live.toml (${miss[0][1]})${miss.length > 1 ? `, and the same for ${miss[1][0]} (${miss[1][1]})` : ""}.`;
 }
 export const R2_SETUP =
-  "Photos and videos sent here need the R2 bucket: create one in Cloudflare (R2 > Create bucket), uncomment the MEDIA binding in zerobrain/edge/wrangler.live.toml and deploy. Or put a public image or video link on its own line instead.";
+  "Photos and videos sent here need a place to keep them: the MEDIA_KV store (free) or an R2 bucket, bound in zerobrain/edge/wrangler.live.toml and deployed. Or put a public image or video link on its own line instead.";
 
 // ---------- reading /schedule (pure) ----------
 

@@ -40,7 +40,11 @@ SWEEP_AFTER_S = "60"
 #   SOCIAL_KEY (optional)                encrypts refreshed tokens in D1; WEBHOOK_SECRET is used when it is not set
 # Optional vars: PUBLIC_URL (this Worker's https address, for media links; learned from Telegram's calls otherwise),
 # IG_DIGEST_HOUR (daily lead digest, default 20), IG_DISCLOSURE, META_GRAPH_VERSION (default v25.0), LINKEDIN_VERSION.
-# Photos and videos sent from Telegram for /schedule are kept in R2. Create a bucket, then uncomment:
+# Photos and videos sent from Telegram for /schedule are kept in Workers KV (free, no payment card; up to 25 MiB a file).
+[[kv_namespaces]]
+binding = "MEDIA_KV"
+id = "5b7442e95c3d4898b464363ef2c05775"
+# An R2 bucket is used instead when bound (R2 needs a payment card on the account). To use one, uncomment:
 # [[r2_buckets]]
 # binding = "MEDIA"
 # bucket_name = "zerobrain-media-live"
