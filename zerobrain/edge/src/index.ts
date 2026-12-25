@@ -16,6 +16,8 @@ import { investCommand, visitsCommand } from "./realtor";
 import { isLandDocCaption, landDocKind, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
 import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } from "./plotfile";
 import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
+import { DRAFT_TTL_MS, allMask, mediaMessage, picked, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft, type WizResult } from "./postwiz";
+import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./voice";
 import { parseLearnCommand } from "./learn";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
@@ -586,6 +588,14 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
     // /schedule may carry the photo or video itself, so it gets the whole update
     if (cr.kind === "cloud" && cr.cmd.op === "schedule") return okm(inc.text, await scheduleCommand(schedDeps(env), cr.cmd.arg, body, inc.edited));
     if (cr.kind === "cloud" && cr.cmd.op === "tap") return tapAnswer(env, cr.cmd.arg, inc, body, updateId, start, okm);
+    if (cr.kind === "cloud" && cr.cmd.op === "captions") return okm(inc.text || "/captions", await captionsCommand(env, cr.cmd.arg, start));
+    if (cr.kind === "video") {
+      // a video he sends opens the posting buttons (postwiz.ts); nothing is posted until he approves each card
+      const d: Draft = { kind: "video", message: mediaMessage(body?.message), text: inc.text.trim(), mask: 0, at: now() };
+      await kvSet(env, "post_draft", JSON.stringify(d));
+      const s = platformsScreen(d, 0) as Extract<WizResult, { kind: "screen" }>;
+      return okm(`(sent a video) ${inc.text}`.trim(), { text: s.text, markup: s.markup });
+    }
     if (cr.kind === "cloud") return okm(inc.text, await cloudCommand(env, cr.cmd, inc, updateId));
     if (cr.kind === "learn") return okm(inc.text, await learnCommand(env, cr.cmd, inc));
     if (cr.kind === "feedback") return onFeedbackTap(env, cr.up, cr.id, inc, body);
@@ -599,7 +609,14 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
     if (!inc.text.trim() && f && !inc.edited) {
       await kvSet(env, "tap_file", JSON.stringify({ kind: cr.kind, f }));
       const s = fileButtons(cr.kind === "photo" ? "photo" : "document");
-      return okm(`(sent ${cr.kind === "photo" ? "a photo" : "a file"})`, { text: s.kind === "screen" ? s.text : "", markup: s.kind === "screen" ? s.markup : undefined });
+      let markup = s.kind === "screen" ? s.markup : undefined;
+      if (cr.kind === "photo") {
+        // a photo can also be posted: "Post it" opens the same buttons as a video
+        const d: Draft = { kind: "photo", message: mediaMessage(body?.message), text: "", mask: 0, at: now() };
+        await kvSet(env, "post_draft", JSON.stringify(d));
+        markup = { inline_keyboard: [[{ text: "📣 Post it", callback_data: "t:w:p:0" }], ...(((markup as any)?.inline_keyboard as unknown[]) ?? [])] };
+      }
+      return okm(`(sent ${cr.kind === "photo" ? "a photo" : "a file"})`, { text: s.kind === "screen" ? s.text : "", markup });
     }
     const what = cr.kind === "photo" ? "a photo" : `a file (${f?.name ?? "document"})`;
     const text = await fileAnswer(env, cr.kind, f, inc.text, start);
@@ -814,12 +831,123 @@ async function keepPlot(env: Env, caption: string, answer: string): Promise<stri
 
 const plotDeps = (env: Env): PlotDeps => ({ kvGet: (k) => kvGet(env, k), kvSet: (k, v) => kvSet(env, k, v), now });
 
+/** Shows a screen in place of the message he tapped (true), so the chat stays short; false when there is none. */
+async function editTapped(env: Env, inc: Incoming, body: any, updateId: number, text: string, markup: any): Promise<boolean> {
+  const msg = body?.callback_query?.message;
+  if (!inc.callback || !msg?.message_id) return false;
+  await tgAnswerCallback(env, inc.callback, "");
+  const base = { chat_id: msg.chat?.id, message_id: msg.message_id, reply_markup: lookMarkup(markup), disable_web_page_preview: true };
+  let res = await tgCall(env, "editMessageText", { ...base, text: look(text), parse_mode: "HTML" });
+  if (res.status === 400) res = await tgCall(env, "editMessageText", { ...base, text: plainLook(text) });
+  if (!res.ok) return false;
+  await logCloudReply(env, updateId, inc.text, text.slice(0, 1500));
+  return true;
+}
+
+const POST_HOW = [
+  "📣 To post, send me the video or the photo right here, with your text or idea as its caption (or none).",
+  "",
+  "Then tap:",
+  "1. Where: Facebook, Instagram, Threads, YouTube, TikTok, or all of them",
+  "2. Your text as it is, or captions I write for each platform in MRA's voice",
+  "3. When",
+  "",
+  "Each post then waits for your ✅ Approve tap. Nothing goes out before that.",
+].join("\n");
+
+const CAP_NAMES: Record<CapPlatform, string> = { facebook: "Facebook", instagram: "Instagram", threads: "Threads", youtube: "YouTube", tiktok: "TikTok" };
+
+/** A tap in the posting flow (postwiz.ts), or text he typed for it. The last tap makes the usual post cards:
+ *  each still waits for its ✅ Approve tap, and test mode still keeps it private. */
+async function wizAnswer(env: Env, data: string, inc: Incoming, body: any, updateId: number, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
+  const raw = await kvGet(env, "post_draft");
+  const d = raw ? (JSON.parse(raw) as Draft | null) : null;
+  if (!d || now() - d.at > DRAFT_TTL_MS) {
+    if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
+    return okm(inc.text, { text: "Send the photo or video again, then tap where it should go." });
+  }
+  const typed = data.match(/^(cap|idea)\s+([\s\S]+)$/);
+  if (typed) {
+    d.text = typed[2].trim().slice(0, 4000);
+    await kvSet(env, "post_draft", JSON.stringify(d));
+    const s = whenScreen(d, d.mask, typed[1] === "idea" ? "a" : "m") as Extract<WizResult, { kind: "screen" }>;
+    return okm(typed[1] === "idea" ? "(typed an idea for the post)" : "(typed the post caption)", { text: s.text, markup: s.markup });
+  }
+  const mk = data.match(/^[pcng]:(\d+)/);
+  if (mk) {
+    d.mask = Number(mk[1]) & allMask(d); // a caption typed next carries on with these platforms
+    await kvSet(env, "post_draft", JSON.stringify(d));
+  }
+  const r = wizScreen(data, d);
+  switch (r.kind) {
+    case "cancel": {
+      await kvSet(env, "post_draft", "null");
+      const text = "Cancelled. Nothing was posted.";
+      return (await editTapped(env, inc, body, updateId, text, undefined)) || okm(inc.text, { text });
+    }
+    case "screen":
+      return (await editTapped(env, inc, body, updateId, r.text, r.markup)) || okm(inc.text, { text: r.text, markup: r.markup });
+    case "prompt":
+      if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
+      return okm(inc.text, { text: PROMPTS[r.which].text, markup: promptMarkup(r.which) });
+    case "go":
+      return wizPost(env, d, r, inc, start, okm);
+  }
+}
+
+async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>, inc: Incoming, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
+  if (inc.callback) await tgAnswerCallback(env, inc.callback, r.mode === "a" ? "Writing the captions…" : "Making the post cards…");
+  const ps = picked(r.mask);
+  const deps = schedDeps(env);
+  const upd = { message: d.message };
+  const outs: Out[] = [];
+  const missing: string[] = [];
+  if (r.mode === "m") {
+    outs.push(await scheduleCommand(deps, scheduleArg(r.when, ps.map((x) => x.code), d.text), upd));
+  } else {
+    let caps: Partial<Record<CapPlatform, string>> = {};
+    try {
+      caps = parseCaptions(await askLLM(env, captionMessages(d.text, ps.map((x) => x.p)), start), ps.map((x) => x.p));
+    } catch (e) {
+      console.log("captions failed", String(e).slice(0, 160));
+    }
+    for (const x of ps) {
+      const c = caps[x.p];
+      if (!c) missing.push(x.label);
+      else outs.push(await scheduleCommand(deps, scheduleArg(r.when, [x.code], c), upd));
+    }
+  }
+  for (const o of outs) await tgSend(env, o.text, o.markup);
+  const made = outs.filter((o) => !/^Not queued/.test(o.text)).length;
+  if (made) await kvSet(env, "post_draft", "null");
+  const lines = [made ? `📣 ${made} post card${made > 1 ? "s" : ""} above (${r.whenLabel.toLowerCase()}). Read each one, then tap ✅ Approve. Nothing goes out before that.` : "No post was made. The message above says why."];
+  if (missing.length) lines.push(`I couldn't write the caption for ${missing.join(", ")}. Send the video again and pick "Use my text" for ${missing.length > 1 ? "those" : "that one"}.`);
+  return okm(`(posting buttons: ${ps.map((x) => x.label).join(", ")}, ${r.mode === "a" ? "MRA captions" : "his text"}, ${r.whenLabel})`, { text: lines.join("\n\n") });
+}
+
+/** /captions <script or idea>: one caption for each platform, in MRA's voice, each in its own message to copy. */
+async function captionsCommand(env: Env, arg: string, start: number): Promise<Out> {
+  const idea = arg.trim();
+  if (!idea) return { text: PROMPTS.captions.text, markup: promptMarkup("captions") };
+  let caps: Partial<Record<CapPlatform, string>> = {};
+  try {
+    caps = parseCaptions(await askLLM(env, captionMessages(idea, CAP_ORDER), start), CAP_ORDER);
+  } catch (e) {
+    console.log("captions failed", String(e).slice(0, 160));
+  }
+  const got = CAP_ORDER.filter((p) => caps[p]);
+  if (!got.length) return { text: "I couldn't write the captions just now. Try again in a minute." };
+  for (const p of got) await tgSend(env, `${CAP_NAMES[p]}:\n\n${caps[p]}`);
+  return { text: `✍️ ${got.length} captions above, in MRA's voice. Check every line before you use one.\n\nTo post one: send the video, tap where it goes, then "✏️ Type new text" and paste the caption.` };
+}
+
 /** A tap in the button menu (tapmenu.ts). Screens replace the message that was tapped, so the chat stays short;
  *  a finished job runs its command and adds next-step, Back and Home buttons under the answer. */
 async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, updateId: number, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
   const wait = JSON.parse((await kvGet(env, "tap_wait")) || "null") as { job: string; picks: Pick[] } | null;
   const held = JSON.parse((await kvGet(env, "tap_typed")) || "null") as { job: string; typed: Typed } | null;
   let data = arg.trim();
+  if (data.startsWith("w:")) return wizAnswer(env, data.slice(2), inc, body, updateId, start, okm);
   let typed: Typed = held?.typed ?? {};
   const typedVal = data.match(/^typed\s+([\s\S]+)$/)?.[1];
   if (typedVal !== undefined) {
@@ -1195,6 +1323,10 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return igCommand(igDeps(env), cmd.arg, inc.edited);
     case "queue":
       return queueCommand(schedDeps(env), cmd.arg);
+    case "captions":
+      return captionsCommand(env, cmd.arg, now());
+    case "posthow":
+      return { text: POST_HOW };
     case "place":
       return placeCommand(spatialDeps(env), cmd.arg);
     case "distance":

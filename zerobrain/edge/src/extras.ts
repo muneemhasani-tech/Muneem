@@ -175,6 +175,8 @@ export type CloudCmd =
   /** the post queue (scheduler.ts): schedule a post, list and change the queue */
   | { op: "schedule"; arg: string }
   | { op: "queue"; arg: string }
+  | { op: "captions"; arg: string }
+  | { op: "posthow" }
   /** places, maps and 3D tours (spatial.ts) */
   | { op: "place"; arg: string }
   | { op: "distance"; arg: string }
@@ -256,6 +258,11 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "schedule", arg };
     case "queue":
       return { op: "queue", arg };
+    case "captions":
+    case "caption":
+      return { op: "captions", arg };
+    case "post":
+      return { op: "posthow" };
     case "place":
     case "area":
       return { op: "place", arg };
@@ -329,7 +336,8 @@ export type CloudRoute =
   | { kind: "learn"; cmd: LearnCmd }
   | { kind: "feedback"; up: boolean; id: number }
   | { kind: "photo" }
-  | { kind: "doc" };
+  | { kind: "doc" }
+  | { kind: "video" };
 
 /** A typed or tapped command the cloud runs itself: its own commands and the learning commands. */
 export function cloudCommandOf(text: string): CloudRoute | null {
@@ -355,6 +363,9 @@ export function cloudRoute(inc: Incoming): CloudRoute | null {
   }
   // a photo or video sent with /schedule as its caption is a post for the queue, not a question about the picture
   if ((inc.media === "photo" || inc.media === "video" || inc.media === "document") && /^\/schedule(?:@\S+)?(?:\s|$)/i.test(inc.text)) return cloudCommandOf(inc.text);
+  // a video he sends (no command in its caption) opens the posting buttons; "notes" recordings and other
+  // /commands go on to the laptop as before
+  if (inc.media === "video" && !inc.edited && !/^\s*\//.test(inc.text) && !/^\s*notes\b/i.test(inc.text)) return { kind: "video" };
   if (inc.media === "photo") return { kind: "photo" };
   if (inc.media === "document") return { kind: "doc" };
   if (inc.media) return null;

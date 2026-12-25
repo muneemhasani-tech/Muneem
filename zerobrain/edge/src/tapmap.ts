@@ -112,10 +112,23 @@ export const JOBS: Job[] = [
   { id: "resume", label: "Start again", does: "Carry on after a stop", where: "laptop", command: "/resume" },
 
   // ---- social
-  { id: "ig", label: "Instagram replies", does: "Auto-replies, leads and drafts", where: "cloud", command: "/ig", next: ["ig_leads"] },
-  { id: "ig_leads", label: "Instagram leads", does: "People who asked about a property", where: "cloud", command: "/ig leads" },
-  { id: "queue", label: "Post queue", does: "Posts waiting to go out", where: "cloud", command: "/queue" },
-  { id: "post_new", label: "Schedule a post", does: "Send a photo, then pick where and when", where: "cloud", command: "/schedule {when} {where}", steps: [{ key: "where", ask: "Where?", chips: [["Instagram", "ig"], ["Facebook", "fb"], ["LinkedIn", "li"], ["All", "all"]] }, { key: "when", ask: "When?", chips: [["Now", "now"], ["Today 8 PM", "today 20:00"], ["Tomorrow 10 AM", "tomorrow 10:00"]], other: true }] },
+  // Posting starts from the video or photo itself (postwiz.ts): he sends it, then taps where, which words and when.
+  // Each platform has its own button; a chip's value is the whole command it runs. Settings that make something go
+  // out without his tap (auto replies, test mode off) ask "sure?" first.
+  { id: "post_new", label: "Post a video or photo", does: "How to post: send it here, then tap where and when", where: "cloud", command: "/post" },
+  { id: "captions", label: "Write captions", does: "Captions for each platform in MRA's voice", where: "cloud", command: "/captions", prompt: "captions" },
+  { id: "queue", label: "Waiting posts", does: "Posts waiting for your OK or their time", where: "cloud", command: "/queue" },
+  { id: "p_fb", label: "Facebook", does: "Facebook replies and posting", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "Facebook. Replies to comments and messages:", chips: [["Ask me first", "/ig fb on"], ["Off", "/ig fb off"], ["Is it connected?", "/queue check"]] }], next: ["auto_replies", "post_new"] },
+  { id: "p_ig", label: "Instagram", does: "Instagram replies and posting", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "Instagram. Replies to comments and messages:", chips: [["Ask me first", "/ig ig on"], ["Off", "/ig ig off"], ["Is it connected?", "/queue check"]] }], next: ["auto_replies", "ig_leads"] },
+  { id: "p_th", label: "Threads", does: "Threads posting", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "Threads. To post, send me the video or photo. Check:", chips: [["Is it connected?", "/queue check"], ["Waiting posts", "/queue"]] }], next: ["post_new"] },
+  { id: "p_yt", label: "YouTube", does: "YouTube uploads and who can see them", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "YouTube. New videos go up as:", chips: [["Private", "/queue youtube private"], ["Unlisted", "/queue youtube unlisted"], ["Public", "/queue youtube public"], ["Is it connected?", "/queue check"]] }], next: ["post_new"] },
+  { id: "p_tt", label: "TikTok", does: "TikTok drafts", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "TikTok. Videos go to your TikTok inbox as drafts; you post them in the app. Check:", chips: [["Is it connected?", "/queue check"], ["Waiting posts", "/queue"]] }], next: ["post_new"] },
+  { id: "p_wa", label: "WhatsApp", does: "WhatsApp replies", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "WhatsApp. Replies to messages:", chips: [["Ask me first", "/ig wa on"], ["Off", "/ig wa off"], ["How many are left?", "/ig"]] }], next: ["auto_replies"] },
+  { id: "p_all", label: "All platforms", does: "Check, test mode, stop and start", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "All platforms:", chips: [["Check connections", "/queue check"], ["Waiting posts", "/queue"], ["Test mode on", "/queue test on"], ["Is test mode on?", "/queue test"], ["Stop everything", "/ig pause"], ["Start again", "/ig resume"]] }], next: ["test_off", "auto_replies"] },
+  { id: "test_off", label: "Post for real", does: "Turn test mode off: approved posts go public", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "Turn test mode off? Posts you approve from now on go out publicly.", chips: [["Yes, post for real", "/queue test off"], ["No, keep testing", "/queue test"]] }] },
+  { id: "auto_replies", label: "Auto replies", does: "Keyword replies go out without your tap", where: "cloud", command: "/ig {ch} {ok}", steps: [{ key: "ch", ask: "Auto replies where?", chips: [["Instagram", "ig"], ["Facebook", "fb"], ["WhatsApp", "wa"]] }, { key: "ok", ask: "Keyword replies would go out by themselves, with exactly your words. AI drafts still wait for your tap. Sure?", chips: [["Yes, auto", "auto"], ["No, ask me first", "on"]] }] },
+  { id: "ig", label: "Replies overview", does: "Each channel's replies, keywords and drafts", where: "cloud", command: "/ig", next: ["ig_leads"] },
+  { id: "ig_leads", label: "Leads", does: "People who asked about a property", where: "cloud", command: "/ig leads" },
   { id: "posts", label: "Post ideas", does: "Post drafts in your voice", where: "laptop", command: "write 3 posts" },
   { id: "edit", label: "Video edits", does: "Premiere edits on the Mac", where: "mac", command: "/edit" },
 
@@ -155,8 +168,8 @@ export const JOBS: Job[] = [
 export const AREAS_HOME: Area[] = [
   { id: "day", symbol: "📅", label: "My day", intro: "Your day. Tap one.", groups: [{ title: "Calendar", jobs: ["today", "tomorrow", "week"] }, { title: "Reminders", jobs: ["reminders", "remind_new"] }, { title: "Brief", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
   { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "Money", jobs: ["cost", "emi", "invest", "yield", "rate", "fee"] }, { title: "Land", jobs: ["landcheck", "plot", "docs", "units"] }, { title: "Selling", jobs: ["listing", "visits", "place", "pins", "tour"] }] },
-  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume"] }] },
-  { id: "social", symbol: "📣", label: "Social", intro: "Social media. Tap one.", groups: [{ title: "Posts", jobs: ["post_new", "queue", "posts"] }, { title: "Instagram", jobs: ["ig", "ig_leads"] }, { title: "Video", jobs: ["edit"] }] },
+  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "edit"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume"] }] },
+  { id: "social", symbol: "📣", label: "Social", intro: "Social media. To post, just send me the video or photo. Or tap a platform.", groups: [{ title: "Posts", jobs: ["post_new", "captions", "queue"] }, { title: "Platforms", jobs: ["p_fb", "p_ig", "p_th", "p_yt", "p_tt", "p_wa", "p_all"] }, { title: "Replies", jobs: ["ig", "ig_leads", "auto_replies", "test_off"] }, { title: "More", jobs: ["posts"] }] },
   { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "Hiring", jobs: ["hire", "hire_new", "hire_digest"] }] },
   { id: "memory", symbol: "🧠", label: "Memory", intro: "What I remember. Tap one.", groups: [{ title: "Notes", jobs: ["find", "memory", "remember", "forget", "ventures", "tidy"] }, { title: "Learning", jobs: ["good", "bad", "fix", "learn", "learn_undo", "eval"] }] },
   { id: "meetings", symbol: "🎙", label: "Meetings", intro: "Meetings. Tap one.", groups: [{ title: "Meetings", jobs: ["meetings", "notes_how", "recording"] }] },

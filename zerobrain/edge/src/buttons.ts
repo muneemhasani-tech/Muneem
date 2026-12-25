@@ -102,7 +102,7 @@ export const PROPERTY_KEYBOARD = kb([
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -127,6 +127,9 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   remember: { text: "What should I remember? Reply here.", command: "/remember", placeholder: "Karim's budget is 1.2cr" },
   forget: { text: "Which fact should I forget? Reply with its name. Memory > What you know about me shows the names.", command: "/forget", placeholder: "karim budget" },
   listing: { text: "Reply with the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing", command: "/listing", placeholder: "3 bed, Block D, 1,650 sqft, 1.4cr" },
+  postcaption: { text: "Type the caption for your post. Reply here.", command: "/tap w:cap", placeholder: "BUYING COSTS. RATED BY SURPRISE." },
+  postidea: { text: "Type your idea, or paste the script. I'll write a caption for each platform in MRA's voice. Reply here.", command: "/tap w:idea", placeholder: "Stamp duty, registration and mutation: the costs buyers forget" },
+  captions: { text: "Paste the script or the idea. I'll write captions for Facebook, Instagram, Threads, YouTube and TikTok in MRA's voice. Reply here.", command: "/captions", placeholder: "Stamp duty, registration and mutation: the costs buyers forget" },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;

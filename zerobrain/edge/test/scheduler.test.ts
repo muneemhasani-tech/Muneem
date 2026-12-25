@@ -230,7 +230,11 @@ describe("queueing from Telegram", () => {
     expect(cloudRoute(inc({ media: "photo", text: "/schedule now ig Hi" }))).toEqual({ kind: "cloud", cmd: { op: "schedule", arg: "now ig Hi" } });
     expect(cloudRoute(inc({ media: "video", text: "/schedule now ig Tour" }))).toEqual({ kind: "cloud", cmd: { op: "schedule", arg: "now ig Tour" } });
     expect(cloudRoute(inc({ media: "photo", text: "what is this?" }))).toEqual({ kind: "photo" });
-    expect(cloudRoute(inc({ media: "video", text: "" }))).toBeNull();
+    // since 25 Dec 2026 a video with no command opens the posting buttons in the cloud (postwiz.ts); "notes"
+    // recordings and other commands still go to the laptop
+    expect(cloudRoute(inc({ media: "video", text: "" }))).toEqual({ kind: "video" });
+    expect(cloudRoute(inc({ media: "video", text: "notes" }))).toBeNull();
+    expect(cloudRoute(inc({ media: "video", text: "/edit tighten" }))).toBeNull();
     expect(cloudRoute(inc({ callback: "1", text: "c:/queue now 4" }))).toEqual({ kind: "cloud", cmd: { op: "queue", arg: "now 4" } });
   });
   it("/queue lists with buttons; Move offers times and moves; Delete stops it going out", async () => {

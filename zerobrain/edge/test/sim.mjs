@@ -270,6 +270,19 @@ await hook(msg("🏠 Property")); f = await settleFull();
 check("an area button opens its jobs as buttons", f.length === 1 && f[0].text.includes("Property. Tap one.") && btns(f[0]).includes("t:j:cost") && btns(f[0]).includes("t:h"), JSON.stringify(f).slice(0, 300));
 await tap("t:s:cost:0.2"); f = await settleFull();
 check("a job's last button runs it, with next-step and Home buttons", f.some((m) => m.text.includes("৳") && btns(m).includes("t:h")), JSON.stringify(f).slice(0, 300));
+// posting by tapping: Social shows one button per platform; a video opens where/which words/when; cancel posts nothing
+await hook(msg("📣 Social")); f = await settleFull();
+check("Social shows a button for each platform", f.some((m) => m.text.includes("To post, just send me the video or photo") && ["t:j:p_fb", "t:j:p_ig", "t:j:p_th", "t:j:p_yt", "t:j:p_tt", "t:j:p_wa", "t:j:p_all"].every((d) => btns(m).includes(d))), JSON.stringify(f).slice(0, 400));
+await tap("t:j:p_yt"); f = await settleFull();
+check("a platform button asks with chips (YouTube: who can see new videos)", f.some((m) => m.text.includes("New videos go up as") && btns(m).includes("t:s:p_yt:0")), JSON.stringify(f).slice(0, 300));
+await tap("t:j:test_off"); f = await settleFull();
+check("turning test mode off asks 'sure?' first", f.some((m) => m.text.includes("Posts you approve from now on go out publicly") && btns(m).includes("t:s:test_off:1")), JSON.stringify(f).slice(0, 300));
+await hook({ update_id: ++id, message: { message_id: 9001, from: { id: 42 }, chat: { id: 42, type: "private" }, date: 1, caption: "Sim video ZZWIZ", video: { file_id: "SIMV", file_size: 6, mime_type: "video/mp4" } } }); f = await settleFull();
+check("a video he sends opens the posting buttons", f.some((m) => m.text.includes("Where should this video go?") && btns(m).includes("t:w:p:1")), JSON.stringify(f).slice(0, 300));
+await tap("t:w:p:9"); f = await settleFull();
+check("ticking platforms shows what is picked", f.some((m) => m.text.includes("Picked: Facebook, YouTube") && btns(m).includes("t:w:c:9")), JSON.stringify(f).slice(0, 300));
+await tap("t:w:x"); f = await settleFull();
+check("Cancel posts nothing", f.some((m) => m.text.includes("Cancelled. Nothing was posted.")), JSON.stringify(f).slice(0, 300));
 // guardrail: a scheduled post waits for his Approve tap; /queue check posts nothing; pause and resume
 await hook(msg("/schedule tomorrow 9am x Sim post ZZGUARD")); f = await settleFull();
 check("/schedule holds the post until Approve", f.length === 1 && f[0].text.includes("Nothing goes out until you tap ✅ Approve") && btns(f[0])[0]?.startsWith("c:/queue ok "), JSON.stringify(f).slice(0, 300));
