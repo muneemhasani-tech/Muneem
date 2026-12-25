@@ -7,32 +7,73 @@ import unicodedata
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
-PHONE = re.compile(r"(?<!\d)(?:\+?88)?[\s-]?(01[3-9][\s-]?\d{2}[\s-]?\d{6})(?!\d)")
-PRICE = re.compile(r"(?:৳|tk\.?|bdt|taka)\s*(\d[\d,]*(?:\.\d+)?)\s*(crore|cr|lakh|lac|lakhs|কোটি|লাখ|লক্ষ|k)?|(\d[\d,]*(?:\.\d+)?)\s*(crore|cr|lakh|lac|lakhs|কোটি|লাখ|লক্ষ)(?:\b|\s|$)|([\d,]{6,})\s*(?:tk|bdt|taka)", re.I)
+# 01XXXXXXXXX with +88 / +880 / 0088 in front or not, and any spaces or dashes between digits ("01X00 00 0000", "+880 1X00-000000")
+PHONE = re.compile(r"(?<!\d)(?:(?:\+|00)?88[\s-]?)?(0[\s-]?1[3-9](?:[\s-]?\d){8})(?!\d)")
+PRICE = re.compile(r"(?:৳|tk\.?|bdt|taka)\s*(\d[\d,]*(?:\.\d+)?)\s*(crore|cr|lakh|lac|lakhs|কোটি|লাখ|লক্ষ|k)?|(\d[\d,]*(?:\.\d+)?)\s*(crore|core|koti|cr|lakh|lac|lakhs|কোটি|কটি|লাখ|লক্ষ)(?:\b|\s|$)|([\d,]{6,})\s*(?:tk|bdt|taka)", re.I)
 SIZE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:sq\.?\s?-?ft|sqft|sft|square\s*feet)", re.I)
 BEDS = re.compile(r"(\d{1,2})\s*(?:bed(?:room)?s?|br\b)", re.I)
 BATHS = re.compile(r"(\d{1,2})\s*(?:bath(?:room)?s?)", re.I)
-MULT = {"crore": 1e7, "cr": 1e7, "lakh": 1e5, "lakhs": 1e5, "lac": 1e5, "k": 1e3, "কোটি": 1e7, "লাখ": 1e5, "লক্ষ": 1e5}
+MULT = {"core": 1e7, "koti": 1e7, "কটি": 1e7, "crore": 1e7, "cr": 1e7, "lakh": 1e5, "lakhs": 1e5, "lac": 1e5, "k": 1e3, "কোটি": 1e7, "লাখ": 1e5, "লক্ষ": 1e5}
 BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
 
+# Bangla number words, read only right before লাখ/লক্ষ/কোটি ("সাড়ে দশ লাখ" = 10.5 lakh, "এক কোটি" = 1 crore)
+BN_WORDS = {"এক": 1, "দুই": 2, "তিন": 3, "চার": 4, "পাঁচ": 5, "ছয়": 6, "ছয়": 6, "সাত": 7, "আট": 8, "নয়": 9, "নয়": 9, "দশ": 10,
+            "এগারো": 11, "বারো": 12, "তেরো": 13, "চৌদ্দ": 14, "পনেরো": 15, "ষোল": 16, "সতেরো": 17, "আঠারো": 18, "উনিশ": 19, "বিশ": 20}
+BN_HALF = {"দেড়": 1.5, "দেড়": 1.5, "আড়াই": 2.5, "আড়াই": 2.5}
+_BN_UNIT = r"(?=\s*(?:লাখ|লক্ষ|কোটি|কটি))"
+
+
+def _bn_words(t: str) -> str:
+    t = re.sub(rf"(?:{'|'.join(BN_HALF)}){_BN_UNIT}", lambda m: str(BN_HALF[m.group(0)]), t)
+    words = "|".join(sorted(BN_WORDS, key=len, reverse=True))
+    return re.sub(rf"(সা(?:ড়|ড়)ে\s*)?({words}|\d+){_BN_UNIT}",
+                  lambda m: f"{(BN_WORDS.get(m.group(2)) or int(m.group(2))) + (0.5 if m.group(1) else 0):g}", t)
+
+
 def norm(text: str) -> str:
-    """Facebook 'bold' letters (𝟐𝟒𝟐𝟎 𝐒𝐅𝐓) and Bangla digits (২৪২০) become plain 2420 SFT."""
-    return unicodedata.normalize("NFKC", text or "").translate(BN_DIGITS)
+    """Facebook 'bold' letters (𝟐𝟒𝟐𝟎 𝐒𝐅𝐓) and Bangla digits (২৪২০) become plain 2420 SFT; "1. 85 cr" (a stray space after
+    the decimal point) becomes 1.85 cr."""
+    t = _bn_words(unicodedata.normalize("NFKC", text or "").translate(BN_DIGITS))
+    return re.sub(r"(?<![\d.])(\d{1,3})\.\s+(\d{1,2})(?=\s*(?:crore|core|koti|cr\b|কোটি|কটি|lakh|lac|লাখ|লক্ষ))", r"\1.\2", t, flags=re.I)
 
 
 def clean_phone(s: str) -> str:
     m = PHONE.search(s or "")
-    return "0" + re.sub(r"[\s-]", "", m.group(1))[1:] if m else ""
+    return re.sub(r"[\s-]", "", m.group(1)) if m else ""
 
 
-CR_LAKH = re.compile(r"(\d+(?:\.\d+)?)\s*(?:crore|cr|কোটি)\s*(\d+(?:\.\d+)?)\s*(?:lakh|lac|lakhs|লাখ|লক্ষ)", re.I)
+def phones(s: str) -> set[str]:
+    return {re.sub(r"[\s-]", "", m.group(1)) for m in PHONE.finditer(s or "")}
+
+
+CR_LAKH = re.compile(r"(\d+(?:\.\d+)?)\s*(?:crore|core|koti|cr|কোটি|কটি)s?\s*(?:(\d+(?:\.\d+)?)\s*(?:lakh|lac|lakhs|লাখ|লক্ষ)"
+                     r"|(\d{1,2})(?!\d|[.,]\d|\s*(?:sq|sft|katha|kata|কাঠা|bed|bath|car|park|unit|floor|tala|তলা|feet|ft|ফিট|min|road|year|yr|%)))", re.I)  # "3 cr 80" = 3.80 crore
+
+
+# "Price: 2.00.00.000/-", "দাম 1,20,00,000", "asking price 2.5 crore": a price word, then a number
+KEY_PRICE = re.compile(r"(?:price|দাম|মূল্য|asking)\s*[:\-–=]*\s*(?:tk\.?|৳|bdt|taka|টাকা)?\s*(\d{1,3}(?:[.,]\d{2,3})+|\d+(?:\.\d+)?)\s*(crore|core|koti|cr|lakh|lac|lakhs|কোটি|কটি|লাখ|লক্ষ)?", re.I)
+
+
+def _price_num(s: str) -> float:
+    if re.fullmatch(r"\d{1,3}(?:\.\d{2})+\.\d{3}", s):  # South Asian grouping written with dots: 2.00.00.000
+        s = s.replace(".", "")
+    return float(s.replace(",", ""))
 
 
 def parse_price(text: str) -> float | None:
     m = CR_LAKH.search(text or "")  # "2 crore 50 lakh"
     if m:
-        return float(m.group(1)) * 1e7 + float(m.group(2)) * 1e5
+        return float(m.group(1)) * 1e7 + float(m.group(2) or m.group(3)) * 1e5
+    for m in KEY_PRICE.finditer(text or ""):
+        if re.fullmatch(r"0\d{9,}", m.group(1)):
+            continue  # a phone number after "price:", not a price
+        try:
+            v = _price_num(m.group(1)) * MULT.get((m.group(2) or "").lower(), 1)
+        except ValueError:
+            continue
+        if v >= 1e5:
+            return v
     for m in PRICE.finditer(text or ""):
         num, unit = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4)) if m.group(3) else (m.group(5), None)
         try:
@@ -55,7 +96,8 @@ def facts(text: str) -> dict:
     pp = PPSF.search(text)
     if pp and size:  # "15,000 per sqft" with a known size: the total is what matters
         rate = float((pp.group(1) or pp.group(2)).replace(",", ""))
-        if 1000 <= rate <= 100000 and (price is None or price == rate):
+        same = rate == float(size.group(1).replace(",", ""))  # "3380 SQFT ... 3380/SQFT" restates the size, it is not a rate
+        if 1000 <= rate <= 100000 and not same and (price is None or price == rate):
             price = rate * float(size.group(1).replace(",", ""))
     return {
         "price": price,
@@ -196,6 +238,26 @@ def detail_contact(html: str) -> dict:
 
 PTYPE_WORDS = [("land", ("land", "plot")), ("commercial", ("commercial", "office", "shop", "warehouse", "factory")),
                ("house", ("house", "building", "duplex", "villa")), ("apartment", ("apartment", "flat", "condo"))]
+
+
+_T_FLAT = re.compile(r"apartment|\bflats?\b|condo|ফ্ল্যাট|ফ্লাট|অ্যাপার্টমেন্ট|এপার্টমেন্ট", re.I)
+_T_HOUSE = re.compile(r"\bhouse\b|duplex|villa|\bbuilding\b|বাড়ি|বাড়ী|বাড়ি|ভবন|ডুপ্লেক্স", re.I)
+_T_COMM = re.compile(r"commercial|office space|\bshop\b|showroom|warehouse|factory|কমার্শিয়াল|দোকান", re.I)
+_T_LAND = re.compile(r"\bland\b|\bplots?\b|katha|kata|kotha|bigha|জমি|জায়গা|জায়গা|প্লট|কাঠা|বিঘা", re.I)
+
+
+def ptype_of(title: str, snippet: str = "") -> str:
+    """Flat, house, commercial or land, read from the title first. A flat or house 'on 3 katha land' is not land."""
+    for text in (title or "", snippet or ""):
+        if _T_FLAT.search(text):
+            return "apartment"
+        if _T_HOUSE.search(text):
+            return "house"
+        if _T_COMM.search(text):
+            return "commercial"
+        if _T_LAND.search(text):
+            return "land"
+    return ""
 
 
 def flight_text(html: str) -> str:

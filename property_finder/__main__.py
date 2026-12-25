@@ -1,8 +1,14 @@
 """python -m property_finder serve [port] [--host 0.0.0.0] | probe | admin | users | approve EMAIL | revoke EMAIL
    | reset-password EMAIL | build-html OUT.html
-   | scout [--master master.csv] [--out DIR] [--extra N]   (lean daily run: targeted Google searches only)
-   | hunt [--web-areas N] [--seen YESTERDAY.csv] [--out DIR] [--no-web]   (unattended daily run)"""
+   | scout [--seen seen.tsv] [--out DIR] [--master master.csv] [--extra N]   (the daily run: targeted Google searches only)
+   | sites --registry sites-old.json leads-*.csv [--add domain] --out sites.json   (weekly: find and test other listing sites)
+   | contacts leads.csv --out leads-contacts.csv [--cap 25]   (seller contact per site: read where allowed, else the step to take)
+   | desk leads.csv --routes associates.json --out desk.json   (today's no-number leads for the shared Lead Desk)
+   | mail --routes associates.json leads-*.csv --out DIR   (one email per associate, their areas only)
+   | send --manifest DIR/manifest.json [--png onepager.png]   (send through the owner's Gmail Apps Script, MRA_MAILER_URL)
+   | weekly leads-*.csv stats-*.json --out DIR   (the associates' weekly one-pager email)"""
 import getpass
+import json
 import sys
 
 from . import auth, scrape, store, web
@@ -33,17 +39,55 @@ if cmd == "probe":
 elif cmd == "scout":
     from . import scout
     opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
-    info = scout.run(master=opt("--master"), out=opt("--out", "out"), extra=int(opt("--extra")) if opt("--extra") else None)
+    info = scout.run(master=opt("--master"), out=opt("--out", "out"), seen=opt("--seen"), fresh="--fresh" in args,
+                     extra=int(opt("--extra")) if opt("--extra") else None, sites=opt("--sites"),
+                     playbook=opt("--playbook"))
     print(f"{info['new']} new, {info['duplicates']} repeats skipped, {info['searches']} searches\n"
-          f"leads: {info['leads']}\nmaster: {info['master']}\ndigest: {info['digest']}")
-elif cmd == "hunt":
-    from . import hunt
-
-    def opt(name, default=None):
-        return args[args.index(name) + 1] if name in args else default
-    info = hunt.run(web_areas=int(opt("--web-areas", 2)), seen=opt("--seen"), out=opt("--out", "."),
-                    do_web="--no-web" not in args)
-    print(f"{info['new']} new of {info['listings']} listings\ndigest: {info['digest']}\ncsv: {info['csv']}")
+          f"leads: {info['leads']}\ndigest: {info['digest']}\nseen: {info['seen']}")
+    if info.get("playbook"):
+        print(f"playbook: {info['playbook']}" + "".join(f"\nlearned: {l}" for l in info["lessons"]))
+elif cmd == "learn":
+    from . import learn
+    opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
+    pb = learn.load(opt("--playbook"))
+    if "drop" in args:
+        ok = learn.drop(pb, int(opt("drop")))
+        learn.save(opt("--playbook"), pb)
+        print("dropped" if ok else "no such lesson")
+    print(learn.summary(pb))
+elif cmd == "weekly":
+    from . import weekly
+    out = args[args.index("--out") + 1] if "--out" in args else "weekly"
+    info = weekly.make([a for a in args[1:] if a.endswith(".csv")], [a for a in args[1:] if a.endswith(".json")], out)
+    print(f"{info['rows']} listings, one-pager image: {'yes' if info['png'] else 'no (table email instead)'} -> {out}/email.html")
+elif cmd == "send":
+    from . import sendmail
+    opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
+    res = sendmail.send_manifest(opt("--manifest", "mail_out/manifest.json"), opt("--png"))
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+    sys.exit(0 if all(r.get("ok") for r in res) else 1)
+elif cmd == "mail":
+    from . import mailer
+    opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
+    m = mailer.make(opt("--routes"), [a for a in args[1:] if a.endswith(".csv")], opt("--out", "mail_out"), opt("--label"))
+    print(json.dumps([{k: x[k] for k in ("name", "count", "subject")} for x in m], ensure_ascii=False))
+elif cmd == "sites":
+    from . import sites
+    opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
+    adds = [args[i + 1] for i, a in enumerate(args) if a == "--add" and i + 1 < len(args)]
+    info = sites.write(opt("--registry"), [a for a in args[1:] if a.endswith(".csv")], adds, opt("--out", "sites.json"))
+    print(json.dumps(info, ensure_ascii=False))
+elif cmd == "desk":
+    from . import desk
+    opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
+    print(json.dumps(desk.write([a for a in args[1:] if a.endswith(".csv")], opt("--routes"), opt("--out", "desk.json"))))
+elif cmd == "benchmark":
+    from . import benchmark
+    print(benchmark.report([a for a in args[1:] if a.endswith(".csv")]))
+elif cmd == "contacts":
+    from . import contacts
+    opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
+    print(json.dumps(contacts.run_file(args[1], opt("--out", "leads-contacts.csv"), int(opt("--cap", "25")))))
 elif cmd == "admin":
     email = input("Admin email: ").strip()
     name = input("Admin name: ").strip()
