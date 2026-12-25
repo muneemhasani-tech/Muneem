@@ -232,6 +232,23 @@ describe("Direct Post (only when he turns it on)", () => {
     noLeaks(calls);
   });
 
+  it("test mode: even with Direct Post on, a test post goes to his inbox as a draft", async () => {
+    const calls = mockFetch([
+      [TOKEN, tokenRoute([[AT1, RT2]])],
+      video(),
+      [INBOX, () => ok({ publish_id: "v_inbox_1", upload_url: UPLOAD })],
+      [`PUT ${UPLOAD}`, () => new Response("", { status: 201 })],
+      [STATUS, () => ok({ status: "SEND_TO_USER_INBOX" })],
+    ]);
+    const d = deps(DIRECT_ENV);
+    await queueCommand(d, "test on");
+    await scheduleOk(d, `now tiktok\nBuying costs\n${VID}`);
+    await tick(d);
+    await tick(d);
+    expect(calls.some((c) => `${c.method} ${c.url}` === DIRECT)).toBe(false);
+    expect(calls.some((c) => `${c.method} ${c.url}` === INBOX)).toBe(true);
+  });
+
   it("a direct caption over 2200 characters is refused at /schedule, not cut", () => {
     const errs = checkPost(["tiktok"], "a".repeat(2201), [{ kind: "video" }], { ...ENV, ...DIRECT_ENV });
     expect(errs).toContain("TikTok takes at most 2200 characters; this caption has 2201.");

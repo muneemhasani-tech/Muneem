@@ -21,7 +21,7 @@ import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
 import { ytCardLine, ytCheckLine, ytCheckPost, ytMissingLine, ytPrivacyCommand, ytSecrets, ytStep, type YtEnv } from "./youtube";
 import { ttConfigured, ttStarted, ttDoneNote, ttKeepAlive, ttMissing, ttMode, ttSecrets, ttStep, ttStoredAccess, ttCheckLine, ttFetchVideo, TT_TITLE_MAX, type TtEnv, type TtRes } from "./tiktok";
-import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
+import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, kvGet, kvSet, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -257,7 +257,8 @@ export async function schedSchema(DB: D1Database) {
     ),
   ]);
   // Guardrail columns (added 24 Dec 2026): a post goes out only after his ✅ Approve tap sets approved_at.
-  for (const col of ["approved_at INTEGER", "nudged INTEGER NOT NULL DEFAULT 0"]) {
+  // test INTEGER (25 Dec 2026): set at his Approve tap while /queue test is on; such a post never goes public.
+  for (const col of ["approved_at INTEGER", "nudged INTEGER NOT NULL DEFAULT 0", "test INTEGER NOT NULL DEFAULT 0"]) {
     try {
       await DB.prepare(`ALTER TABLE sched_posts ADD COLUMN ${col}`).run();
     } catch {
@@ -280,6 +281,8 @@ interface Post {
   reported: number;
   approved_at: number | null;
   nudged: number;
+  /** 1 when he approved it in test mode: nothing of it may become public, even on a retry. */
+  test?: number;
 }
 interface MediaRow {
   id: number;
@@ -353,6 +356,21 @@ export async function serveMedia(env: SchedEnv, key: string): Promise<Response> 
 const queueButtons = (id: number) => kb([[cmdBtn("▶️ Post now", `/queue now ${id}`), cmdBtn("🕓 Move", `/queue move ${id}`), cmdBtn("🗑 Delete", `/queue del ${id}`)]]);
 const reviewButtons = (id: number) => kb([[cmdBtn("✅ Approve", `/queue ok ${id}`), cmdBtn("🕓 Move", `/queue move ${id}`), cmdBtn("🗑 Delete", `/queue del ${id}`)]]);
 export const NEEDS_OK = "Nothing goes out until you tap ✅ Approve.";
+
+// ----- test mode (25 Dec 2026): try every platform without anything going public -----
+// While it is on, each post he approves is stamped as a test, and a test post is private everywhere:
+// Facebook unpublished (only Page admins see it), Instagram and Threads processed but never published (neither has
+// private posts), YouTube private, TikTok a draft in his inbox, LinkedIn skipped. The stamp stays on the post, so
+// turning test mode off later never makes an approved test post public.
+const TEST_KEY = "post_test_mode";
+export async function testModeOn(DB: D1Database): Promise<boolean> {
+  return (await kvGet(DB, TEST_KEY)) === "1";
+}
+export const TEST_LINE = "🧪 Test mode is on: when you approve, nothing goes public. Facebook stays unpublished, Instagram and Threads stop just before publishing, YouTube is private and TikTok is a draft.";
+async function testLine(DB: D1Database, p?: Post): Promise<string> {
+  if (p?.test) return "\n🧪 This is a test post: nothing of it goes public.";
+  return p?.approved_at == null && (await testModeOn(DB)) ? `\n${TEST_LINE}` : "";
+}
 const buttonsFor = (p: Post) => (p.state === "review" ? reviewButtons(p.id) : p.state === "queued" ? queueButtons(p.id) : undefined);
 async function paused(DB: D1Database): Promise<boolean> {
   return outboundPaused(DB);
@@ -414,7 +432,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   const group = update?.message?.media_group_id ? String(update.message.media_group_id) : null;
   const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, ?, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, ?, ?, ?, ?)").bind(row!.id, m.url ?? null, m.r2_key ?? null, m.kind, m.mime).run();
-  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await ytLine(d.DB, row!)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
+  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await ytLine(d.DB, row!)}${await testLine(d.DB, row!)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
 }
 
@@ -449,6 +467,16 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   if (word === "check") return { text: await postingCheck(d) };
   const yt = arg.trim().match(/^(?:yt|youtube)\b\s*(.*)$/i);
   if (yt) return { text: await ytPrivacyCommand(d.DB, yt[1]) };
+  const tm = word.match(/^test\s*(on|off)?$/);
+  if (tm) {
+    if (tm[1]) await kvSet(d.DB, TEST_KEY, tm[1] === "on" ? "1" : "0");
+    const on = await testModeOn(d.DB);
+    return {
+      text: on
+        ? `${TEST_LINE}\nPosts you already approved keep their setting. Send /queue test off to post for real again.`
+        : "Test mode is off: approved posts go out for real. Send /queue test on to try posts without anything going public.",
+    };
+  }
   if (word === "pause" || word === "stop") {
     await setPaused(d.DB, true);
     return { text: "⏸ Everything is paused: no posts (even approved ones) and no replies go out until you send /queue resume.", markup: kb([[cmdBtn("▶️ Resume", "/queue resume")]]) };
@@ -468,18 +496,20 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   switch (op) {
     case "": {
       const media = await mediaOfPost(d.DB, id);
-      return { text: `${postText(post, media, d.off, d.env)}${await ytLine(d.DB, post)}${post.state === "review" ? `\n\n${NEEDS_OK}` : ""}`, markup: buttonsFor(post) };
+      return { text: `${postText(post, media, d.off, d.env)}${await ytLine(d.DB, post)}${await testLine(d.DB, post)}${post.state === "review" ? `\n\n${NEEDS_OK}` : ""}`, markup: buttonsFor(post) };
     }
     case "ok":
     case "approve":
     case "yes": {
       if (post.state !== "review") return { text: post.state === "queued" ? `Post #${id} is already approved.` : `Post #${id} can't be approved now (it is ${post.state}).` };
       const late = post.due_at < d.now();
-      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?) WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), id).first<Post>();
+      const test = (await testModeOn(d.DB)) ? 1 : 0;
+      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?), test = ? WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), test, id).first<Post>();
       if (!r) return { text: `Post #${id} can't be approved now.` };
       const when = late ? "within a minute (its time had passed)" : `${exactWhen(r.due_at, d.off)} (your time)`;
       const stop = (await paused(d.DB)) ? "\n⏸ Everything is paused, so it waits until you send /queue resume." : "";
-      return { text: `✅ Approved. Post #${id} goes out ${when} on ${platformsOf(r).map((x) => NAMES[x]).join(", ")}.${stop}`, markup: queueButtons(id) };
+      const t = test ? "\n🧪 As a test: nothing goes public (Facebook unpublished, Instagram and Threads stop before publishing, YouTube private, TikTok a draft)." : "";
+      return { text: `✅ Approved. Post #${id} goes out ${when} on ${platformsOf(r).map((x) => NAMES[x]).join(", ")}.${t}${stop}`, markup: queueButtons(id) };
     }
     case "now": {
       if (post.state === "review") return { text: `Post #${id} needs your OK first. Tap ✅ Approve to send it.`, markup: reviewButtons(id) };
@@ -543,6 +573,8 @@ interface Ctx {
   kind: PostKind;
   /** Every token in play, so no error text can carry one. */
   secrets: string[];
+  /** approved in test mode: nothing may become public */
+  test: boolean;
 }
 
 /** A platform's HTTP call, counted against the tick's budget and scrubbed of every token. */
@@ -627,6 +659,7 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     if (code === "PUBLISHED") return { ...r, step: "done", err: null, permalink: r.permalink }; // it went out on the try whose answer was lost
     if (code === "ERROR" || code === "EXPIRED") return { ...r, step: "failed", err: `Instagram could not use the media (${code}${s.data?.status ? `: ${s.data.status}` : ""}). Check the link works and that photos are JPEG.` };
     if (code !== "FINISHED") return waitMore(r, now, c.kind === "video" || c.media.some((m) => m.kind === "video") ? 10 : 5);
+    if (c.test) return { ...r, step: "done", ext_id: null, permalink: TEST_DONE.instagram, err: null };
     const pub = await post(`/${ig}/media_publish`, { creation_id: r.container_id });
     if (!pub.ok) {
       // an unclear answer is checked on the container next tick, never published blind
@@ -664,9 +697,11 @@ async function fbStep(c: Ctx, r: Res): Promise<Res> {
   if (c.budget.left < (c.kind === "carousel" ? c.media.length + 1 : 1)) return r;
   if (c.kind === "video" && (await publishedToday(c, "facebook", true)) >= DAILY_LIMIT.facebook_video) return atLimit(r, now);
   let res: GraphRes;
-  if (c.kind === "text") res = await post(G, `/${page}/feed`, { message: c.post.caption });
-  else if (c.kind === "image") res = await post(G, `/${page}/photos`, { url: c.media[0].public, caption: c.post.caption });
-  else if (c.kind === "video") res = await post("https://graph-video.facebook.com", `/${page}/videos`, { file_url: c.media[0].public, description: c.post.caption });
+  // a test post goes up unpublished: only the Page's admins can see it
+  const hide = c.test ? { published: false } : {};
+  if (c.kind === "text") res = await post(G, `/${page}/feed`, { message: c.post.caption, ...hide });
+  else if (c.kind === "image") res = await post(G, `/${page}/photos`, { url: c.media[0].public, caption: c.post.caption, ...hide });
+  else if (c.kind === "video") res = await post("https://graph-video.facebook.com", `/${page}/videos`, { file_url: c.media[0].public, description: c.post.caption, ...hide });
   else {
     // unpublished photos first (nothing public yet, so a retry is harmless), then one post with all of them
     const ids: string[] = [];
@@ -675,10 +710,11 @@ async function fbStep(c: Ctx, r: Res): Promise<Res> {
       if (!up.ok) return onError(r, up, now, true, FB_TOKEN_HELP);
       ids.push(String(up.data.id));
     }
-    res = await post(G, `/${page}/feed`, { message: c.post.caption, attached_media: ids.map((id) => ({ media_fbid: id })) });
+    res = await post(G, `/${page}/feed`, { message: c.post.caption, attached_media: ids.map((id) => ({ media_fbid: id })), ...hide });
   }
   if (!res.ok) return onError(r, res, now, false, FB_TOKEN_HELP);
   const id = String(res.data.post_id ?? res.data.id);
+  if (c.test) return { ...r, step: "done", ext_id: id, permalink: `${TEST_DONE.facebook} (id ${id})`, err: null };
   return { ...r, step: "done", ext_id: id, permalink: `https://www.facebook.com/${id}`, err: null };
 }
 
@@ -757,6 +793,7 @@ async function threadsStep(c: Ctx, r: Res): Promise<Res> {
     if (st === "PUBLISHED") return { ...r, step: "done", err: null };
     if (st === "ERROR" || st === "EXPIRED") return { ...r, step: "failed", err: `Threads could not use the post (${s.data?.error_message ?? st}).` };
     if (st !== "FINISHED") return thWaitMore(r, now, c.kind === "text" ? 5 : 10);
+    if (c.test) return { ...r, step: "done", ext_id: null, permalink: TEST_DONE.threads, err: null };
     const pub = await post(`/${uid}/threads_publish`, { creation_id: String(r.container_id) });
     if (!pub.ok) {
       if (pub.err!.kind === "transient") return { ...r, step: "verify", next_at: now + MIN, err: "checking whether it went out" };
@@ -842,6 +879,13 @@ async function manualStep(c: Ctx, r: Res): Promise<Res> {
   return { ...r, step: "manual", err: null };
 }
 
+/** What the report says for a test post on each platform (nothing went public). */
+const TEST_DONE = {
+  instagram: "🧪 test passed: Instagram accepted and processed it, and it was not published",
+  threads: "🧪 test passed: Threads accepted and processed it, and it was not published",
+  facebook: "🧪 test passed: uploaded unpublished, only Page admins can see it (Meta Business Suite > Content)",
+};
+
 // ----- the tick -----
 
 async function saveRes(DB: D1Database, r: Res, now: number) {
@@ -857,13 +901,14 @@ async function ctxFor(d: SchedDeps, budget: Budget, post: Post): Promise<Ctx | s
   const media = rows.map((m) => ({ ...m, public: m.url ?? `${origin!.replace(/\/$/, "")}/m/${m.r2_key}` }));
   const tt = await ttStoredAccess(d.DB, d.env, d.now());
   const secrets = [...tokensOf(d.env, await currentToken(d.DB, d.env, "instagram"), await currentToken(d.DB, d.env, "threads"), ...ttSecrets(d.env, tt?.token)), ...ytSecrets(d.env)];
-  return { d, budget, post, media, kind: postKind(rows), secrets };
+  return { d, budget, post, media, kind: postKind(rows), secrets, test: !!post.test };
 }
 
 async function stepOne(c: Ctx, r: Res): Promise<Res> {
   if (r.step === "start" && isManual(r.platform, c.kind, c.d.env)) return manualStep(c, r);
   const miss = missingLine(r.platform, c.d.env);
   if (miss) return { ...r, step: "failed", err: miss };
+  if (c.test && r.platform === "linkedin") return { ...r, step: "failed", err: "skipped: this was a test post, and LinkedIn has no private posts." };
   switch (r.platform) {
     case "instagram":
       return igStep(c, r);
@@ -874,9 +919,10 @@ async function stepOne(c: Ctx, r: Res): Promise<Res> {
     case "linkedin":
       return liStep(c, r);
     case "youtube":
-      return ytStep({ DB: c.d.DB, env: c.d.env, now: c.d.now(), budget: c.budget, caption: c.post.caption, media: c.media, send: (t) => c.d.send(t) }, r);
+      return ytStep({ DB: c.d.DB, env: c.d.env, now: c.d.now(), budget: c.budget, caption: c.post.caption, media: c.media, send: (t) => c.d.send(t), ...(c.test ? { privacy: "private" as const } : {}) }, r);
     case "tiktok":
-      return (await ttStep({ d: c.d, budget: c.budget, post: c.post, media: c.media, secrets: c.secrets, bytes: (m) => (m.r2_key ? mediaBytes(c.d, m as Ctx["media"][number]) : ttFetchVideo(m.public)) }, r as TtRes)) as Res;
+      // a test post always goes to his TikTok inbox as a draft, never Direct Post
+      return (await ttStep({ d: c.test ? { ...c.d, env: { ...c.d.env, TIKTOK_POST_MODE: "inbox" } } : c.d, budget: c.budget, post: c.post, media: c.media, secrets: c.secrets, bytes: (m) => (m.r2_key ? mediaBytes(c.d, m as Ctx["media"][number]) : ttFetchVideo(m.public)) }, r as TtRes)) as Res;
     default:
       return manualStep(c, r);
   }

@@ -199,6 +199,8 @@ export interface YtCtx {
   caption: string;
   media: YtMedia[];
   send(text: string): Promise<boolean>;
+  /** forces the privacy (a test post is always private) */
+  privacy?: Privacy;
 }
 
 const RETRY_MIN = [1, 5, 15];
@@ -258,7 +260,7 @@ export async function ytStep<R extends YtRow>(c: YtCtx, r: R): Promise<R> {
   if ("res" in tok) return onSafeError(r, tok.res, now);
   secrets = ytSecrets(c.env, r.container_id, tok.token);
   const auth = `Bearer ${tok.token}`;
-  const privacy = await ytPrivacy(c.DB);
+  const privacy = c.privacy ?? (await ytPrivacy(c.DB));
   const size = video.bytes.byteLength;
 
   let row: R = r;

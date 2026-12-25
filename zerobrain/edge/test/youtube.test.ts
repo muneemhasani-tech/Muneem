@@ -189,6 +189,21 @@ describe("the upload, behind his Approve tap and the stop switch", () => {
     expect(await result()).toMatchObject({ step: "done", permalink: "https://youtu.be/VID123 (public)" });
     noLeaks(calls);
   });
+  it("test mode: a post approved as a test uploads private even when he chose public", async () => {
+    const calls = mockFetch([
+      [TOKEN, tokenOk],
+      [OPEN, opened],
+      [PUT, () => uploaded("private")],
+    ]);
+    await queueCommand(deps(), "youtube public");
+    await queueCommand(deps(), "test on");
+    const update = { message: { video: { file_id: "F1", file_size: 8, mime_type: "video/mp4", file_name: "tour.mp4" } } };
+    await scheduleOk(deps({ MEDIA }), "now yt Short tour", update);
+    await queueCommand(deps(), "test off");
+    await tick(deps({ MEDIA }));
+    const open = calls.find((c) => c.method === "POST" && c.url.startsWith("https://www.googleapis.com/upload/"))!;
+    expect(bodyOf({ ...open, headers: {} }).status.privacyStatus).toBe("private");
+  });
   it("asked public but YouTube kept it private: he is told why it may be", async () => {
     mockFetch([
       [`GET ${VID}`, video],

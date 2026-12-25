@@ -779,3 +779,75 @@ describe("setup messages name the live Worker", () => {
     expect(missingLine("threads", {})).toContain("npx wrangler secret put THREADS_USER_ID -c wrangler.live.toml");
   });
 });
+
+describe("test mode (/queue test on): a post approved as a test never goes public", () => {
+  it("Instagram, Threads and Facebook: processed or uploaded unpublished, never published; LinkedIn skipped", async () => {
+    expect((await queueCommand(deps(), "test on")).text).toContain("Test mode is on");
+    const card = await scheduleCommand(deps(), `now ig threads fb li\nBuying costs\n${VID}`, null);
+    expect(card.text).toContain("🧪 Test mode is on");
+    expect((await queueCommand(deps(), "ok 1")).text).toContain("🧪 As a test: nothing goes public");
+    // turning test mode off after the approval does not make this post public
+    await queueCommand(deps(), "test off");
+    const calls = mockFetch([
+      [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 3, config: { quota_total: 100, quota_duration: 86400 } }] })],
+      [`POST ${IG}/1789/media`, () => res({ id: "CONT1" })],
+      [`GET ${IG}/CONT1?`, () => res({ status_code: "FINISHED" })],
+      [`GET ${TH}/TH1/threads_publishing_limit?`, () => res({ data: [{ quota_usage: 3, config: { quota_total: 250, quota_duration: 86400 } }] })],
+      [`POST ${TH}/TH1/threads`, () => res({ id: "THC1" })],
+      [`GET ${TH}/THC1?`, () => res({ status: "FINISHED" })],
+      ["POST https://graph-video.facebook.com/v25.0/PAGE1/videos", () => res({ id: "VID9" })],
+    ]);
+    for (let i = 0; i < 4; i++) await tick();
+    const urls = calls.map((c) => `${c.method} ${c.url}`);
+    expect(urls.some((u) => /\/(media_publish|threads_publish)$/.test(u))).toBe(false);
+    expect(urls.some((u) => u.includes("linkedin"))).toBe(false);
+    const fb = calls.find((c) => c.url.includes("/PAGE1/videos"))!;
+    expect(bodyOf(fb)).toEqual({ file_url: VID, description: "Buying costs", published: false });
+    const report = sent.find((s) => s.text.startsWith("📣 Post #1"))!.text;
+    expect(report).toContain("✅ Instagram: 🧪 test passed");
+    expect(report).toContain("✅ Threads: 🧪 test passed");
+    expect(report).toContain("✅ Facebook: 🧪 test passed: uploaded unpublished");
+    expect(report).toContain("📋 LinkedIn: caption sent above for you to post"); // LinkedIn can't take videos: he posts it himself
+    noLeaks(calls);
+  });
+
+  it("a LinkedIn text post is skipped in test mode, also on retry (LinkedIn has no private posts)", async () => {
+    await queueCommand(deps(), "test on");
+    await scheduleOk(deps(), "now li Open house", null);
+    const calls = mockFetch([]);
+    await tick();
+    expect(calls).toHaveLength(0);
+    expect(sent.at(-1)!.text).toContain("❌ LinkedIn: skipped: this was a test post");
+    await queueCommand(deps(), "test off");
+    await queueCommand(deps(), "retry 1 linkedin");
+    await tick();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("with test mode off, approval is for real, as before (no test line, media_publish runs)", async () => {
+    expect((await queueCommand(deps(), "test")).text).toContain("Test mode is off");
+    const card = await scheduleCommand(deps(), `now ig\nNew listing\n${IMG}`, null);
+    expect(card.text).not.toContain("🧪");
+    expect((await queueCommand(deps(), "ok 1")).text).not.toContain("🧪");
+    const calls = mockFetch([
+      [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 3, config: { quota_total: 100, quota_duration: 86400 } }] })],
+      [`POST ${IG}/1789/media_publish`, () => res({ id: "IGPOST1" })],
+      [`POST ${IG}/1789/media`, () => res({ id: "CONT1" })],
+      [`GET ${IG}/CONT1?`, () => res({ status_code: "FINISHED" })],
+      [`GET ${IG}/IGPOST1?`, () => res({ permalink: "https://www.instagram.com/p/abc/" })],
+    ]);
+    await tick();
+    await tick();
+    expect(calls.some((c) => c.url.endsWith("/media_publish"))).toBe(true);
+  });
+
+  it("a post approved before test mode was turned on goes out for real", async () => {
+    await scheduleOk(deps(), "in 2h fb Open house", null);
+    await queueCommand(deps(), "test on");
+    T += 2 * 3600_000;
+    const calls = mockFetch([[`POST ${FB}/PAGE1/feed`, () => res({ id: "PAGE1_7" })]]);
+    await tick();
+    expect(bodyOf(calls[0])).toEqual({ message: "Open house" });
+    expect(sent.at(-1)!.text).toContain("https://www.facebook.com/PAGE1_7");
+  });
+});
