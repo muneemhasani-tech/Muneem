@@ -151,25 +151,29 @@ Make up a long random word that only you know, for example 30 letters and number
 
 ## 5. Store the four secrets
 
-Open PowerShell in the folder `zerobrain\edge` and run these, one at a time. Each one asks you to paste the value. The value is not shown, and it is never written into any file.
+Open PowerShell and run these, one at a time. Each one asks you to paste the value (right-click), then press Enter. The value is never written into any file.
 
 ```powershell
-npx wrangler secret put WA_TOKEN -c wrangler.live.toml
+& "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" WA_TOKEN
 ```
 
 ```powershell
-npx wrangler secret put WA_PHONE_NUMBER_ID -c wrangler.live.toml
+& "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" WA_PHONE_NUMBER_ID -Visible
 ```
 
 ```powershell
-npx wrangler secret put WA_APP_SECRET -c wrangler.live.toml
+& "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" WA_APP_SECRET
 ```
 
 ```powershell
-npx wrangler secret put WA_VERIFY_TOKEN -c wrangler.live.toml
+& "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" WA_VERIFY_TOKEN
 ```
+
+`save-secret.ps1` asks for the value, shows only stars, and keeps asking if the answer comes back empty. (Typing straight into `npx wrangler secret put`, or into a plain `Read-Host`, saved empty keys in some terminals, because a stray Enter answered the question.) It works from any folder and always saves to the live bot.
 
 Setting secrets does not turn replies on. It only makes them possible.
+
+**Check it:** wait one minute, then send `/ig` to ZeroBrain. It should show **WhatsApp: ⏸ off** and **0 of 950** free replies used. That means all four secrets arrived. (`/queue check` has no WhatsApp line: it checks posting, and WhatsApp is only for replies.)
 
 ---
 

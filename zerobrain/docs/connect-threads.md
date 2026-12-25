@@ -81,7 +81,7 @@ The code works **once**, and only for **one hour**. If something goes wrong, do 
 > token, then run this line in PowerShell and paste the token when it asks:
 >
 > ```powershell
-> $long = @{ access_token = (Read-Host "Paste the token") }
+> . "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\ask.ps1"; $long = @{ access_token = (Read-Answer "Paste the token" -Hidden) }
 > ```
 >
 > Then go on with Step 7. (We could not confirm that this button exists, or how long its tokens last. If
@@ -90,18 +90,23 @@ The code works **once**, and only for **one hour**. If something goes wrong, do 
 ## Step 6. Turn the code into a 60-day key
 
 In PowerShell, run these lines one at a time. When PowerShell asks, paste what it asks for. (Typing secrets at a
-`Read-Host` prompt keeps them out of PowerShell's history.)
+prompt keeps them out of PowerShell's history. `Read-Answer` keeps asking if the answer comes back empty: in some
+terminals a stray Enter answers a plain `Read-Host`, and an empty key got saved.)
 
 ```powershell
-$appId = Read-Host "Threads app ID"
+. "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\ask.ps1"
 ```
 
 ```powershell
-$secret = Read-Host "Threads app secret"
+$appId = Read-Answer "Threads app ID"
 ```
 
 ```powershell
-$code = Read-Host "The code from the address bar"
+$secret = Read-Answer "Threads app secret" -Hidden
+```
+
+```powershell
+$code = Read-Answer "The code from the address bar"
 ```
 
 ```powershell
@@ -125,18 +130,22 @@ because Meta says that number can come out slightly wrong.
 
 ## Step 8. Give the key and the id to ZeroBrain
 
-Still in the `zerobrain\edge` folder, run:
+First check that Step 7 printed your username. If it showed an error, the key is wrong: stop and go back, because
+saving it would only save a broken key. Then, in the `zerobrain\edge` folder, run:
+
+```powershell
+cd "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\edge"
+```
 
 ```powershell
 $long.access_token | npx wrangler secret put THREADS_TOKEN -c wrangler.live.toml
 ```
 
 ```powershell
-$me.id | npx wrangler secret put THREADS_USER_ID -c wrangler.live.toml
+"$($me.id)" | npx wrangler secret put THREADS_USER_ID -c wrangler.live.toml
 ```
 
-If either one asks you to type the value, paste it and press Enter. Always keep `-c wrangler.live.toml`.
-Without it, the key goes to a different Worker and the live bot never sees it.
+Always keep `-c wrangler.live.toml`. Without it, the key goes to a different Worker and the live bot never sees it.
 
 Then clear the keys from PowerShell:
 

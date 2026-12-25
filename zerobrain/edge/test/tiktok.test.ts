@@ -393,7 +393,7 @@ describe("guardrails", () => {
     await tick(d);
     await tick(d);
     expect(publishCalls(calls)).toHaveLength(0);
-    expect(sent.some((s) => s.text.includes("you haven't approved it"))).toBe(true);
+    expect(sent.some((s) => s.text.includes("you haven't approved it"))).toBe(false);
   });
 
   it("/queue pause stops TikTok like everything else, even approved posts", async () => {

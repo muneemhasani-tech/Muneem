@@ -135,7 +135,8 @@ describe("the upload, behind his Approve tap and the stop switch", () => {
     await tick();
     await tick();
     expect(google(calls)).toEqual([]);
-    expect(sent[0].text).toContain("you haven't approved it, so nothing went out");
+    // a "now" post gets no extra reminder: its card already says it waits for Approve
+    expect(sent.some((s) => s.text.includes("you haven't approved it"))).toBe(false);
   });
   it("nothing is uploaded while everything is paused", async () => {
     const calls = mockFetch([]);

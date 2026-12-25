@@ -87,17 +87,17 @@ If it says wrangler can't save it, run `npx wrangler login` in `zerobrain/edge` 
 
 ## Step 6: Store the key and the secret
 
-In PowerShell, in `zerobrain/edge`, run each line. Wrangler asks you to paste the value, and it stays hidden.
+In PowerShell, run each line, then paste the value when it asks (right-click) and press Enter.
 
 ```powershell
-npx wrangler secret put TIKTOK_CLIENT_KEY -c wrangler.live.toml
+& "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" TIKTOK_CLIENT_KEY
 ```
 
 ```powershell
-npx wrangler secret put TIKTOK_CLIENT_SECRET -c wrangler.live.toml
+& "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" TIKTOK_CLIENT_SECRET
 ```
 
-Always add `-c wrangler.live.toml`. Without it, the secret goes to the test Worker, not the live one.
+`save-secret.ps1` asks for the value, shows only stars, and keeps asking if the answer comes back empty. (Typing straight into `npx wrangler secret put`, or into a plain `Read-Host`, saved empty keys in some terminals, because a stray Enter answered the question.) It works from any folder and always saves to the live bot.
 
 ## Step 7: Check it
 

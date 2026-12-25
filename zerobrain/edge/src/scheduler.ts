@@ -935,8 +935,10 @@ export async function schedTick(d: SchedDeps): Promise<void> {
   const budget = new Budget(SCHED_TICK_CALLS);
   if (d.env.THREADS_TOKEN?.trim()) await refreshToken(d, "threads", budget);
   if (ttConfigured(d.env)) await ttKeepAlive(d, budget).catch((e) => console.log("tiktok renew failed", String(e?.message ?? e).slice(0, 100)));
-  // a post that reached its time without his OK: say so once, publish nothing
-  const waiting = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state = 'review' AND nudged = 0 AND due_at <= ? ORDER BY due_at LIMIT 3").bind(now).all<Post>()).results;
+  // a post scheduled for later that reached its time without his OK: say so once, publish nothing.
+  // Not for "now" posts (due when created): their card already says nothing goes out until Approve, and the
+  // reminder used to land seconds before his tap (25 Dec 2026).
+  const waiting = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state = 'review' AND nudged = 0 AND due_at <= ? AND due_at > created_at + ? ORDER BY due_at LIMIT 3").bind(now, 5 * MIN).all<Post>()).results;
   for (const p of waiting) {
     const mark = await d.DB.prepare("UPDATE sched_posts SET nudged = 1 WHERE id = ? AND nudged = 0 RETURNING id").bind(p.id).first();
     if (mark) await d.send(`⏸ Post #${p.id} was due now, but you haven't approved it, so nothing went out. Approve it to send it now, or delete it.`, reviewButtons(p.id));

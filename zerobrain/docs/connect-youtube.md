@@ -118,21 +118,21 @@ When you use your own client like this, the Playground doesn't cancel the token 
    cd "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\edge"
    ```
 
-3. Run each command below, one at a time. Each one asks for a value. Paste it and press Enter. What you paste doesn't show on the screen, and that's normal.
+3. Run each command below, one at a time. Each one asks for a value. Paste it and press Enter. You see stars, not what you pasted, and that's normal.
 
    ```powershell
-   npx wrangler secret put YT_CLIENT_ID -c wrangler.live.toml
+   & "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" YT_CLIENT_ID
    ```
 
    ```powershell
-   npx wrangler secret put YT_CLIENT_SECRET -c wrangler.live.toml
+   & "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" YT_CLIENT_SECRET
    ```
 
    ```powershell
-   npx wrangler secret put YT_REFRESH_TOKEN -c wrangler.live.toml
+   & "C:\Users\user\Desktop\Claude Code\Muneem\zerobrain\deploy\save-secret.ps1" YT_REFRESH_TOKEN
    ```
 
-The `-c wrangler.live.toml` part matters. Without it, the keys go to the test bot instead of the live one.
+`save-secret.ps1` asks for the value, shows only stars, and keeps asking if the answer comes back empty. (Typing straight into `npx wrangler secret put`, or into a plain `Read-Host`, saved empty keys in some terminals, because a stray Enter answered the question.) It works from any folder and always saves to the live bot.
 
 YouTube only works once the YouTube update is live on ZeroBrain. That happens later, with your OK, in the main session.
 

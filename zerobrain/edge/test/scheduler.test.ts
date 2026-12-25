@@ -168,6 +168,21 @@ describe("queueing from Telegram", () => {
     expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([0xff, 0xd8, 0xff, 1, 2, 3]);
     expect((await serveMedia({ MEDIA }, "../etc")).status).toBe(404);
   });
+  it("a post scheduled for later that reaches its time unapproved gets one reminder; a 'now' post gets none", async () => {
+    mockFetch([]);
+    await scheduleCommand(deps(), "now fb Right away", null);
+    await scheduleCommand(deps(), "now fb Later one", null);
+    // make the second one a post that was scheduled 3 hours ahead and is now due
+    await DB.prepare("UPDATE sched_posts SET created_at = ?, due_at = ? WHERE caption LIKE '%Later one%'").bind(T - 3 * 3_600_000, T - 1000).run();
+    sent.length = 0;
+    await tick();
+    await tick();
+    const nudges = sent.filter((s) => s.text.includes("you haven't approved it"));
+    expect(nudges).toHaveLength(1);
+    expect(nudges[0].text).toContain("#2");
+    expect((await DB.prepare("SELECT COUNT(*) AS n FROM sched_results").first()).n).toBe(0);
+  });
+
   it("without R2, the free KV store keeps the video he sends and serves it at the /m/ link (cleanEnv binds it)", async () => {
     const kv = new Map<string, { v: ArrayBuffer; meta: any; ttl?: number }>();
     const MEDIA_KV = {
@@ -492,6 +507,8 @@ describe("publishing at the time", () => {
 describe("guardrails: nothing is published without his Approve tap", () => {
   it("a post he did not approve is never published; at its time he is told once", async () => {
     await scheduleCommand(deps(), "now fb Not yet", null);
+    // scheduled an hour ahead, and that time has come ("now" posts get no reminder: their card already says it)
+    await DB.prepare("UPDATE sched_posts SET created_at = ? WHERE id = 1").bind(T - 3_600_000).run();
     const calls = mockFetch([[/./, () => res({ id: "SHOULD_NOT_HAPPEN" })]]);
     await tick();
     await tick();

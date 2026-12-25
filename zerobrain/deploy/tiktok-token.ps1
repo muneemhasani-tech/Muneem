@@ -8,6 +8,7 @@ param(
   [switch]$Direct
 )
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "ask.ps1")
 Set-Location (Join-Path $PSScriptRoot "..\edge")
 
 function Get-Plain([Security.SecureString]$s) {
@@ -15,8 +16,9 @@ function Get-Plain([Security.SecureString]$s) {
   try { [Runtime.InteropServices.Marshal]::PtrToStringBSTR($p) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($p) }
 }
 
-$clientKey = (Read-Host "TikTok Client key").Trim()
-$clientSecret = (Get-Plain (Read-Host "TikTok Client secret (hidden)" -AsSecureString)).Trim()
+# Read-Answer refuses empty answers: a stray Enter in some terminals once sent an empty key and secret to TikTok
+$clientKey = Read-Answer "TikTok Client key"
+$clientSecret = Read-Answer "TikTok Client secret" -Hidden
 $scope = "user.info.basic,video.upload"
 if ($Direct) { $scope = "$scope,video.publish" }
 $state = [guid]::NewGuid().ToString("N")
@@ -26,7 +28,7 @@ Write-Host "A TikTok page opens in your browser. Sign in, check the account, and
 Start-Process "https://www.tiktok.com/v2/auth/authorize/?$q"
 
 Write-Host "Then you land on a page that says 'not found'. That is fine."
-$back = (Get-Plain (Read-Host "Copy the whole address from the address bar and paste it here (hidden)" -AsSecureString)).Trim()
+$back = Read-Answer "Copy the whole address from the address bar and paste it here" -Hidden
 $params = @{}
 foreach ($pair in ([uri]$back).Query.TrimStart("?").Split("&")) {
   $kv = $pair.Split("=", 2)
