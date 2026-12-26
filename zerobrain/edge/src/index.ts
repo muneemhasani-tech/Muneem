@@ -153,6 +153,7 @@ import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rem
 import { IgDeps, hasRule, igCommand, igTick, rewriteIgEdit, triggerWord } from "./instagram";
 import { waReceive, waVerify } from "./whatsapp";
 import { kvMedia } from "./kvmedia";
+import { HOUR, dueOnce } from "./tidy";
 import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
 
 export interface Env {
@@ -1781,6 +1782,7 @@ async function workJob(env: Env) {
   }
   try {
     await workSchema(env.DB);
+    if (!(await dueOnce(env.DB, "tidy_work", HOUR, now()))) return;
     await env.DB.prepare("DELETE FROM work_jobs WHERE state IN ('done','stopped','failed') AND at < ?").bind(now() - 30 * 86_400_000).run();
     await ledgerHousekeeping(env.DB, now());
   } catch (e) {
@@ -1814,7 +1816,6 @@ async function fireReminders(env: Env) {
     const late = now() - r.due > 10 * 60_000 ? ` (due ${fmtWhen(r.due, now(), tzOff(env))})` : "";
     await tgSend(env, `⏰ Reminder: ${r.text}${late}`, firedReminderButtons(r.id));
   }
-  await env.DB.prepare("DELETE FROM reminders WHERE done = 1 AND due < ?").bind(now() - 30 * 86_400_000).run();
 }
 
 async function morningBrief(env: Env) {
@@ -2065,6 +2066,8 @@ async function ensureWebhookUpdates(env: Env) {
 /** Every minute: messages the laptop stopped collecting (it went off mid-way) are handled in the cloud. */
 async function sweep(env: Env) {
   await kvSet(env, "sweep_at", String(now()));
+  // old-row clean-up once an hour (each one reads its whole table; every minute was wasteful)
+  const tidy = await dueOnce(env.DB, "tidy_sweep", HOUR, now());
   // housekeeping runs whether or not the laptop is online
   // a background answer that was cut off (Worker stopped) goes back to the queue (the laptop or the cloud takes it)
   const stale = await env.DB.prepare("SELECT update_id, body FROM updates WHERE state = 'edge_working' AND received_at < ? LIMIT 50").bind(now() - 120_000).all<{ update_id: number; body: string }>();
@@ -2080,7 +2083,7 @@ async function sweep(env: Env) {
   const retry = await env.DB.prepare("SELECT update_id, body FROM updates WHERE state = 'cloud' AND received_at < ? ORDER BY update_id LIMIT 20").bind(now() - 60_000).all<{ update_id: number; body: string }>();
   for (const r of retry.results) await edgeHandle(env, r.update_id, JSON.parse(r.body));
   // a saved reply whose message is finished or dropped is never needed again
-  await env.DB.prepare("DELETE FROM kv WHERE k LIKE 'unsent:%' AND CAST(substr(k, 8) AS INTEGER) NOT IN (SELECT update_id FROM updates WHERE state IN ('cloud','edge_working','queued','enriching'))").run();
+  if (tidy) await env.DB.prepare("DELETE FROM kv WHERE k LIKE 'unsent:%' AND CAST(substr(k, 8) AS INTEGER) NOT IN (SELECT update_id FROM updates WHERE state IN ('cloud','edge_working','queued','enriching'))").run();
   for (const [name, job] of [["reminders", fireReminders], ["brief", morningBrief], ["alerts", laptopAlerts]] as const) {
     try {
       await job(env);
@@ -2088,12 +2091,15 @@ async function sweep(env: Env) {
       console.log(`${name} failed`, String(e));
     }
   }
-  await env.DB.prepare("DELETE FROM updates WHERE state IN ('delivered','edge_done','ignored') AND received_at < ?").bind(now() - 7 * 86400_000).run();
-  await env.DB.prepare("DELETE FROM edge_log WHERE at < ?").bind(now() - 30 * 86400_000).run();
-  try {
-    await memoryHousekeeping(env);
-  } catch (e) {
-    console.log("memory housekeeping failed", String(e));
+  if (tidy) {
+    await env.DB.prepare("DELETE FROM updates WHERE state IN ('delivered','edge_done','ignored') AND received_at < ?").bind(now() - 7 * 86400_000).run();
+    await env.DB.prepare("DELETE FROM edge_log WHERE at < ?").bind(now() - 30 * 86400_000).run();
+    await env.DB.prepare("DELETE FROM reminders WHERE done = 1 AND due < ?").bind(now() - 30 * 86_400_000).run();
+    try {
+      await memoryHousekeeping(env);
+    } catch (e) {
+      console.log("memory housekeeping failed", String(e));
+    }
   }
   try {
     await ensureWebhookUpdates(env);

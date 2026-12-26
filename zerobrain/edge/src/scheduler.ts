@@ -21,6 +21,7 @@ import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
 import { ytCardLine, ytCheckLine, ytCheckPost, ytMissingLine, ytPrivacyCommand, ytSecrets, ytStep, type YtEnv } from "./youtube";
 import { ttConfigured, ttStarted, ttDoneNote, ttKeepAlive, ttMissing, ttMode, ttSecrets, ttStep, ttStoredAccess, ttCheckLine, ttFetchVideo, TT_TITLE_MAX, type TtEnv, type TtRes } from "./tiktok";
+import { HOUR, dueOnce } from "./tidy";
 import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, kvGet, kvSet, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
@@ -1011,6 +1012,7 @@ async function housekeeping(d: SchedDeps) {
       console.log("media cleanup failed", String(e).slice(0, 100));
     }
   }
+  if (!(await dueOnce(d.DB, "tidy_sched", HOUR, d.now()))) return;
   await d.DB.prepare("DELETE FROM sched_results WHERE post_id IN (SELECT id FROM sched_posts WHERE created_at < ? AND state NOT IN ('queued','publishing'))").bind(d.now() - 60 * DAY).run();
   await d.DB.prepare("DELETE FROM sched_media WHERE post_id IN (SELECT id FROM sched_posts WHERE created_at < ? AND state NOT IN ('queued','publishing'))").bind(d.now() - 60 * DAY).run();
   await d.DB.prepare("DELETE FROM sched_posts WHERE created_at < ? AND state NOT IN ('queued','publishing')").bind(d.now() - 60 * DAY).run();
