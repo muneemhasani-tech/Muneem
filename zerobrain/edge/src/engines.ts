@@ -239,10 +239,14 @@ export async function engineStats(DB: D1Database, kind: string, nowMs: number, w
   for (const r of quota.results) get(r.engine).quotaErrLastHour = true;
   const rate = await DB.prepare("SELECT DISTINCT engine FROM eng_calls WHERE err = 'rate' AND at >= ?").bind(nowMs - RATE_PAUSE_MS).all<{ engine: string }>();
   for (const r of rate.results) get(r.engine).rateErrRecent = true;
-  const fast = await DB.prepare("SELECT engine, ms FROM (SELECT engine, ms, ROW_NUMBER() OVER (PARTITION BY engine ORDER BY id DESC) AS rn FROM eng_calls WHERE ok = 1) WHERE rn <= 20")
-    .all<{ engine: string; ms: number }>();
+  // newest first, and the last 20 per engine are picked here: the same numbers as a window query, but D1 reads each
+  // row once instead of about three times (sorting by engine cost ~1,470 rows read per question on 451 rows)
+  const fast = await DB.prepare("SELECT engine, ms FROM eng_calls WHERE ok = 1 ORDER BY id DESC").all<{ engine: string; ms: number }>();
   const ms = new Map<string, number[]>();
-  for (const r of fast.results) ms.set(r.engine, [...(ms.get(r.engine) ?? []), Number(r.ms)]);
+  for (const r of fast.results) {
+    const xs = ms.get(r.engine) ?? [];
+    if (xs.length < 20) ms.set(r.engine, [...xs, Number(r.ms)]);
+  }
   for (const [id, xs] of ms) get(id).medianMs = median(xs);
   return out;
 }

@@ -12,6 +12,7 @@ import { askEngines, sameModel, usableEngines, type Answer, type Engine, type Ms
 import { kb, cmdBtn, promptBtn, type Btn, type Markup } from "./buttons";
 import { parseJsonObject } from "./learn";
 import { slugify } from "./logic";
+import { HOUR, dueOnce } from "./tidy";
 import { briefDue, fmtDay, localDateKey } from "./extras";
 
 export type Stage = "new" | "scored" | "shortlisted" | "rejected" | "call" | "hired" | "withdrawn";
@@ -495,7 +496,7 @@ export async function retentionSweep(d: HireDeps): Promise<number> {
   const t = d.now();
   const old = await DB.prepare("SELECT id, role_id, stage FROM hr_apps WHERE stage IN ('rejected','withdrawn') AND delete_after IS NOT NULL AND delete_after <= ? LIMIT 100").bind(t).all<{ id: number; role_id: number; stage: string }>();
   for (const r of old.results) await deleteApp(DB, r.id, t, "system", `deleted ${RETAIN_DAYS} days after the decision`);
-  await DB.prepare("DELETE FROM hr_hits WHERE at < ?").bind(t - DAY).run();
+  if (await dueOnce(DB, "tidy_hire", HOUR, t)) await DB.prepare("DELETE FROM hr_hits WHERE at < ?").bind(t - DAY).run();
   return old.results.length;
 }
 
