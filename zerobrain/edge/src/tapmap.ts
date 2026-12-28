@@ -137,7 +137,8 @@ export const JOBS: Job[] = [
   { id: "ig", label: "Replies overview", does: "Each channel's replies, keywords and drafts", where: "cloud", command: "/ig", next: ["ig_leads"] },
   { id: "ig_leads", label: "Leads", does: "People who asked about a property", where: "cloud", command: "/ig leads" },
   { id: "posts", label: "Post ideas", does: "Post drafts in your voice", where: "laptop", command: "write 3 posts" },
-  { id: "edit", label: "Video edits", does: "Premiere edits on the Mac", where: "mac", command: "/edit" },
+  // Video edits (/edit) left the menus on 29 Dec 2026: they need the Mac worker, which is not connected. /edit still
+  // answers when typed; put the line back when the Mac connects.
 
   // ---- hiring
   { id: "hire", label: "Hiring", does: "Open roles, applicants and links", where: "cloud", command: "/hire", next: ["hire_digest"] },
@@ -175,7 +176,7 @@ export const JOBS: Job[] = [
 export const AREAS_HOME: Area[] = [
   { id: "day", symbol: "📅", label: "My day", intro: "Your day. Tap one.", groups: [{ title: "Calendar", jobs: ["today", "tomorrow", "week"] }, { title: "Reminders", jobs: ["reminders", "remind_new"] }, { title: "Brief", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
   { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "Money", jobs: ["cost", "emi", "invest", "yield", "rate", "fee"] }, { title: "Land", jobs: ["landcheck", "plot", "docs", "units"] }, { title: "Selling", jobs: ["listing", "visits", "place", "pins"] }] },
-  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "edit", "design", "library"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume", "landlook", "plotfind"] }] },
+  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "design", "library"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume", "landlook", "plotfind"] }] },
   { id: "social", symbol: "📣", label: "Social", intro: "Social media. To post, just send me the video or photo. Or tap a platform.", groups: [{ title: "Posts", jobs: ["post_new", "captions", "queue"] }, { title: "Platforms", jobs: ["p_fb", "p_ig", "p_th", "p_yt", "p_tt", "p_wa", "p_all"] }, { title: "Replies", jobs: ["ig", "ig_leads", "auto_replies", "test_off"] }, { title: "More", jobs: ["posts"] }] },
   { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "Hiring", jobs: ["hire", "hire_new", "hire_digest"] }] },
   { id: "memory", symbol: "🧠", label: "Memory", intro: "What I remember. Tap one.", groups: [{ title: "Notes", jobs: ["find", "memory", "remember", "forget", "ventures", "tidy"] }, { title: "Learning", jobs: ["good", "bad", "fix", "learn", "learn_undo", "eval"] }] },

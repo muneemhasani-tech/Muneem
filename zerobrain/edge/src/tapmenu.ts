@@ -195,7 +195,6 @@ const HINTS: Array<[RegExp, string[]]> = [
   [/laptop|computer|online|offline/i, ["status", "alerts"]],
   [/usage|budget|tokens|engine/i, ["usage", "engines"]],
   [/wrong|incorrect|not right/i, ["bad", "fix"]],
-  [/video|premiere/i, ["edit"]],
   [/\bcode\b|\bbug\b|script|website/i, ["code"]],
   [/brief|morning/i, ["brief_now"]],
 ];
