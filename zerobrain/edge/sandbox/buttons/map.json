@@ -1,32 +1,129 @@
 {
  "areas": [
   {
+   "id": "home",
+   "symbol": "⌂",
+   "label": "Home",
+   "intro": "Tap what you need. You can also just type, or send a voice note.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "day",
+      "property",
+      "mra"
+     ]
+    }
+   ]
+  },
+  {
    "id": "day",
-   "symbol": "📅",
-   "label": "My day",
+   "symbol": "🗓",
+   "label": "Today",
    "intro": "Your day. Tap one.",
    "groups": [
     {
-     "title": "Calendar",
+     "title": "",
+     "jobs": [
+      "calendar_m",
+      "remind_m",
+      "work_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "calendar_m",
+   "symbol": "📅",
+   "label": "My day",
+   "intro": "Which day?",
+   "groups": [
+    {
+     "title": "",
      "jobs": [
       "today",
       "tomorrow",
       "week"
      ]
-    },
+    }
+   ]
+  },
+  {
+   "id": "remind_m",
+   "symbol": "⏰",
+   "label": "Remind me",
+   "intro": "Reminders and the morning brief.",
+   "groups": [
     {
-     "title": "Reminders",
+     "title": "",
      "jobs": [
+      "remind_new",
       "reminders",
-      "remind_new"
+      "brief_m"
      ]
-    },
+    }
+   ]
+  },
+  {
+   "id": "brief_m",
+   "symbol": "☀",
+   "label": "Morning brief",
+   "intro": "The 9 AM brief.",
+   "groups": [
     {
-     "title": "Brief",
+     "title": "",
      "jobs": [
       "brief_now",
       "brief_onoff",
       "calendar"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "work_m",
+   "symbol": "🛠",
+   "label": "Do a job",
+   "intro": "Jobs I do for you.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "work_new",
+      "myjobs_m",
+      "laptopwork_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "myjobs_m",
+   "symbol": "✅",
+   "label": "Check on jobs",
+   "intro": "What is running and what ran.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "work_list",
+      "tasks",
+      "jobs"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "laptopwork_m",
+   "symbol": "🤖",
+   "label": "Laptop helpers",
+   "intro": "Claude Code, skills, and stop.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "code",
+      "skills",
+      "stop"
      ]
     }
    ]
@@ -38,30 +135,119 @@
    "intro": "Property. Tap one.",
    "groups": [
     {
-     "title": "Money",
+     "title": "",
+     "jobs": [
+      "money_m",
+      "land_m",
+      "sell_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "money_m",
+   "symbol": "🧾",
+   "label": "Money",
+   "intro": "Money questions.",
+   "groups": [
+    {
+     "title": "",
      "jobs": [
       "cost",
+      "loans_m",
+      "pricecheck_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "loans_m",
+   "symbol": "🏦",
+   "label": "Loan and rent",
+   "intro": "Loans and rent.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
       "emi",
       "invest",
-      "yield",
+      "yield"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "pricecheck_m",
+   "symbol": "📏",
+   "label": "Price check",
+   "intro": "Prices and sizes.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
       "rate",
+      "units",
       "fee"
      ]
-    },
+    }
+   ]
+  },
+  {
+   "id": "land_m",
+   "symbol": "📜",
+   "label": "Land",
+   "intro": "Land and plots.",
+   "groups": [
     {
-     "title": "Land",
+     "title": "",
      "jobs": [
-      "landcheck",
-      "plot",
-      "docs",
-      "units"
+      "checkplot_m",
+      "papers_m",
+      "places_m"
      ]
-    },
+    }
+   ]
+  },
+  {
+   "id": "checkplot_m",
+   "symbol": "🔎",
+   "label": "Check a plot",
+   "intro": "Which check?",
+   "groups": [
     {
-     "title": "Selling",
+     "title": "",
      "jobs": [
-      "listing",
-      "visits",
+      "landlook",
+      "plotfind",
+      "plot"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "papers_m",
+   "symbol": "📑",
+   "label": "Papers needed",
+   "intro": "Papers and free checks.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "docs",
+      "landcheck"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "places_m",
+   "symbol": "📍",
+   "label": "Saved places",
+   "intro": "Places and tours.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
       "place",
       "pins",
       "tour"
@@ -70,56 +256,113 @@
    ]
   },
   {
-   "id": "jobs",
-   "symbol": "🛠",
-   "label": "Jobs",
-   "intro": "Jobs I do for you. Tap one.",
+   "id": "sell_m",
+   "symbol": "✍",
+   "label": "Sell",
+   "intro": "Selling.",
    "groups": [
     {
-     "title": "Jobs",
+     "title": "",
      "jobs": [
-      "work_new",
-      "work_list",
-      "code"
-     ]
-    },
-    {
-     "title": "Laptop work",
-     "jobs": [
-      "tasks",
-      "jobs",
-      "skills",
-      "stop",
-      "resume"
+      "listing",
+      "designs_m",
+      "visits"
      ]
     }
    ]
   },
   {
-   "id": "social",
-   "symbol": "📣",
-   "label": "Social",
-   "intro": "Social media. Tap one.",
+   "id": "designs_m",
+   "symbol": "🎬",
+   "label": "Post designs",
+   "intro": "Designs and videos.",
    "groups": [
     {
-     "title": "Posts",
+     "title": "",
+     "jobs": [
+      "design",
+      "library",
+      "edit"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "mra",
+   "symbol": "📣",
+   "label": "MRA",
+   "intro": "MRA. To post, just send me the video or photo. Or tap one.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "post_m",
+      "people_m",
+      "platforms_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "post_m",
+   "symbol": "✏",
+   "label": "Post",
+   "intro": "Posting.",
+   "groups": [
+    {
+     "title": "",
      "jobs": [
       "post_new",
-      "queue",
-      "posts"
+      "captions",
+      "postmore_m"
      ]
-    },
+    }
+   ]
+  },
+  {
+   "id": "postmore_m",
+   "symbol": "🗂",
+   "label": "Waiting posts",
+   "intro": "Waiting posts, ideas and test mode.",
+   "groups": [
     {
-     "title": "Instagram",
+     "title": "",
+     "jobs": [
+      "queue",
+      "posts",
+      "test_off"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "people_m",
+   "symbol": "💼",
+   "label": "People",
+   "intro": "Leads, hiring and meetings.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "leads_m",
+      "hiring",
+      "meetings_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "leads_m",
+   "symbol": "📸",
+   "label": "Replies and leads",
+   "intro": "Replies and leads.",
+   "groups": [
+    {
+     "title": "",
      "jobs": [
       "ig",
-      "ig_leads"
-     ]
-    },
-    {
-     "title": "Video",
-     "jobs": [
-      "edit"
+      "ig_leads",
+      "auto_replies"
      ]
     }
    ]
@@ -131,7 +374,7 @@
    "intro": "Hiring. Tap one.",
    "groups": [
     {
-     "title": "Hiring",
+     "title": "",
      "jobs": [
       "hire",
       "hire_new",
@@ -141,43 +384,13 @@
    ]
   },
   {
-   "id": "memory",
-   "symbol": "🧠",
-   "label": "Memory",
-   "intro": "What I remember. Tap one.",
-   "groups": [
-    {
-     "title": "Notes",
-     "jobs": [
-      "find",
-      "memory",
-      "remember",
-      "forget",
-      "ventures",
-      "tidy"
-     ]
-    },
-    {
-     "title": "Learning",
-     "jobs": [
-      "good",
-      "bad",
-      "fix",
-      "learn",
-      "learn_undo",
-      "eval"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "meetings",
+   "id": "meetings_m",
    "symbol": "🎙",
    "label": "Meetings",
-   "intro": "Meetings. Tap one.",
+   "intro": "Meetings.",
    "groups": [
     {
-     "title": "Meetings",
+     "title": "",
      "jobs": [
       "meetings",
       "notes_how",
@@ -187,25 +400,207 @@
    ]
   },
   {
+   "id": "platforms_m",
+   "symbol": "🔔",
+   "label": "Platforms",
+   "intro": "Each platform's settings.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "plat1_m",
+      "plat2_m",
+      "p_all"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "plat1_m",
+   "symbol": "🔔",
+   "label": "FB, Insta, WhatsApp",
+   "intro": "Which one?",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "p_fb",
+      "p_ig",
+      "p_wa"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "plat2_m",
+   "symbol": "🔔",
+   "label": "YouTube, TikTok, more",
+   "intro": "Threads, YouTube or TikTok?",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "p_th",
+      "p_yt",
+      "p_tt"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "settings",
+   "symbol": "⚙",
+   "label": "Settings",
+   "intro": "Settings. Tap one.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "laptop",
+      "memory_m",
+      "learning_m"
+     ]
+    }
+   ]
+  },
+  {
    "id": "laptop",
    "symbol": "💻",
    "label": "Laptop",
-   "intro": "Your laptop. Tap one.",
+   "intro": "Your laptop.",
    "groups": [
     {
-     "title": "Laptop",
+     "title": "",
      "jobs": [
       "status",
       "usage",
-      "engines",
-      "alerts"
+      "laptopset_m"
      ]
-    },
+    }
+   ]
+  },
+  {
+   "id": "laptopset_m",
+   "symbol": "💻",
+   "label": "More laptop",
+   "intro": "Engines, alerts and starting again.",
+   "groups": [
     {
-     "title": "Teaching",
+     "title": "",
+     "jobs": [
+      "engines",
+      "alerts",
+      "resume"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "memory_m",
+   "symbol": "🧠",
+   "label": "Memory",
+   "intro": "What I remember.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "knows_m",
+      "remember",
+      "notes_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "knows_m",
+   "symbol": "🧠",
+   "label": "What you know",
+   "intro": "What I keep about you.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "memory",
+      "ventures",
+      "forget"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "notes_m",
+   "symbol": "🔎",
+   "label": "Search my notes",
+   "intro": "Search and tidy your notes.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "find",
+      "tidy"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "learning_m",
+   "symbol": "📈",
+   "label": "Learning",
+   "intro": "What I'm learning.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "learned_m",
+      "teach_m",
+      "fix_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "learned_m",
+   "symbol": "📈",
+   "label": "What I learned",
+   "intro": "Lessons so far.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "learn",
+      "learn_undo",
+      "syllabus"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "teach_m",
+   "symbol": "📈",
+   "label": "Teach now",
+   "intro": "Lessons and tests.",
+   "groups": [
+    {
+     "title": "",
      "jobs": [
       "teach",
-      "syllabus"
+      "eval"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "fix_m",
+   "symbol": "👍",
+   "label": "Correct me",
+   "intro": "Rate my last answer.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "good",
+      "bad",
+      "fix"
      ]
     }
    ]
@@ -288,6 +683,10 @@
        "Every day 8 AM",
        "every day 8:00"
       ]
+     ],
+     "top": [
+      0,
+      3
      ],
      "other": true
     },
@@ -419,6 +818,10 @@
        "3cr"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     }
    ]
@@ -463,6 +866,10 @@
        "3cr"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     },
     {
@@ -485,6 +892,10 @@
        "12%",
        "12%"
       ]
+     ],
+     "top": [
+      1,
+      2
      ],
      "other": true
     },
@@ -552,6 +963,10 @@
        "3cr"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     },
     {
@@ -582,6 +997,10 @@
        "1 lakh",
        "100k"
       ]
+     ],
+     "top": [
+      1,
+      2
      ],
      "other": true
     }
@@ -626,6 +1045,10 @@
        "3cr"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     },
     {
@@ -656,6 +1079,10 @@
        "1 lakh",
        "100k"
       ]
+     ],
+     "top": [
+      1,
+      2
      ],
      "other": true
     }
@@ -727,6 +1154,10 @@
        "2500 sqft"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     },
     {
@@ -757,6 +1188,10 @@
        "3 crore",
        "3cr"
       ]
+     ],
+     "top": [
+      1,
+      2
      ],
      "other": true
     }
@@ -834,6 +1269,10 @@
        "3cr"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     }
    ]
@@ -900,7 +1339,30 @@
     }
    ],
    "next": [
+    "landlook",
     "plot"
+   ]
+  },
+  {
+   "id": "plotfind",
+   "label": "Find a plot",
+   "does": "The laptop reads the free DLRMS records and says which dags a project plot most likely sits on",
+   "where": "laptop",
+   "command": "/plotfind",
+   "prompt": "plotfind",
+   "next": [
+    "landlook"
+   ]
+  },
+  {
+   "id": "landlook",
+   "label": "Look up a khatian or dag",
+   "does": "The laptop reads the free DLRMS search and tells you who is on a khatian or a dag",
+   "where": "laptop",
+   "command": "/landlook",
+   "prompt": "landlook",
+   "next": [
+    "plotfind"
    ]
   },
   {
@@ -908,21 +1370,8 @@
    "label": "Plot report",
    "does": "The khatian and RAJUK report checked against each other",
    "where": "cloud",
-   "command": "/plot mouza {mouza} dag {dag}",
-   "steps": [
-    {
-     "key": "mouza",
-     "ask": "Which mouza? (plots you sent papers for come first)",
-     "chips": [],
-     "other": true
-    },
-    {
-     "key": "dag",
-     "ask": "Which dag?",
-     "chips": [],
-     "other": true
-    }
-   ]
+   "command": "/plot",
+   "prompt": "plot"
   },
   {
    "id": "listing",
@@ -1008,6 +1457,10 @@
        "2500 sqft"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     },
     {
@@ -1039,6 +1492,10 @@
        "3cr"
       ]
      ],
+     "top": [
+      1,
+      2
+     ],
      "other": true
     }
    ]
@@ -1048,15 +1505,8 @@
    "label": "Plan site visits",
    "does": "The shortest order to visit places",
    "where": "cloud",
-   "command": "/visits {places}",
-   "steps": [
-    {
-     "key": "places",
-     "ask": "Which places? Tap the saved ones, or type them",
-     "chips": [],
-     "other": true
-    }
-   ]
+   "command": "/visits",
+   "prompt": "visits"
   },
   {
    "id": "place",
@@ -1155,15 +1605,8 @@
    "label": "Ask Claude Code",
    "does": "A coding job on the laptop",
    "where": "laptop",
-   "command": "/code {what}",
-   "steps": [
-    {
-     "key": "what",
-     "ask": "What should Claude Code do?",
-     "chips": [],
-     "other": true
-    }
-   ]
+   "command": "/code",
+   "prompt": "code"
   },
   {
    "id": "tasks",
@@ -1204,39 +1647,302 @@
    "command": "/resume"
   },
   {
-   "id": "ig",
-   "label": "Instagram replies",
-   "does": "Auto-replies, leads and drafts",
+   "id": "post_new",
+   "label": "Post a video or photo",
+   "does": "How to post: send it here, then tap where and when",
    "where": "cloud",
-   "command": "/ig",
+   "command": "/post",
    "next": [
-    "ig_leads"
+    "design"
    ]
   },
   {
-   "id": "ig_leads",
-   "label": "Instagram leads",
-   "does": "People who asked about a property",
+   "id": "design",
+   "label": "Make a picture post",
+   "does": "A static or carousel in MRA's design from your idea; you approve before it posts",
+   "where": "laptop",
+   "command": "/skill mra-visual-posts make auto",
+   "prompt": "design",
+   "next": [
+    "library"
+   ]
+  },
+  {
+   "id": "library",
+   "label": "Picture library",
+   "does": "MRA's own photos and free photos the designs use: add, find, see",
+   "where": "laptop",
+   "command": "/skill mra-visual-posts library"
+  },
+  {
+   "id": "captions",
+   "label": "Write captions",
+   "does": "Captions for each platform in MRA's voice",
    "where": "cloud",
-   "command": "/ig leads"
+   "command": "/captions",
+   "prompt": "captions"
   },
   {
    "id": "queue",
-   "label": "Post queue",
-   "does": "Posts waiting to go out",
+   "label": "Waiting posts",
+   "does": "Posts waiting for your OK or their time",
    "where": "cloud",
    "command": "/queue"
   },
   {
-   "id": "post_new",
-   "label": "Schedule a post",
-   "does": "Send a photo, then pick where and when",
+   "id": "p_fb",
+   "label": "Facebook",
+   "does": "Facebook replies and posting",
    "where": "cloud",
-   "command": "/schedule {when} {where}",
+   "command": "{v}",
    "steps": [
     {
-     "key": "where",
-     "ask": "Where?",
+     "key": "v",
+     "ask": "Facebook. Replies to comments and messages:",
+     "chips": [
+      [
+       "Ask me first",
+       "/ig fb on"
+      ],
+      [
+       "Off",
+       "/ig fb off"
+      ],
+      [
+       "Is it connected?",
+       "/queue check"
+      ]
+     ]
+    }
+   ],
+   "next": [
+    "auto_replies",
+    "post_new"
+   ]
+  },
+  {
+   "id": "p_ig",
+   "label": "Instagram",
+   "does": "Instagram replies and posting",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "Instagram. Replies to comments and messages:",
+     "chips": [
+      [
+       "Ask me first",
+       "/ig ig on"
+      ],
+      [
+       "Off",
+       "/ig ig off"
+      ],
+      [
+       "Is it connected?",
+       "/queue check"
+      ]
+     ]
+    }
+   ],
+   "next": [
+    "auto_replies",
+    "ig_leads"
+   ]
+  },
+  {
+   "id": "p_th",
+   "label": "Threads",
+   "does": "Threads posting",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "Threads. To post, send me the video or photo. Check:",
+     "chips": [
+      [
+       "Is it connected?",
+       "/queue check"
+      ],
+      [
+       "Waiting posts",
+       "/queue"
+      ]
+     ]
+    }
+   ],
+   "next": [
+    "post_new"
+   ]
+  },
+  {
+   "id": "p_yt",
+   "label": "YouTube",
+   "does": "YouTube uploads and who can see them",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "YouTube. New videos go up as:",
+     "chips": [
+      [
+       "Private",
+       "/queue youtube private"
+      ],
+      [
+       "Unlisted",
+       "/queue youtube unlisted"
+      ],
+      [
+       "Public",
+       "/queue youtube public"
+      ],
+      [
+       "Is it connected?",
+       "/queue check"
+      ]
+     ]
+    }
+   ],
+   "next": [
+    "post_new"
+   ]
+  },
+  {
+   "id": "p_tt",
+   "label": "TikTok",
+   "does": "TikTok drafts",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "TikTok. Videos go to your TikTok inbox as drafts; you post them in the app. Check:",
+     "chips": [
+      [
+       "Is it connected?",
+       "/queue check"
+      ],
+      [
+       "Waiting posts",
+       "/queue"
+      ]
+     ]
+    }
+   ],
+   "next": [
+    "post_new"
+   ]
+  },
+  {
+   "id": "p_wa",
+   "label": "WhatsApp",
+   "does": "WhatsApp replies",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "WhatsApp. Replies to messages:",
+     "chips": [
+      [
+       "Ask me first",
+       "/ig wa on"
+      ],
+      [
+       "Off",
+       "/ig wa off"
+      ],
+      [
+       "How many are left?",
+       "/ig"
+      ]
+     ]
+    }
+   ],
+   "next": [
+    "auto_replies"
+   ]
+  },
+  {
+   "id": "p_all",
+   "label": "All platforms",
+   "does": "Check, test mode, stop and start",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "All platforms:",
+     "chips": [
+      [
+       "Check connections",
+       "/queue check"
+      ],
+      [
+       "Waiting posts",
+       "/queue"
+      ],
+      [
+       "Test mode on",
+       "/queue test on"
+      ],
+      [
+       "Is test mode on?",
+       "/queue test"
+      ],
+      [
+       "Stop everything",
+       "/ig pause"
+      ],
+      [
+       "Start again",
+       "/ig resume"
+      ]
+     ]
+    }
+   ],
+   "next": [
+    "test_off",
+    "auto_replies"
+   ]
+  },
+  {
+   "id": "test_off",
+   "label": "Post for real",
+   "does": "Turn test mode off: approved posts go public",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "Turn test mode off? Posts you approve from now on go out publicly.",
+     "chips": [
+      [
+       "Yes, post for real",
+       "/queue test off"
+      ],
+      [
+       "No, keep testing",
+       "/queue test"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "auto_replies",
+   "label": "Auto replies",
+   "does": "Keyword replies go out without your tap",
+   "where": "cloud",
+   "command": "/ig {ch} {ok}",
+   "steps": [
+    {
+     "key": "ch",
+     "ask": "Auto replies where?",
      "chips": [
       [
        "Instagram",
@@ -1247,41 +1953,49 @@
        "fb"
       ],
       [
-       "LinkedIn",
-       "li"
-      ],
-      [
-       "All",
-       "all"
+       "WhatsApp",
+       "wa"
       ]
      ]
     },
     {
-     "key": "when",
-     "ask": "When?",
+     "key": "ok",
+     "ask": "Keyword replies would go out by themselves, with exactly your words. AI drafts still wait for your tap. Sure?",
      "chips": [
       [
-       "Now",
-       "now"
+       "Yes, auto",
+       "auto"
       ],
       [
-       "Today 8 PM",
-       "today 20:00"
-      ],
-      [
-       "Tomorrow 10 AM",
-       "tomorrow 10:00"
+       "No, ask me first",
+       "on"
       ]
-     ],
-     "other": true
+     ]
     }
    ]
+  },
+  {
+   "id": "ig",
+   "label": "Replies overview",
+   "does": "Each channel's replies, keywords and drafts",
+   "where": "cloud",
+   "command": "/ig",
+   "next": [
+    "ig_leads"
+   ]
+  },
+  {
+   "id": "ig_leads",
+   "label": "Leads",
+   "does": "People who asked about a property",
+   "where": "cloud",
+   "command": "/ig leads"
   },
   {
    "id": "posts",
    "label": "Post ideas",
    "does": "Post drafts in your voice",
-   "where": "cloud",
+   "where": "laptop",
    "command": "write 3 posts"
   },
   {
@@ -1341,15 +2055,8 @@
    "label": "Search my notes",
    "does": "Find anything from chats and notes",
    "where": "cloud",
-   "command": "/find {q}",
-   "steps": [
-    {
-     "key": "q",
-     "ask": "Look for:",
-     "chips": [],
-     "other": true
-    }
-   ]
+   "command": "/find",
+   "prompt": "find"
   },
   {
    "id": "memory",
@@ -1363,30 +2070,16 @@
    "label": "Remember this",
    "does": "Save a fact",
    "where": "laptop",
-   "command": "/remember {fact}",
-   "steps": [
-    {
-     "key": "fact",
-     "ask": "What should I remember?",
-     "chips": [],
-     "other": true
-    }
-   ]
+   "command": "/remember",
+   "prompt": "remember"
   },
   {
    "id": "forget",
    "label": "Forget something",
-   "does": "Tap a fact to delete it",
+   "does": "Name a fact to delete it",
    "where": "laptop",
-   "command": "/forget {name}",
-   "steps": [
-    {
-     "key": "name",
-     "ask": "Which one? (your saved facts show as buttons)",
-     "chips": [],
-     "other": true
-    }
-   ]
+   "command": "/forget",
+   "prompt": "forget"
   },
   {
    "id": "ventures",
@@ -1448,15 +2141,8 @@
    "label": "Correct me",
    "does": "Tell me the right answer",
    "where": "cloud",
-   "command": "/fix {right}",
-   "steps": [
-    {
-     "key": "right",
-     "ask": "What is right?",
-     "chips": [],
-     "other": true
-    }
-   ]
+   "command": "/fix",
+   "prompt": "fix"
   },
   {
    "id": "meetings",
@@ -1468,8 +2154,8 @@
   {
    "id": "notes_how",
    "label": "Notes from a recording",
-   "does": "Send a recording; I tap out notes",
-   "where": "cloud",
+   "does": "Send a recording with the caption notes",
+   "where": "laptop",
    "command": "/notes"
   },
   {

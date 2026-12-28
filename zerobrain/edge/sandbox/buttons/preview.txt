@@ -1,104 +1,303 @@
-ZeroBrain, all by tapping (sandbox preview)
+ZeroBrain, all by tapping (sandbox preview). No screen has more than 3 choices.
 
-== Home (always at the bottom of the chat) ==
-Tap what you need. You can also just type or send a voice note.
-[ 📅 My day ]    [ 🏠 Property ]  [ 🛠 Jobs ]     
-[ 📣 Social ]    [ 🧑‍💼 Hiring ] [ 🧠 Memory ]   
-[ 🎙 Meetings ]  [ 💻 Laptop ]    [ ☰ Everything ]
+== Home ==
+Tap what you need. You can also just type, or send a voice note.
+[ 🗓 Today ]   
+[ 🏠 Property ]
+[ 📣 MRA ]     
+[ ⚙️ Settings ]
+
+== 🗓 Today ==
+🗓 Your day. Tap one.
+[ 📅 My day ]  
+[ ⏰ Remind me ]
+[ 🛠 Do a job ]
+[ ⌂ Home ]     
 
 == 📅 My day ==
-📅 Your day. Tap one.
-[ Today ]                   [ Tomorrow ]               
-[ This week ]               [ My reminders ]           
-[ New reminder ]            [ Morning brief now ]      
-[ Morning brief on or off ] [ Link my calendar ]       
-[ ⌂ Home ]                 
+📅 Which day?
+[ Today ]     
+[ Tomorrow ]  
+[ This week ] 
+[ ‹ Back ]     [ ⌂ Home ]    
+
+== ⏰ Remind me ==
+⏰ Reminders and the morning brief.
+[ New reminder ]   
+[ My reminders ]   
+[ ☀ Morning brief ]
+[ ‹ Back ]          [ ⌂ Home ]         
+
+== ☀ Morning brief ==
+☀ The 9 AM brief.
+[ Morning brief now ]      
+[ Morning brief on or off ]
+[ Link my calendar ]       
+[ ‹ Back ]                  [ ⌂ Home ]                 
+
+== 🛠 Do a job ==
+🛠 Jobs I do for you.
+[ New job ]          
+[ ✅ Check on jobs ]  
+[ 🤖 Laptop helpers ]
+[ ‹ Back ]            [ ⌂ Home ]           
+
+== ✅ Check on jobs ==
+✅ What is running and what ran.
+[ My jobs ]     
+[ Recent tasks ]
+[ Schedules ]   
+[ ‹ Back ]       [ ⌂ Home ]      
+
+== 🤖 Laptop helpers ==
+🤖 Claude Code, skills, and stop.
+[ Ask Claude Code ]
+[ Skills ]         
+[ Stop everything ]
+[ ‹ Back ]          [ ⌂ Home ]         
 
 == 🏠 Property ==
 🏠 Property. Tap one.
-[ Registration cost ]  [ Loan payment ]      
-[ Rent or buy ]        [ Rental income ]     
-[ Price per sqft ]     [ MRA fee ]           
-[ Check land records ] [ Plot report ]       
-[ Papers needed ]      [ Katha to sqft ]     
-[ Write a listing ]    [ Plan site visits ]  
-[ Nearby places ]      [ Saved places ]      
-[ 3D tours ]          
-[ ⌂ Home ]            
+[ 🧾 Money ]  
+[ 📜 Land ]   
+[ ✍ Sell ]    
+[ ⌂ Home ]    
 
-== 🛠 Jobs ==
-🛠 Jobs I do for you. Tap one.
-[ New job ]         [ My jobs ]        
-[ Ask Claude Code ] [ Recent tasks ]   
-[ Schedules ]       [ Skills ]         
-[ Stop everything ] [ Start again ]    
-[ ⌂ Home ]         
+== 🧾 Money ==
+🧾 Money questions.
+[ Registration cost ]
+[ 🏦 Loan and rent ] 
+[ 📏 Price check ]   
+[ ‹ Back ]            [ ⌂ Home ]           
 
-== 📣 Social ==
-📣 Social media. Tap one.
-[ Schedule a post ]   [ Post queue ]       
-[ Post ideas ]        [ Instagram replies ]
-[ Instagram leads ]   [ Video edits ]      
-[ ⌂ Home ]           
+== 🏦 Loan and rent ==
+🏦 Loans and rent.
+[ Loan payment ] 
+[ Rent or buy ]  
+[ Rental income ]
+[ ‹ Back ]        [ ⌂ Home ]       
+
+== 📏 Price check ==
+📏 Prices and sizes.
+[ Price per sqft ]
+[ Katha to sqft ] 
+[ MRA fee ]       
+[ ‹ Back ]         [ ⌂ Home ]        
+
+== 📜 Land ==
+📜 Land and plots.
+[ 🔎 Check a plot ] 
+[ 📑 Papers needed ]
+[ 📍 Saved places ] 
+[ ‹ Back ]           [ ⌂ Home ]          
+
+== 🔎 Check a plot ==
+🔎 Which check?
+[ Look up a khatian or dag ]
+[ Find a plot ]             
+[ Plot report ]             
+[ ‹ Back ]                   [ ⌂ Home ]                  
+
+== 📑 Papers needed ==
+📑 Papers and free checks.
+[ Papers needed ]     
+[ Check land records ]
+[ ‹ Back ]             [ ⌂ Home ]            
+
+== 📍 Saved places ==
+📍 Places and tours.
+[ Nearby places ]
+[ Saved places ] 
+[ 3D tours ]     
+[ ‹ Back ]        [ ⌂ Home ]       
+
+== ✍ Sell ==
+✍ Selling.
+[ Write a listing ] 
+[ 🎬 Post designs ] 
+[ Plan site visits ]
+[ ‹ Back ]           [ ⌂ Home ]          
+
+== 🎬 Post designs ==
+🎬 Designs and videos.
+[ Make a picture post ]
+[ Picture library ]    
+[ Video edits ]        
+[ ‹ Back ]              [ ⌂ Home ]             
+
+== 📣 MRA ==
+📣 MRA. To post, just send me the video or photo. Or tap one.
+[ ✏ Post ]      
+[ 💼 People ]   
+[ 🔔 Platforms ]
+[ ⌂ Home ]      
+
+== ✏ Post ==
+✏ Posting.
+[ Post a video or photo ]
+[ Write captions ]       
+[ 🗂 Waiting posts ]     
+[ ‹ Back ]                [ ⌂ Home ]               
+
+== 🗂 Waiting posts ==
+🗂 Waiting posts, ideas and test mode.
+[ Waiting posts ]
+[ Post ideas ]   
+[ Post for real ]
+[ ‹ Back ]        [ ⌂ Home ]       
+
+== 💼 People ==
+💼 Leads, hiring and meetings.
+[ 📸 Replies and leads ]
+[ 🧑‍💼 Hiring ]        
+[ 🎙 Meetings ]         
+[ ‹ Back ]               [ ⌂ Home ]              
+
+== 📸 Replies and leads ==
+📸 Replies and leads.
+[ Replies overview ]
+[ Leads ]           
+[ Auto replies ]    
+[ ‹ Back ]           [ ⌂ Home ]          
 
 == 🧑‍💼 Hiring ==
 🧑‍💼 Hiring. Tap one.
-[ Hiring ]         [ Open a role ]   
+[ Hiring ]        
+[ Open a role ]   
 [ New applicants ]
-[ ⌂ Home ]        
-
-== 🧠 Memory ==
-🧠 What I remember. Tap one.
-[ Search my notes ]        [ What you know about me ]
-[ Remember this ]          [ Forget something ]      
-[ My ventures ]            [ Tidy my notes ]         
-[ Good answer ]            [ Wrong answer ]          
-[ Correct me ]             [ What I learned ]        
-[ Undo last lesson ]       [ Test questions ]        
-[ ⌂ Home ]                
+[ ‹ Back ]         [ ⌂ Home ]        
 
 == 🎙 Meetings ==
-🎙 Meetings. Tap one.
-[ Recent meetings ]        [ Notes from a recording ]
+🎙 Meetings.
+[ Recent meetings ]       
+[ Notes from a recording ]
 [ Recording notice ]      
-[ ⌂ Home ]                
+[ ‹ Back ]                 [ ⌂ Home ]                
+
+== 🔔 Platforms ==
+🔔 Each platform's settings.
+[ 🔔 FB, Insta, WhatsApp ]  
+[ 🔔 YouTube, TikTok, more ]
+[ All platforms ]           
+[ ‹ Back ]                   [ ⌂ Home ]                  
+
+== 🔔 FB, Insta, WhatsApp ==
+🔔 Which one?
+[ Facebook ]  
+[ Instagram ] 
+[ WhatsApp ]  
+[ ‹ Back ]     [ ⌂ Home ]    
+
+== 🔔 YouTube, TikTok, more ==
+🔔 Threads, YouTube or TikTok?
+[ Threads ]   
+[ YouTube ]   
+[ TikTok ]    
+[ ‹ Back ]     [ ⌂ Home ]    
+
+== ⚙ Settings ==
+⚙ Settings. Tap one.
+[ 💻 Laptop ]  
+[ 🧠 Memory ]  
+[ 📈 Learning ]
+[ ⌂ Home ]     
 
 == 💻 Laptop ==
-💻 Your laptop. Tap one.
-[ Is my laptop on? ]  [ Usage ]            
-[ AI engines ]        [ Laptop alerts ]    
-[ Teach now ]         [ What I'm learning ]
-[ ⌂ Home ]           
+💻 Your laptop.
+[ Is my laptop on? ]
+[ Usage ]           
+[ 💻 More laptop ]  
+[ ‹ Back ]           [ ⌂ Home ]          
+
+== 💻 More laptop ==
+💻 Engines, alerts and starting again.
+[ AI engines ]   
+[ Laptop alerts ]
+[ Start again ]  
+[ ‹ Back ]        [ ⌂ Home ]       
+
+== 🧠 Memory ==
+🧠 What I remember.
+[ 🧠 What you know ]  
+[ Remember this ]     
+[ 🔎 Search my notes ]
+[ ‹ Back ]             [ ⌂ Home ]            
+
+== 🧠 What you know ==
+🧠 What I keep about you.
+[ What you know about me ]
+[ My ventures ]           
+[ Forget something ]      
+[ ‹ Back ]                 [ ⌂ Home ]                
+
+== 🔎 Search my notes ==
+🔎 Search and tidy your notes.
+[ Search my notes ]
+[ Tidy my notes ]  
+[ ‹ Back ]          [ ⌂ Home ]         
+
+== 📈 Learning ==
+📈 What I'm learning.
+[ 📈 What I learned ]
+[ 📈 Teach now ]     
+[ 👍 Correct me ]    
+[ ‹ Back ]            [ ⌂ Home ]           
+
+== 📈 What I learned ==
+📈 Lessons so far.
+[ What I learned ]   
+[ Undo last lesson ] 
+[ What I'm learning ]
+[ ‹ Back ]            [ ⌂ Home ]           
+
+== 📈 Teach now ==
+📈 Lessons and tests.
+[ Teach now ]     
+[ Test questions ]
+[ ‹ Back ]         [ ⌂ Home ]        
+
+== 👍 Correct me ==
+👍 Rate my last answer.
+[ Good answer ] 
+[ Wrong answer ]
+[ Correct me ]  
+[ ‹ Back ]       [ ⌂ Home ]      
 
 == A job with questions: Registration cost ==
+Registration cost
+
 What is being sold?
-[ Flat from a developer ] [ Flat, resale ]         
-[ Land, city ]            [ Land, union ]          
+[ Flat from a developer ]
+[ Flat, resale ]         
+[ More… ]                
 [ ‹ Back ]                [ ⌂ Home ]               
 
+Registration cost: Flat from a developer
+
 Deed value?
-[ 50 lakh ]    [ 80 lakh ]    [ 1 crore ]   
-[ 1.5 crore ]  [ 2 crore ]    [ 3 crore ]   
-[ Other… ]    
-[ ‹ Back ]     [ ⌂ Home ]    
+[ 80 lakh ]       
+[ 1 crore ]       
+[ Type or say it ]
+[ ‹ Back ]         [ ⌂ Home ]        
 
 Runs: /cost 1cr flat developer
 (the answer, then:)
-[ Loan payment ] [ MRA fee ]     
+[ Loan payment ]
+[ MRA fee ]     
 [ Rent or buy ] 
 [ ‹ Back ]       [ ⌂ Home ]      
 
 == After a photo with no caption ==
 Got your photo. What should I do with it?
-[ What is this? ]      [ Floor plan to 3D ]  
-[ Khatian ]            [ RAJUK report ]      
-[ Schedule as a post ]
-[ ⌂ Home ]            
+[ What is this? ]   
+[ Floor plan to 3D ]
+[ More… ]           
 
 == A loose typed message: "khatian check" ==
 I'm not sure what you mean. Is it one of these?
-[ Check land records ] [ Plot report ]       
+[ Check land records ]
+[ Plot report ]       
 [ Papers needed ]     
-[ ☰ Everything ]       [ ⌂ Home ]            
+[ ⌂ Home ]            
 
-Screens reachable: 1265. Jobs: 61.
+Screens reachable: 345. Jobs: 75.

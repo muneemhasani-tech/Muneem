@@ -14,15 +14,20 @@ const datas = (r: any) => ((r.markup?.inline_keyboard ?? []) as any[][]).flat().
 const labels = (r: any) => ((r.markup?.inline_keyboard ?? []) as any[][]).flat().map((b) => b.text as string);
 
 describe("posting by tapping (postwiz)", () => {
-  it("ticks platforms on and off, offers All, and only goes on once one is picked", () => {
-    const none = platformsScreen(video, 0);
-    expect(labels(none)).toEqual(expect.arrayContaining(["▫️ Facebook", "▫️ Instagram", "▫️ Threads", "▫️ YouTube", "▫️ TikTok", "All of them"]));
-    expect(datas(none)).not.toContain("t:w:c:0");
-    const fb = platformsScreen(video, 1);
+  it("asks where with 3 choices, then ticks platforms 3 to a page, and only goes on once one is picked", () => {
+    const first = platformsScreen(video, 0);
+    expect(labels(first)).toEqual(["All of them", "Facebook and Instagram", "Let me pick", "✖ Cancel"]);
+    expect(datas(first)).toEqual(["t:w:c:31", "t:w:c:3", "t:w:p:0:0", "t:w:x"]);
+    const none = wizScreen("p:0:0", video);
+    expect(labels(none)).toEqual(["▫️ Facebook", "▫️ Instagram", "▫️ Threads", "‹ Back", "Next ›", "✖ Cancel"]);
+    expect(datas(none)).toContain("t:w:p:0:1"); // Next shows YouTube and TikTok
+    expect(labels(wizScreen("p:0:1", video))).toEqual(expect.arrayContaining(["▫️ YouTube", "▫️ TikTok"]));
+    expect(datas(wizScreen("p:0:1", video))).not.toContain("t:w:c:0"); // nothing ticked: no Next
+    const fb = wizScreen("p:1", video);
     expect(labels(fb)).toContain("✅ Facebook");
-    expect(datas(fb)).toContain("t:w:p:0"); // tapping a ticked one unticks it
-    expect(datas(fb)).toContain("t:w:c:1");
-    expect(datas(platformsScreen(video, allMask(video)))).toContain("t:w:p:0"); // "Clear all"
+    expect(datas(fb)).toContain("t:w:p:0:0"); // tapping a ticked one unticks it
+    expect(datas(wizScreen("p:1:1", video))).toContain("t:w:c:1");
+    for (const r of [first, none, fb, wizScreen("p:1:1", video)]) expect(labels(r).filter((l) => !["‹ Back", "Next ›", "✖ Cancel"].includes(l)).length).toBeLessThanOrEqual(3);
   });
   it("a photo can't go to YouTube or TikTok", () => {
     expect(labels(platformsScreen(photo, 0)).join(" ")).not.toMatch(/YouTube|TikTok/);
@@ -38,7 +43,8 @@ describe("posting by tapping (postwiz)", () => {
   });
   it("with his text: as it is or MRA captions, then when; the last tap says what to make", () => {
     expect(datas(captionScreen(video, 3))).toEqual(expect.arrayContaining(["t:w:n:3:m", "t:w:n:3:a"]));
-    expect(datas(whenScreen(video, 3, "a"))).toEqual(expect.arrayContaining(["t:w:g:3:a:0", "t:w:g:3:a:3"]));
+    expect(datas(whenScreen(video, 3, "a"))).toEqual(["t:w:g:3:a:0", "t:w:g:3:a:2", "t:w:n:3:a:1", "t:w:c:3", "t:w:x"]);
+    expect(datas(wizScreen("n:3:a:1", video))).toEqual(expect.arrayContaining(["t:w:g:3:a:1", "t:w:g:3:a:3"]));
     expect(wizScreen("g:3:a:2", video)).toEqual({ kind: "go", mask: 3, mode: "a", when: "tomorrow 9:00", whenLabel: "Tomorrow 9 AM" });
     expect(wizScreen("x", video)).toEqual({ kind: "cancel" });
   });
