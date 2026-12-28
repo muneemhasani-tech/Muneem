@@ -3,7 +3,9 @@
 How MRA Real Estate makes Instagram statics and carousels. ChatGPT does the image generation. The quality comes from a clear brief, the right references, the brand rules and careful revision rounds. Every post should look designed by hand, not AI-generated, and every element should mean something. Nothing is posted without the owner's approval of the final image.
 
 ## Made by ZeroBrain (28 Dec 2026)
-Tap Jobs > Make a picture post, or send `/skill mra-visual-posts make static|carousel|auto <what it is about>`.
+Tap Jobs > Make a picture post, or send `/skill mra-visual-posts make static|carousel|auto <what it is about>`,
+or just say it: "Make a carousel on why plot buyers should check the khatian" (also "a 5-slide carousel on ...",
+"a static post about ...", "a picture post on ...").
 ZeroBrain writes the words, checks them against the rules below in code (no phone number, no dashes, the rates
 line when taxes or fees come up, numbers he did not give are flagged), and draws the pages in the fixed MRA layout:
 navy, white, one gold word, Playfair Display and Poppins, the logo top right, the footer. The pictures come to

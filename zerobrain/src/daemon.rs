@@ -447,6 +447,14 @@ impl Daemon {
             _ => {}
         }
         self.store.log("owner_msg", MemOrigin::Owner, text, false);
+        // "Make a carousel on ..." in plain words draws the design, the same as the Make a picture post button
+        // (live test 7, 29 Dec 2026: it went to the chat, which wrote a slide outline and no pictures)
+        if let Some(args) = crate::skills::visual::plain_request(text) {
+            let skill = self.skills.lock().unwrap().skills.iter().find(|s| s.meta.kind == "native:visual").map(|s| s.meta.name.clone());
+            if let Some(name) = skill {
+                return self.run_skill_and_reply(&name, &format!("make {args}"), false).await;
+            }
+        }
         let hit = self.skills.lock().unwrap().match_phrase(text).map(|s| s.meta.name.clone());
         if let Some(name) = hit {
             return self.run_skill_and_reply(&name, text, true).await;
