@@ -11,6 +11,7 @@
 
 pub mod lessons;
 pub mod design;
+pub mod library;
 pub mod posts;
 pub mod schedule;
 pub mod visual;

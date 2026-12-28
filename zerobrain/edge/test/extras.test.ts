@@ -110,6 +110,9 @@ describe("cloud commands", () => {
     const inc = (u: any) => extractOwner({ update_id: 1, message: { from: { id: 42 }, chat: { id: 42, type: "private" }, ...u } }, 42)!;
     expect(cloudRoute(inc({ text: "/remind in 5m tea" }))?.kind).toBe("cloud");
     expect(cloudRoute(inc({ photo: [{ file_id: "p" }], caption: "what is this" }))).toEqual({ kind: "photo" });
+    // "library ..." photos are for the laptop's picture library, not a question
+    expect(cloudRoute(inc({ photo: [{ file_id: "p" }], caption: "library gulshan flat night" }))).toBeNull();
+    expect(cloudRoute(inc({ photo: [{ file_id: "p" }], caption: "/library" }))).toBeNull();
     expect(cloudRoute(inc({ document: { file_id: "d", file_name: "a.pdf" } }))).toEqual({ kind: "doc" });
     expect(cloudRoute(inc({ voice: { file_id: "v" } }))).toBeNull();
     expect(cloudRoute(inc({ text: "/code fix" }))).toBeNull();

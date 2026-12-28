@@ -133,6 +133,7 @@ async fn main() -> Result<()> {
                     Ok(visual::Out::Review { .. }) => "review handed to Claude Code".to_string(),
                     Ok(visual::Out::Designs { files, .. }) => format!("OK: {} pictures drawn", files.len()),
                     Ok(visual::Out::Upload { files, .. }) => format!("OK: {} designs ready to hand over", files.len()),
+                    Ok(visual::Out::Search { .. } | visual::Out::Keep { .. }) => "OK: picture library step".to_string(),
                     Err(e) => format!("FAILED: {e}"),
                 };
                 println!("{} brief {kind} {d}: {calls} model calls, {:.0}s, {line}", skill.meta.name, t.elapsed().as_secs_f64());

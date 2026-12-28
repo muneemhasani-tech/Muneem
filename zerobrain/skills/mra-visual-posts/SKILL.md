@@ -30,3 +30,13 @@ his ✅ Approve. Designs are text-led (no photos or AI images); the ChatGPT step
 6. Carousels: find the style first, then lock it ("Do it in this style exactly"). If ChatGPT drops the content when the style changes, put the real content back.
 7. Final checks: `/skill mra-visual-posts check <folder> <kind> [date]` verifies size, slide count and file naming. `review` asks Claude Code to look at the images against the checklist. The rest is yours at 100% zoom: spelling, prices and sources, brand, footer, and for carousels swipe through all slides on your phone.
 8. Save as 2026-10-09_khas-land-check.png (date and topic) and log it in the content calendar. If only a few words are wrong, fix the text in Canva or Figma instead of regenerating.
+
+## Picture library (ZeroBrain)
+
+The designs use real pictures from MRA's own library, kept on the laptop in `<skill>/library/`.
+
+- **His own photos:** send a photo in Telegram with the caption `library` and a few words (`library Bashundhara flat night`), or drop JPEG/PNG files in `library/inbox/` and tap "Add from the folder". The file name becomes its words.
+- **Free photos:** "Find free photos" searches Openverse (CC0, public domain and CC BY only) and Pexels (if `PEXELS_API_KEY` is set). Nothing is kept until he taps Keep. Each kept photo keeps its licence, credit and source page; CC BY credits are added to the post text by themselves.
+- **Pinterest:** style reference only. Pinterest pictures belong to other people and are never stored, posted or redrawn.
+- **How a picture is picked:** each page's copy has a few "picture" words; the library photo whose words match best goes on that page, his own photos first, least used first, never the same photo twice in one post. If nothing matches, the page stays text only.
+- **Looks (from his saved pins):** a cover with a photo becomes a full-bleed photo poster with a warm film grade and navy shade under the words; a slide with a photo gets a tilted cream photo card with one gold circle (bright daytime photos become halftone dots); every page has a faint navy fabric texture and carousel page numbers 01 02 03 with NEXT.

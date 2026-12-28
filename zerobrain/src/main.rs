@@ -253,7 +253,7 @@ async fn main() -> Result<()> {
             let mut later: std::collections::VecDeque<String> = std::collections::VecDeque::new();
             loop {
                 let m = match later.pop_front() {
-                    Some(t) => zerobrain::telegram::Incoming { text: t, forwarded: false, edited: false, media: None, callback: None, file: None },
+                    Some(t) => zerobrain::telegram::Incoming { text: t, forwarded: false, edited: false, media: None, callback: None, file: None, photo: None },
                     None => match work_rx.recv().await {
                         Some(m) => m,
                         None => return,
@@ -263,6 +263,9 @@ async fn main() -> Result<()> {
                 if m.forwarded {
                     // someone else's words: refused, never acted on (the cloud Worker does the same)
                     daemon.handle_forwarded().await;
+                } else if let (Some(p), true) = (m.photo.clone(), zerobrain::skills::library::is_library_caption(&m.text)) {
+                    // a photo with the caption "library ...": kept in MRA's picture library for the designs
+                    daemon.library_from_telegram(p, &m.text).await;
                 } else if let (Some(f), true) = (m.file.clone(), zerobrain::meetings::is_notes_request(&m.text)) {
                     // a recording with the caption "notes" (or "/notes" in reply to one): meeting notes
                     daemon.notes_from_telegram(f, zerobrain::meetings::notes_title(&m.text)).await;

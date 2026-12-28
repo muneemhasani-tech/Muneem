@@ -766,7 +766,7 @@ async fn designs_are_written_checked_drawn_changed_and_handed_over() {
     };
     assert_eq!(files.len(), 7, "cover, 5 slides, end");
     assert!(files.iter().all(|f| std::fs::read(f).unwrap()[..2] == [0xff, 0xd8]));
-    assert!(text.starts_with("🖼 Design 1228-1: a carousel of 7 slides."), "{text}");
+    assert!(text.starts_with("🖼 Design 1228-1: a carousel of 7 slides, no photos"), "{text}");
     assert!(text.contains("Check 5: it is not in what you gave me.") == false, "the 5 is in his topic: {text}");
     assert!(text.contains("each post still waits for your ✅ Approve"));
     assert_eq!(kb["inline_keyboard"][0][0]["callback_data"], "/skill mra-visual-posts use 1228-1");
@@ -805,4 +805,49 @@ async fn a_design_that_breaks_a_rule_is_never_shown() {
     let e = visual::run(&ctx, "make static our phone line").await.err().unwrap().to_string();
     assert!(e.contains("phone number"), "{e}");
     assert_eq!(*llm.calls.lock().unwrap(), 2, "one automatic fix round, then it stops");
+}
+
+#[tokio::test]
+async fn library_photos_go_on_the_pages_whose_words_match_and_free_photos_keep_their_credit() {
+    use zerobrain::skills::library::{Img, Library, Source};
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-visual-posts").unwrap().clone();
+    let roots: Vec<PathBuf> = vec![];
+    let photo = |shade: u8| Img { w: 400, h: 500, rgb: vec![shade; 400 * 500 * 3] }.jpeg(85).unwrap();
+    let mut lib = Library::open(&skill.dir);
+    let own = lib.add(&photo(90), Source::Own, "own", "", "", vec!["land".into(), "deed".into()], "2026-12-28").unwrap();
+    let stock = lib.add(&photo(200), Source::Stock, "CC BY 4.0", "Jane Roe, CC BY 4.0", "https://example.org/p/1", vec!["building".into(), "plan".into()], "2026-12-28").unwrap();
+    let llm = Scripted::new(vec![carousel_json()], &carousel_json());
+    let ctx = visual::Ctx { skill: &skill, llm: &*llm, today: day("2026-12-28"), roots: &roots };
+    let text = match visual::run(&ctx, "make auto carousel, 5 slides: papers to check before buying a flat").await.unwrap() {
+        visual::Out::Designs { text, .. } => text,
+        _ => panic!("expected designs"),
+    };
+    assert!(text.contains("2 photos from your library"), "{text}");
+    let d = zerobrain::skills::design::load_draft(&skill.dir, "last").unwrap();
+    // cover, deed, approved plan, khatian, mutation, agreement, end
+    assert_eq!(d.pics[1], Some(own.id), "the land deed slide gets his deed photo");
+    assert_eq!(d.pics[2], Some(stock.id), "the building plan slide gets the free photo");
+    assert_eq!(d.pics[6], None, "the end slide stays calm");
+    assert!(d.copy.caption.ends_with("Photos: Jane Roe, CC BY 4.0"), "{}", d.copy.caption);
+    match visual::run(&ctx, "use last").await.unwrap() {
+        visual::Out::Upload { caption, .. } => assert!(caption.contains("Jane Roe")),
+        _ => panic!("expected the hand-over"),
+    }
+    let lib = Library::open(&skill.dir);
+    assert!(lib.pics().iter().all(|p| p.used == 1), "both are marked used");
+    // the library's own buttons and words
+    match visual::run(&ctx, "library").await.unwrap() {
+        visual::Out::Designs { files, text, keyboard } => {
+            assert!(files.is_empty() && text.contains("caption: library"), "{text}");
+            assert_eq!(keyboard["inline_keyboard"][0][0]["callback_data"], "p:libfind");
+        }
+        _ => panic!("expected the library screen"),
+    }
+    assert!(matches!(visual::run(&ctx, "library find dhaka balcony").await.unwrap(), visual::Out::Search { words } if words == "dhaka balcony"));
+    match visual::run(&ctx, &format!("library forget {}", own.id)).await.unwrap() {
+        visual::Out::Messages(m) => assert!(m[0].contains("out of the library")),
+        _ => panic!(),
+    }
+    assert_eq!(Library::open(&skill.dir).pics().len(), 1);
 }

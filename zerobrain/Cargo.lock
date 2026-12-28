@@ -3158,6 +3158,7 @@ dependencies = [
  "ttf-parser",
  "url",
  "webpki-roots",
+ "zune-jpeg",
 ]
 
 [[package]]

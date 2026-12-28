@@ -102,7 +102,7 @@ export const PROPERTY_KEYBOARD = kb([
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -131,6 +131,7 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   postidea: { text: "Type your idea, or paste the script. I'll write a caption for each platform in MRA's voice. Reply here.", command: "/tap w:idea", placeholder: "Stamp duty, registration and mutation: the costs buyers forget" },
   captions: { text: "Paste the script or the idea. I'll write captions for Facebook, Instagram, Threads, YouTube and TikTok in MRA's voice. Reply here.", command: "/captions", placeholder: "Stamp duty, registration and mutation: the costs buyers forget" },
   design: { text: "What is the post about? Reply here, with any facts it must use. I'll make it in MRA's design. For swipe slides, say carousel and how many, for example: carousel, 5 slides", command: "/skill mra-visual-posts make auto", placeholder: "why buyers should check the khatian first" },
+  libfind: { text: "What should the free photos show? A few words.", command: "/skill mra-visual-posts library find", placeholder: "dhaka apartment balcony" },
   designedit: { text: "What should change in the design? Reply here, one change at a time.", command: "/skill mra-visual-posts edit last", placeholder: "make the headline shorter" },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };

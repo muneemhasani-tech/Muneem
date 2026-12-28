@@ -5,7 +5,7 @@
 use crate::daemon::Daemon;
 use crate::skills::lessons::Lessons;
 use crate::skills::posts::{self, PostLog, Rules};
-use crate::skills::visual;
+use crate::skills::{library, visual};
 use crate::skills::Skill;
 use anyhow::{anyhow, Result};
 use chrono::{Duration, NaiveDate, Utc};
@@ -263,11 +263,22 @@ impl Daemon {
                         Ok(plain![self.queued_msg_pub(&id).await])
                     }
                     visual::Out::Designs { files, text, keyboard } => {
-                        let text = match self.notifier.send_photos(&files).await {
+                        let shown = if files.is_empty() { Ok(()) } else { self.notifier.send_photos(&files).await };
+                        let text = match shown {
                             Ok(()) => text,
                             Err(e) => format!("{text}\n\n(I couldn't show the pictures here: {e}. They are on the laptop in {}.)", files.first().and_then(|f| f.parent()).map(|p| p.display().to_string()).unwrap_or_default()),
                         };
                         Ok(vec![Reply { text, keyboard: Some(keyboard) }])
+                    }
+                    visual::Out::Search { words } => self.library_search(&skill, &words).await,
+                    visual::Out::Keep { n } => {
+                        let (words, found) = library::load_found(&skill.dir)?;
+                        let f = found.get(n.wrapping_sub(1)).ok_or_else(|| anyhow!("there is no picture {n} in the last search"))?;
+                        let bytes = library::fetch(&reqwest::Client::new(), &f.url).await?;
+                        let mut lib = library::Library::open(&skill.dir);
+                        let p = lib.add(&bytes, library::Source::Stock, &f.licence, &f.credit, &f.page, library::tags_of(&format!("{words} {}", f.title)), &today.to_string())?;
+                        let credit = if p.credit.is_empty() { "No credit is needed.".to_string() } else { format!("Its credit goes in the post text by itself: {}.", p.credit) };
+                        Ok(plain![format!("📚 Kept as picture #{} ({}). {credit}\nWords: {}", p.id, p.licence, p.tags.join(", "))])
                     }
                     visual::Out::Upload { id, files, caption } => {
                         let edge = self.cfg.edge.clone().ok_or_else(|| anyhow!("the cloud Worker is not set on this laptop (EDGE_URL and EDGE_KEY), so designs can't go to the post buttons"))?;
@@ -405,4 +416,68 @@ async fn hand_to_post_buttons(url: &str, key: &str, files: &[PathBuf], caption: 
         return Err(anyhow!("the cloud could not open the post buttons: {}", r["description"].as_str().unwrap_or("no reason given")));
     }
     Ok(())
+}
+
+impl Daemon {
+    /// Search free-licence stock and show up to 6 pictures with Keep buttons; nothing is kept until he taps one.
+    async fn library_search(self: &Arc<Self>, skill: &Skill, words: &str) -> Result<Vec<Reply>> {
+        let http = reqwest::Client::new();
+        let key = std::env::var("PEXELS_API_KEY").ok();
+        let found = library::search(&http, words, key.as_deref()).await?;
+        let dir = skill.dir.join("library").join("found");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let (mut shown, mut files) = (Vec::new(), Vec::new());
+        for f in found {
+            if shown.len() == 6 {
+                break;
+            }
+            let Ok(bytes) = library::fetch(&http, &f.thumb).await else { continue };
+            let Ok(img) = library::decode(&bytes) else { continue };
+            let path = dir.join(format!("{}.jpg", shown.len() + 1));
+            if std::fs::write(&path, img.fit(800).jpeg(82)?).is_err() {
+                continue;
+            }
+            files.push(path);
+            shown.push(f);
+        }
+        if shown.is_empty() {
+            return Ok(plain![format!("I found no free photos for \"{words}\" that MRA may post. Try other words, like dhaka apartment or house keys.")]);
+        }
+        library::save_found(&skill.dir, words, &shown)?;
+        let _ = self.notifier.send_photos(&files).await;
+        let mut text = format!("🔎 {} free photos for \"{words}\", in order. Tap Keep under the ones you want in MRA's library.", shown.len());
+        for (i, f) in shown.iter().enumerate() {
+            text.push_str(&format!("\n{}. {} ({}{})", i + 1, if f.title.is_empty() { "untitled" } else { &f.title }, f.licence, if f.credit.is_empty() { "" } else { ", credit goes in the post text" }));
+        }
+        let name = &skill.meta.name;
+        let btns: Vec<serde_json::Value> = (1..=shown.len()).map(|i| serde_json::json!({"text": format!("Keep {i}"), "callback_data": format!("/skill {name} library keep {i}")})).collect();
+        let mut rows: Vec<serde_json::Value> = btns.chunks(3).map(|c| serde_json::Value::Array(c.to_vec())).collect();
+        rows.push(serde_json::json!([{"text": "🔎 Search again", "callback_data": "p:libfind"}]));
+        Ok(vec![Reply { text, keyboard: Some(serde_json::json!({ "inline_keyboard": rows })) }])
+    }
+
+    /// A photo he sent with the caption "library ...": his own, kept with the caption's words as its tags.
+    pub async fn library_from_telegram(self: &Arc<Self>, f: crate::telegram::FileRef, caption: &str) {
+        let msg = match self.keep_sent_photo(f, caption).await {
+            Ok(m) => m,
+            Err(e) => format!("❌ The photo was not kept: {e}"),
+        };
+        self.say(&msg).await;
+    }
+
+    async fn keep_sent_photo(self: &Arc<Self>, f: crate::telegram::FileRef, caption: &str) -> Result<String> {
+        let skill = self.skills.lock().unwrap().skills.iter().find(|s| s.meta.kind == "native:visual").cloned().ok_or_else(|| anyhow!("the visual posts skill is not installed"))?;
+        let tmp = skill.dir.join("library").join("incoming.tmp");
+        std::fs::create_dir_all(tmp.parent().unwrap())?;
+        self.notifier.download(&f.id, &tmp).await?;
+        let bytes = std::fs::read(&tmp)?;
+        let _ = std::fs::remove_file(&tmp);
+        let words = caption.trim().trim_start_matches('/');
+        let words = words.get(7..).unwrap_or("").trim();
+        let mut lib = library::Library::open(&skill.dir);
+        let p = lib.add(&bytes, library::Source::Own, "own", "", "", library::tags_of(words), &self.local_today().to_string())?;
+        let tags = if p.tags.is_empty() { "no words yet: add some with /skill mra-visual-posts library tags {id} <words>, so designs can find it".replace("{id}", &p.id.to_string()) } else { p.tags.join(", ") };
+        Ok(format!("📚 Kept your photo as picture #{} ({} x {}). Words: {tags}\nDesigns about these words can use it now.", p.id, p.w, p.h))
+    }
 }
