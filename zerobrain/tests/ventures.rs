@@ -78,5 +78,6 @@ async fn venture_notes_are_saved_tagged_and_come_back_for_that_venture_only() {
     assert!(!s.contains("## Your notes on Aqualight"), "another venture's notes are not loaded");
     e.daemon.handle_text("/ventures").await;
     let l = e.last();
-    assert!(l.contains("InsecTech: 1 note(s)") && l.contains("Aqualight: 1 note(s)") && l.contains("MRA Real Estate: 0 note(s)"), "{l}");
+    assert!(l.contains("• InsecTech: Black Soldier Fly (BSF) biotech. 1 note.") && l.contains("• Aqualight: Saltwater battery cleantech. 1 note.") && l.contains("• MRA Real Estate: Dhaka property brokerage. No notes yet."), "{l}");
+    assert!(!l.contains("Rule:") && !l.contains("/venture"), "no prompt rules or typed commands: {l}");
 }

@@ -2,7 +2,7 @@
 
 use crate::agent::Agent;
 use crate::brain::context::{assemble_at, Budgets};
-use crate::brain::store::{parse_remember_args, MemoryStore, Origin as MemOrigin};
+use crate::brain::store::{MemoryStore, Origin as MemOrigin};
 use crate::brain::tokens::{HeavyDecision, Ledger, Limits};
 use crate::config::{redact, Config};
 use crate::dispatch::{self, Action};
@@ -61,6 +61,8 @@ pub struct Daemon {
     watching: Arc<std::sync::atomic::AtomicBool>,
     /// Meeting notes in flight (one at a time; see src/meetings.rs).
     pub meetings: crate::meetings::Runtime,
+    /// A venture button asked "What should I note for ...?": (venture key, when). His next plain message is the note.
+    pub pending_note: Mutex<Option<(String, chrono::DateTime<Utc>)>>,
 }
 
 pub const WARMING_UP: &str = "⏳ warming up…";
@@ -112,7 +114,7 @@ impl Daemon {
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
         let engine_ledger = Arc::new(crate::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default() })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default(), pending_note: Mutex::new(None) })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -285,11 +287,11 @@ impl Daemon {
         }
     }
 
-    async fn queued_msg(&self, id: &str) -> String {
+    async fn queued_msg(&self, _id: &str) -> String {
         if self.cfg.headless {
-            format!("📝 {id} queued — running Claude Code headless.")
+            "📝 I've queued this for Claude Code. I'll tell you when it's done.".to_string()
         } else {
-            format!("📝 {id} queued for Claude Code (waiting for your interactive session).")
+            "📝 I've queued this for Claude Code. It starts when you open Claude Code on the laptop.".to_string()
         }
     }
 
@@ -304,10 +306,14 @@ impl Daemon {
             None => (text, ""),
         };
         let cmd_l = cmd.split('@').next().unwrap_or(cmd).to_lowercase();
+        // the answer to a venture button's "What should I note for ...?"
+        if self.take_pending_note(text).await {
+            return;
+        }
         if self.agent.is_stopped()
             && !matches!(cmd_l.as_str(), "/resume" | "/stop" | "/status" | "/help" | "/start" | "/memory" | "/usage" | "/engines" | "/tasks" | "/jobs" | "/cancel" | "/deny" | "/forget" | "/remember" | "/syllabus")
         {
-            return self.reply("⏹ I'm stopped, so I won't act on that. /resume to carry on.").await;
+            return self.send_out(&crate::menu::Out { text: "⏹ I'm stopped, so I won't act on that. Tap Start again to carry on.".into(), keyboard: crate::menu::keyboard(vec![vec![("▶️ Start again".into(), "/resume".into())]]) }).await;
         }
         match cmd_l.as_str() {
             "/stop" => return self.stop_all().await,
@@ -319,26 +325,12 @@ impl Daemon {
                 return self.reply(&s).await;
             }
             "/tasks" => {
-                let s = match load_retry(&*self.bridge).await {
-                    Ok(d) => {
-                        let mut v: Vec<_> = d.tasks().collect();
-                        v.reverse();
-                        let lines: Vec<String> = v.iter().take(8).map(|t| format!("{} {} – {}", t.id, t.status.as_str(), clip(&t.directive.replace('\n', " "), 50))).collect();
-                        if lines.is_empty() { "no tasks".into() } else { lines.join("\n") }
-                    }
-                    Err(e) => format!("could not read memory: {e}"),
-                };
+                let s = self.tasks_out().await;
                 return self.reply(&s).await;
             }
-            "/jobs" => {
-                let jobs = self.scheduler.list();
-                let s = if jobs.is_empty() { "no jobs".to_string() } else {
-                    jobs.iter().map(|j| format!("{} {:?} {} {}", j.id, j.kind, j.schedule.clone().unwrap_or_default(), clip(&j.message, 60))).collect::<Vec<_>>().join("\n")
-                };
-                return self.reply(&s).await;
-            }
+            "/jobs" => return self.send_out(&self.routines_out(false)).await,
             "/cancel" => {
-                let s = match self.scheduler.remove(arg) { Ok(true) => format!("cancelled {arg}"), Ok(false) => format!("no job '{arg}'"), Err(e) => e.to_string() };
+                let s = match self.scheduler.remove(arg) { Ok(true) => "✖ Stopped. That reminder won't come again.".to_string(), Ok(false) => "That reminder is already gone.".to_string(), Err(e) => format!("❌ {e}") };
                 return self.reply(&s).await;
             }
             // /fix, /good and /bad are the cloud's names; they reach the laptop only when it reads Telegram itself
@@ -395,108 +387,29 @@ impl Daemon {
                 let p = crate::engines::plan_from_config(&self.cfg);
                 return self.reply(&crate::engines::engines_report(&p, &self.engine_ledger.today_at(Utc::now()))).await;
             }
-            "/remember" => {
-                let r = parse_remember_args(arg).and_then(|(name, text)| self.store.remember(name.as_deref(), &[], &text).map(|slug| (slug, text)));
-                return match r {
-                    Ok((slug, text)) => {
-                        self.store.log("remembered", MemOrigin::Owner, &format!("{slug}: {text}"), true);
-                        self.share_nudge();
-                        self.reply(&format!("🧠 remembered as '{slug}'")).await
-                    }
-                    Err(e) => self.reply(&format!("❌ {e}")).await,
-                };
-            }
-            "/forget" => {
-                let s = match self.store.forget(arg) {
-                    Ok(true) => {
-                        self.share_nudge();
-                        format!("🗑 forgot '{arg}'")
-                    }
-                    Ok(false) => format!("no fact named '{arg}' (see /memory)"),
-                    Err(e) => format!("❌ {e}"),
-                };
-                return self.reply(&s).await;
-            }
+            "/remember" => return self.remember_command(arg).await,
+            "/forget" => return self.forget_command(arg).await,
             "/syllabus" => {
                 let next = self.teacher.get().map_or(0, |t| t.state().syllabus_next);
                 let in_use: std::collections::BTreeSet<String> =
                     self.store.list_facts().into_iter().filter_map(|f| f.slug.strip_prefix("lesson-").map(String::from)).collect();
                 let mut s = crate::syllabus::get().progress_text(next, &in_use);
                 if self.teacher.get().is_none() {
-                    s.push_str("\nTeaching starts once Claude Code and the cloud Worker are both set up (see docs/GO_LIVE.md).");
+                    s.push_str("\nTeaching isn't switched on on this laptop yet.");
                 }
                 return self.reply(&s).await;
             }
-            "/tidy" => {
-                let (sub, rest) = arg.split_once(' ').unwrap_or((arg, ""));
-                let s = match sub {
-                    "restore" => match self.store.restore(rest) {
-                        Ok(()) => {
-                            self.share_nudge();
-                            format!("♻️ '{}' is back in my memory", rest.trim())
-                        }
-                        Err(e) => format!("❌ {e}"),
-                    },
-                    "" => match self.store.tidy_at(Utc::now()) {
-                        Ok(r) if r.is_empty() => {
-                            let aside = self.store.set_aside_facts();
-                            if aside.is_empty() { "🧹 my memory is already tidy".to_string() } else {
-                                format!("🧹 my memory is already tidy. Set aside earlier: {}\n/tidy restore <name> brings one back.", aside.iter().take(10).cloned().collect::<Vec<_>>().join(", "))
-                            }
-                        }
-                        Ok(r) => {
-                            self.share_nudge();
-                            r.message().replacen(" overnight", "", 1)
-                        }
-                        Err(e) => format!("❌ {e}"),
-                    },
-                    _ => "Usage: /tidy (merge repeated facts, keep the newer of two that disagree) | /tidy restore <name>".to_string(),
-                };
-                return self.reply(&s).await;
-            }
-            "/memory" => {
-                let f = self.store.list_facts();
-                let s = if f.is_empty() { "no remembered facts yet. /remember [name:] <fact>".to_string() } else {
-                    f.iter().take(25).map(|x| format!("{}: {}", x.slug, clip(&x.text, 80))).collect::<Vec<_>>().join("\n")
-                };
-                return self.reply(&s).await;
-            }
+            "/tidy" => return self.tidy_command(arg).await,
+            "/memory" => return self.send_out(&self.memory_out(arg)).await,
             "/skills" | "/skill" => return self.skill_command(arg).await,
-            "/ventures" => {
-                let v = crate::brain::ventures::get();
-                let mut s = v.profile();
-                for ven in &v.list {
-                    let n = self.store.list_facts().iter().filter(|f| f.tags.contains(&ven.key)).count();
-                    s.push_str(&format!("\n{}: {n} note(s). Add one: /venture {} <note>", ven.name, ven.key));
-                }
-                return self.reply(&s).await;
-            }
-            "/venture" => {
-                let v = crate::brain::ventures::get();
-                let (key, note) = arg.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).unwrap_or((arg, ""));
-                let s = match v.find(key) {
-                    None => format!("Which venture? {}.\nUsage: /venture <key> <note>", v.list.iter().map(|x| x.key.as_str()).collect::<Vec<_>>().join(", ")),
-                    Some(ven) if note.is_empty() => format!("Usage: /venture {} <a short fact about {}>", ven.key, ven.name),
-                    Some(ven) => {
-                        let name = format!("{} {}", ven.key, note.split_whitespace().take(5).collect::<Vec<_>>().join(" "));
-                        match self.store.remember(Some(&name), &[ven.key.clone(), "venture".into()], note) {
-                            Ok(slug) => {
-                                self.store.log("remembered", MemOrigin::Owner, &format!("{slug}: {note}"), true);
-                                self.share_nudge();
-                                format!("🧠 noted for {} as '{slug}'", ven.name)
-                            }
-                            Err(e) => format!("❌ {e}"),
-                        }
-                    }
-                };
-                return self.reply(&s).await;
-            }
+            "/ventures" => return self.send_out(&crate::menu::ventures(crate::brain::ventures::get(), &self.store.list_facts())).await,
+            "/venture" => return self.venture_command(arg).await,
             "/usage" => return self.reply(&self.usage_report()).await,
             "/meetings" => return self.meetings_command(arg).await,
-            "/notes" => return self.reply(crate::meetings::NOTES_USAGE).await,
+            "/notes" => return self.reply(crate::meetings::notes_text(&self.cfg.meetings)).await,
             "/landlook" => {
                 if arg.trim().is_empty() {
-                    return self.reply(crate::landlook::USAGE).await;
+                    return self.send_out(&crate::menu::Out { text: "Tap below, then send the place, the mouza and a khatian or dag number.".into(), keyboard: crate::menu::keyboard(vec![vec![("📜 Look up a khatian".into(), "p:landlook".into())]]) }).await;
                 }
                 // RAJUK areas (Nikunja, Uttara, Purbachal...) first: the owner there is RAJUK's lessee
                 if crate::rajuk::is_rajuk(arg) {
@@ -510,7 +423,7 @@ impl Daemon {
             }
             "/plotfind" => {
                 if arg.trim().is_empty() {
-                    return self.reply(crate::plotfind::USAGE).await;
+                    return self.send_out(&crate::menu::Out { text: "Tap below, then send what you know about the plot in one message. I ask for anything missing.".into(), keyboard: crate::menu::keyboard(vec![vec![("🔎 Find a plot".into(), "p:plotfind".into())]]) }).await;
                 }
                 if crate::rajuk::is_rajuk(arg) {
                     self.reply("🔎 That's a RAJUK area, so I'm checking RAJUK's free owner search first.").await;
@@ -547,10 +460,10 @@ impl Daemon {
             Some(Route::Ask) => {
                 let target = triage::strip_code_prefix(text).filter(|s| !s.is_empty());
                 if text.trim() == "/code" || text.starts_with("/code ") && target.is_none() {
-                    return self.reply("Usage: /code <what you want Claude Code to do>").await;
+                    return self.send_out(&crate::menu::Out { text: "What should Claude Code do? Tap below and reply.".into(), keyboard: crate::menu::keyboard(vec![vec![("💻 Ask Claude Code".into(), "p:code".into())]]) }).await;
                 }
                 *self.pending_ask.lock().unwrap() = Some(text.to_string());
-                self.reply("🤔 Not sure who should take this. /here = I answer, /claude = send to Claude Code.").await
+                self.send_out(&crate::menu::Out { text: "🤔 Not sure who should take this. Tap one.".into(), keyboard: crate::menu::keyboard(vec![vec![("I answer it".into(), "/here".into()), ("💻 Send to Claude Code".into(), "/claude".into())]]) }).await
             }
         }
     }
@@ -634,6 +547,9 @@ impl Daemon {
             s.nudge();
         }
     }
+    pub fn share_nudge_pub(&self) {
+        self.share_nudge()
+    }
     fn share_turn(&self, q: &str, a: &str) {
         if let Some(s) = self.shared.get() {
             s.push_turn(q, a);
@@ -655,27 +571,19 @@ impl Daemon {
         let mut put = |k: &str, v: String| {
             texts.insert(k.to_string(), serde_json::Value::String(redact(&v, &sec).chars().take(3500).collect()));
         };
-        let tasks = match load_retry(&*self.bridge).await {
-            Ok(d) => {
-                let mut v: Vec<_> = d.tasks().collect();
-                v.reverse();
-                let lines: Vec<String> = v.iter().take(8).map(|t| format!("{} {} – {}", t.id, t.status.as_str(), clip(&t.directive.replace('\n', " "), 50))).collect();
-                if lines.is_empty() { "no tasks".into() } else { lines.join("\n") }
-            }
-            Err(e) => format!("could not read memory: {e}"),
-        };
-        put("/tasks", tasks);
-        let jobs = self.scheduler.list();
-        put("/jobs", if jobs.is_empty() { "no jobs".to_string() } else { jobs.iter().map(|j| format!("{} {:?} {} {}", j.id, j.kind, j.schedule.clone().unwrap_or_default(), clip(&j.message, 60))).collect::<Vec<_>>().join("\n") });
+        put("/tasks", self.tasks_out().await);
+        put("/jobs", self.routines_text(false));
         let next = self.teacher.get().map_or(0, |t| t.state().syllabus_next);
         let in_use: std::collections::BTreeSet<String> = self.store.list_facts().into_iter().filter_map(|f| f.slug.strip_prefix("lesson-").map(String::from)).collect();
         put("/syllabus", crate::syllabus::get().progress_text(next, &in_use));
         put("/usage", self.usage_report());
-        put("/skills", self.skill_list_text());
+        put("/skills", self.routines_text(true));
         put("/meetings", crate::meetings::meetings_list_text(&self.cfg.meetings));
         put("/recording", crate::meetings::recording_text());
-        put("/notes", crate::meetings::NOTES_USAGE.to_string());
-        serde_json::json!({ "at": Utc::now().timestamp_millis(), "texts": texts, "posts": self.posts_kit() })
+        put("/notes", crate::meetings::notes_text(&self.cfg.meetings).to_string());
+        // which laptop features work now, so the cloud can hide buttons that would only say "not set up"
+        let features = serde_json::json!({ "meetings": crate::meetings::backend(&self.cfg.meetings) != crate::meetings::Backend::None });
+        serde_json::json!({ "at": Utc::now().timestamp_millis(), "texts": texts, "posts": self.posts_kit(), "features": features })
     }
 
     /// The owner gets one plain sentence; the raw error (with the provider's reply in it) goes to the log.
@@ -1061,11 +969,11 @@ impl Daemon {
         let _ = std::fs::write(self.stop_flag(), Utc::now().to_rfc3339());
         let claude = self.executor.stop_running();
         self.store.log("stopped", MemOrigin::Owner, "owner sent /stop", true);
-        self.reply(&format!(
-            "⏹ Stopped everything{}. Reminders, page watches, skills and teaching are paused, and nothing new starts.\n/resume to carry on.",
+        let text = format!(
+            "⏹ Stopped everything{}. Reminders, page watches, skills and teaching are paused, and nothing new starts.\nTap Start again to carry on.",
             if claude { ", including the Claude Code job that was running" } else { "" }
-        ))
-        .await;
+        );
+        self.send_out(&crate::menu::Out { text, keyboard: crate::menu::keyboard(vec![vec![("▶️ Start again".into(), "/resume".into())]]) }).await;
     }
 
     async fn resume_all(&self) {
@@ -1086,7 +994,7 @@ impl Daemon {
             match d.store.tidy_at(Utc::now()) {
                 Ok(r) if !r.is_empty() => {
                     d.share_nudge();
-                    d.reply(&r.message()).await;
+                    d.send_out(&d.tidy_out(&r)).await;
                 }
                 Ok(_) => {}
                 Err(e) => eprintln!("memory tidy failed: {e}"),

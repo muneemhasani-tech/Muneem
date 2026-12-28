@@ -71,6 +71,7 @@ impl Notifier for Phone {
         Ok(())
     }
     async fn send_with_buttons(&self, text: &str, keyboard: &Value) -> Result<()> {
+        self.texts.lock().unwrap().push(text.into());
         self.buttons.lock().unwrap().push((text.into(), keyboard.clone()));
         Ok(())
     }
@@ -264,7 +265,9 @@ async fn two_tracks_from_the_recorder_become_notes_memory_and_buttons() {
 
     // the buttons, pressed (they arrive as his own commands)
     env.daemon.handle_text("/meetings remind 20261219-1430 1").await;
-    assert!(env.phone.last().starts_with("⏰ I'll remind you") && env.phone.last().contains("Pay the deposit"), "{}", env.phone.last());
+    assert!(env.phone.last().starts_with("⏰ I'll remind you") && env.phone.last().contains("Pay the deposit") && !env.phone.last().contains("/cancel"), "{}", env.phone.last());
+    let (_, kb) = env.phone.buttons.lock().unwrap().last().unwrap().clone();
+    assert!(kb["inline_keyboard"][0][0]["callback_data"].as_str().unwrap().starts_with("/cancel "), "{kb}");
     let jobs = env.daemon.scheduler.list();
     assert_eq!(jobs.len(), 1);
     assert!(jobs[0].schedule.as_deref().unwrap().starts_with("once ") && jobs[0].message.contains("Pay the deposit"), "{:?}", jobs[0]);
@@ -274,7 +277,9 @@ async fn two_tracks_from_the_recorder_become_notes_memory_and_buttons() {
     env.daemon.handle_text("/meetings full 20261219-1430").await;
     assert_eq!(env.phone.files.lock().unwrap().clone(), vec![out.join("notes.md")]);
     env.daemon.handle_text("/meetings").await;
-    assert!(env.phone.last().contains("2026-12-19 REHAB stall: 1 action item(s). /meetings full 20261219-1430"), "{}", env.phone.last());
+    assert!(env.phone.last().contains("1. 2026-12-19 REHAB stall: 1 action item") && !env.phone.last().contains("/meetings"), "{}", env.phone.last());
+    let (_, kb) = env.phone.buttons.lock().unwrap().last().unwrap().clone();
+    assert_eq!(kb["inline_keyboard"][0][0]["callback_data"], "/meetings full 20261219-1430");
     // handled once: the folder poll does not pick it up again
     assert!(ready(&env).is_empty());
 }
@@ -433,10 +438,12 @@ async fn without_a_private_engine_no_notes_are_written_and_gemini_reads_nothing(
     assert_eq!(gemini.calls(), 0);
     let out = env.data.join("meetings").join("x1");
     assert!(out.join("transcript.md").exists() && out.join("error.txt").exists() && !out.join("meta.json").exists());
-    assert!(env.phone.last().contains("Meeting notes for recording x1 failed") && env.phone.last().contains("/meetings retry x1"), "{}", env.phone.last());
+    assert!(env.phone.last().contains("Meeting notes for recording x1 didn't work: no private engine was free") && !env.phone.last().contains(".env"), "{}", env.phone.last());
+    let (_, kb) = env.phone.buttons.lock().unwrap().last().unwrap().clone();
+    assert_eq!(kb["inline_keyboard"][0][0]["callback_data"], "/meetings retry x1");
     assert!(ready(&env).is_empty(), "a failed one is not retried on every tick");
     env.daemon.handle_text("/meetings").await;
-    assert!(env.phone.last().contains("x1: failed"), "{}", env.phone.last());
+    assert!(env.phone.last().contains("The recording from earlier didn't work: no private engine was free"), "{}", env.phone.last());
 
     // he allows Gemini: the retry reuses the saved transcript (whisper.cpp is not run again) and Gemini writes the notes
     let env2 = setup(&[("WHISPER_CPP_BIN", &wbin), ("WHISPER_MODEL", "/m.bin"), ("MEETINGS_ALLOW_GEMINI", "1")], vec![Link { engine: engine("gemini-flash", "google", GEMINI), llm: gemini.clone() }]);
@@ -499,11 +506,11 @@ async fn commands_without_a_transcriber_say_what_to_set() {
     env2.daemon.notes_from_telegram(big, None).await;
     assert!(env2.phone.last().contains("over 20 MB"), "{}", env2.phone.last());
     env.daemon.handle_text("/notes").await;
-    assert_eq!(env.phone.last(), meetings::NOTES_USAGE);
+    assert_eq!(env.phone.last(), meetings::NO_BACKEND, "no transcriber: /notes says so instead of how to send one");
     env.daemon.handle_text("/recording").await;
     assert!(env.phone.last().contains(meetings::RECORDING_LINE_EN) && env.phone.last().contains(meetings::RECORDING_LINE_BN));
     env.daemon.handle_text("/meetings").await;
-    assert!(env.phone.last().starts_with("No meeting notes yet.") && env.phone.last().contains("WHISPER_CPP_BIN"), "{}", env.phone.last());
+    assert_eq!(env.phone.last(), meetings::NO_BACKEND, "never asks him to edit .env");
     env.daemon.handle_text("/help").await;
     let h = env.phone.last();
     assert!(h.contains("/notes") && h.contains("/meetings") && h.contains("/recording"), "{h}");
@@ -512,7 +519,7 @@ async fn commands_without_a_transcriber_say_what_to_set() {
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     env.daemon.tick_meetings();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(env.phone.last().contains("A new recording (r9) is waiting") && env.phone.last().contains("/meetings retry r9"), "{}", env.phone.last());
+    assert!(env.phone.last().contains("A new recording is waiting") && env.phone.last().contains(meetings::NO_BACKEND) && !env.phone.last().contains(".env"), "{}", env.phone.last());
     let n = env.phone.said().len();
     env.daemon.tick_meetings();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;

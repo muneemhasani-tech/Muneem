@@ -195,6 +195,13 @@ pub fn button_label(s: &str) -> String {
 pub fn look_markup(m: &serde_json::Value) -> serde_json::Value {
     let mut m = m.clone();
     if let Some(rows) = m.get_mut("inline_keyboard").and_then(|r| r.as_array_mut()) {
+        // Telegram refuses the whole message when one button's callback data is over 64 bytes: drop that button
+        for row in rows.iter_mut() {
+            if let Some(btns) = row.as_array_mut() {
+                btns.retain(|b| b.get("callback_data").and_then(|d| d.as_str()).map_or(true, |d| d.len() <= 64));
+            }
+        }
+        rows.retain(|r| r.as_array().is_some_and(|b| !b.is_empty()));
         for row in rows.iter_mut() {
             if let Some(btns) = row.as_array_mut() {
                 for b in btns.iter_mut() {
