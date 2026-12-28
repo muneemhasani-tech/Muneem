@@ -18,6 +18,8 @@ import {
   schedSchema,
   schedTick,
   scheduleCommand,
+  scheduleStored,
+  storeDesign,
   postingCheck,
   serveMedia,
   albumPart,
@@ -929,5 +931,40 @@ describe("test mode (/queue test on): a post approved as a test never goes publi
     await tick();
     expect(bodyOf(calls[0])).toEqual({ message: "Open house" });
     expect(sent.at(-1)!.text).toContain("https://www.facebook.com/PAGE1_7");
+  });
+});
+
+describe("designs the laptop made (static and carousel posts)", () => {
+  const JPG = () => new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9, 9]);
+  it("keeps only JPEGs, and a stored carousel waits for ✅ Approve like any post", async () => {
+    const d = deps({ MEDIA } as any);
+    await expect(storeDesign(d.env, new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).rejects.toThrow("not a JPEG");
+    const keys = [await storeDesign(d.env, JPG()), await storeDesign(d.env, JPG()), await storeDesign(d.env, JPG())];
+    expect(keys.every((k) => /^[A-Za-z0-9_-]{32}$/.test(k))).toBe(true);
+    expect(bucket.get(`sched/${keys[0]}`)!.type).toBe("image/jpeg");
+    const out = await scheduleStored(d, "now ig\n5 papers to check before you buy", keys);
+    expect(out.text).toContain("3 items");
+    expect(out.text).toContain("Nothing goes out until you tap ✅ Approve.");
+    expect(out.markup!.inline_keyboard[0][0].callback_data).toBe("c:/queue ok 1");
+    // not approved: the cron publishes nothing
+    const calls = mockFetch([[/./, () => res({ id: "X" })]]);
+    await tick(d);
+    expect(posts(calls)).toHaveLength(0);
+    // approved: the carousel goes out with the Worker's own media links, in slide order
+    expect((await queueCommand(d, "ok 1")).text).toContain("✅ Approved. Post #1");
+    let n = 0;
+    const calls2 = mockFetch([
+      [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 0, config: { quota_total: 100 } }] })],
+      [`POST ${IG}/1789/media`, () => res({ id: `K${++n}` })],
+    ]);
+    await tick(d);
+    const bodies = posts(calls2).map(bodyOf);
+    expect(bodies.slice(0, 3).map((b: any) => b.image_url)).toEqual(keys.map((k) => `https://zb.example.workers.dev/m/${k}`));
+    expect(bodies[3]).toMatchObject({ media_type: "CAROUSEL", children: "K1,K2,K3" });
+  });
+  it("refuses keys that are not stored designs", async () => {
+    const d = deps({ MEDIA } as any);
+    expect((await scheduleStored(d, "now ig\nHi", ["../../etc"])).text).toContain("the designs are missing");
+    expect((await scheduleStored(d, "now ig\nHi", ["a".repeat(32)])).text).toContain("no longer stored");
   });
 });

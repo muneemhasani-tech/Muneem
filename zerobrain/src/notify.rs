@@ -19,6 +19,12 @@ pub trait Notifier: Send + Sync {
         self.send(&format!("{caption}\n\n{body}")).await
     }
 
+    /// Pictures for the owner to look at (designs), shown together, with no buttons. Channels that can't carry
+    /// pictures say so; the caller then tells him where the files are.
+    async fn send_photos(&self, _files: &[std::path::PathBuf]) -> Result<()> {
+        Err(anyhow!("this channel can't show pictures"))
+    }
+
     /// Save a file the owner sent (by Telegram's file_id) to `dest`. Returns its size in bytes.
     async fn download(&self, _file_id: &str, _dest: &Path) -> Result<u64> {
         Err(anyhow!("this channel can't fetch files"))
