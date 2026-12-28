@@ -83,12 +83,18 @@ pub fn good_json() -> String {
     good_json_salted("")
 }
 
+/// Every message sent (`.0`), and the ones that came with buttons, with their keyboard (`.1`).
 #[derive(Default)]
-pub struct Sink(pub Mutex<Vec<String>>);
+pub struct Sink(pub Mutex<Vec<String>>, pub Mutex<Vec<(String, serde_json::Value)>>);
 #[async_trait]
 impl Notifier for Sink {
     async fn send(&self, text: &str) -> Result<()> {
         self.0.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+    async fn send_with_buttons(&self, text: &str, keyboard: &serde_json::Value) -> Result<()> {
+        self.0.lock().unwrap().push(text.to_string());
+        self.1.lock().unwrap().push((text.to_string(), keyboard.clone()));
         Ok(())
     }
 }
@@ -108,6 +114,18 @@ impl Env {
     }
     pub fn last(&self) -> String {
         self.said().last().cloned().unwrap_or_default()
+    }
+    /// The last message's buttons as (label, callback data), or empty when it had none.
+    pub fn last_buttons(&self) -> Vec<(String, String)> {
+        let said = self.said();
+        let kb = self.sink.1.lock().unwrap();
+        match kb.last() {
+            Some((t, k)) if Some(t) == said.last() => k["inline_keyboard"]
+                .as_array()
+                .map(|rows| rows.iter().flat_map(|r| r.as_array().cloned().unwrap_or_default()).map(|b| (b["text"].as_str().unwrap_or("").to_string(), b["callback_data"].as_str().unwrap_or("").to_string())).collect())
+                .unwrap_or_default(),
+            _ => vec![],
+        }
     }
     pub fn tasks(&self) -> Vec<(String, String)> {
         use zerobrain::memory::MemoryBridge;

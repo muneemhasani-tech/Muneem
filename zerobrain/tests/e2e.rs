@@ -602,11 +602,12 @@ async fn exhausted_heavy_budget_defers_the_task_notifies_once_and_runs_when_budg
 async fn remember_usage_and_context_flow_through_the_daemon() {
     let e = setup(false, "exit 0", 30);
     e.daemon.handle_text("/remember sam: Sam is the investor and prefers Tuesday calls").await;
-    assert!(e.notes.all().last().unwrap().contains("remembered as 'sam'"));
+    assert!(e.notes.all().last().unwrap().contains("I'll remember: Sam is the investor and prefers Tuesday calls"), "{:?}", e.notes.all().last());
     assert!(e.daemon.context_for("when should I call the investor").contains("- sam: Sam is the investor"));
     assert!(!e.daemon.context_for("weather in paris").contains("- sam:"), "irrelevant facts are not injected");
     e.daemon.handle_text("/memory").await;
-    assert!(e.notes.all().last().unwrap().contains("sam: Sam is the investor"));
+    let m = e.notes.all().last().unwrap().clone();
+    assert!(m.contains("Sam is the investor and prefers Tuesday calls") && !m.contains("sam:"), "whole facts, no names: {m}");
     e.daemon.handle_text("/usage").await;
     let u = e.notes.all().last().unwrap().clone();
     assert!(u.contains("Fast brain") && u.contains("1 facts"), "{u}");

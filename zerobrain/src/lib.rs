@@ -13,6 +13,7 @@ pub mod hashmem;
 pub mod router;
 pub mod llm;
 pub mod meetings;
+pub mod menu;
 pub mod opencode;
 pub mod memory;
 pub mod notify;

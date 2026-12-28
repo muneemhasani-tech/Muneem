@@ -250,12 +250,12 @@ async fn failed_scheduled_run_retries_a_bounded_number_of_times_then_gives_up() 
     e.daemon.handle_text("/skill enable t-posts").await;
     e.daemon.tick_skills().await;
     for _ in 0..100 {
-        if e.said().iter().any(|s| s.contains("Retrying")) {
+        if e.said().iter().any(|s| s.contains("try again in")) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(e.said().iter().any(|s| s.contains("Retrying in 5 min (try 1 of 3)")), "{:?}", e.said());
+    assert!(e.said().iter().any(|s| s.contains("I'll try again in 5 minutes (try 1 of 3)")), "{:?}", e.said());
     assert!(!e.daemon.skill_state.lock().unwrap().last_run.contains_key("t-posts"), "day un-marked so the retry can run");
     let n = e.said().len();
     e.daemon.tick_skills().await;
@@ -270,7 +270,7 @@ async fn failed_scheduled_run_retries_a_bounded_number_of_times_then_gives_up() 
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(e.said().iter().any(|s| s.contains("failed 3 times") && s.contains("/skill t-posts")), "{:?}", e.said());
+    assert!(e.said().iter().any(|s| s.contains("didn't work 3 times") && s.contains("Jobs > Skills runs it by hand") && !s.contains("/skill")), "{:?}", e.said());
     let n = e.said().len();
     e.daemon.tick_skills().await;
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
@@ -328,7 +328,7 @@ async fn hostile_corrupt_state_and_log_files_do_not_break_anything() {
         std::fs::write(d.join("mra-written-posts/lessons.jsonl"), "garbage\n").unwrap();
     });
     e.daemon.handle_text("/skills").await;
-    assert!(e.last().contains("mra-written-posts"));
+    assert!(e.last().contains("Written posts"), "{}", e.last());
     e.daemon.handle_text("/skill mra-written-posts").await;
     assert!(e.said().iter().any(|m| m.contains("Posts for")), "{:?}", e.said());
     e.daemon.handle_text("/skill enable mra-written-posts").await;

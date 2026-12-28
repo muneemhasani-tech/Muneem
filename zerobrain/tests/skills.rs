@@ -567,7 +567,8 @@ async fn phrase_trigger_runs_posts_without_triage() {
 async fn skill_commands_list_show_enable_lessons() {
     let e = env_with(|_| {});
     e.daemon.handle_text("/skills").await;
-    assert!(e.said().last().unwrap().contains("mra-written-posts") && e.said().last().unwrap().contains("off"));
+    let l = e.said().last().unwrap().clone();
+    assert!(l.contains("Written posts: off") && !l.contains("mra-written-posts") && !l.contains("for X"), "{l}");
     e.daemon.handle_text("/skill enable mra-written-posts").await;
     assert!(e.said().last().unwrap().contains("scheduled"));
     assert!(e.daemon.skill_state.lock().unwrap().is_enabled("mra-written-posts"));

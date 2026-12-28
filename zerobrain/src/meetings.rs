@@ -95,15 +95,35 @@ pub fn backend(c: &MeetingsConfig) -> Backend {
     }
 }
 
-pub const NO_BACKEND: &str = "I can't transcribe meetings yet. Set one of these in .env and restart me:\n\
-- WHISPER_CPP_BIN and WHISPER_MODEL: whisper.cpp on this laptop (private, free)\n\
-- GROQ_API_KEY: Groq's Whisper in the cloud (free tier, fast)";
+/// What he hears while no transcriber is set up (whisper.cpp on the laptop, or Groq). Setting one up is the
+/// laptop's job (WHISPER_CPP_BIN and WHISPER_MODEL, or GROQ_API_KEY): the owner is never asked to edit settings.
+pub const NO_BACKEND: &str = "Meeting notes aren't set up on the laptop yet.";
 
+/// Kept in the error and the log; he hears it in plain words (see `plain_failure`).
 pub const NO_PRIVATE_ENGINE: &str = "No engine that keeps meeting text private is set up, so I saved the transcript but wrote no notes. \
-Add GROQ_API_KEY (Groq) or BACKUP_LLM_API_KEY (Z.ai) to .env, or set MEETINGS_ALLOW_GEMINI=1 if you accept that free Gemini may use the text to improve Google's products.";
+It needs GROQ_API_KEY (Groq) or BACKUP_LLM_API_KEY (Z.ai) on the laptop, or MEETINGS_ALLOW_GEMINI=1 if free Gemini may use the text.";
 
 pub const NOTES_USAGE: &str = "Send me a recording (voice note or audio file) with the caption notes, or reply notes to one, and I'll send back a summary, decisions and action items.\n\
-Recordings from the laptop recorder are picked up by themselves. /meetings lists recent ones.";
+Recordings from the laptop recorder are picked up by themselves. Meetings > Recent meetings lists them.";
+
+/// /notes: how to get notes, or that they aren't set up yet.
+pub fn notes_text(c: &MeetingsConfig) -> &'static str {
+    if backend(c) == Backend::None { NO_BACKEND } else { NOTES_USAGE }
+}
+
+/// A failed meeting's reason in plain words (the full error stays in error.txt and the log).
+pub fn plain_failure(err: &str) -> &'static str {
+    let e = err.to_lowercase();
+    if err.contains(NO_BACKEND) || e.contains(".env") || e.contains("whisper_cpp_bin") || e.contains("transcribe meetings yet") || e.contains("could not run whisper") {
+        "meeting notes aren't set up on the laptop yet"
+    } else if err.contains("No engine that keeps meeting text private") {
+        "no private engine was free to write the notes; the transcript is saved"
+    } else if e.contains("groq") && (e.contains("401") || e.contains("403") || e.contains("refused the key")) {
+        "the transcription service refused the laptop's key"
+    } else {
+        "something went wrong while making them"
+    }
+}
 
 // ---------- transcript pieces ----------
 
@@ -926,19 +946,51 @@ pub const RECORDING_LINE_BN: &str = "একটা কথা: ঠিকমতো 
 /// /recording: the line to tell the other people before recording (many places require it).
 /// The /meetings list: recent notes and failed ones.
 pub fn meetings_list_text(c: &MeetingsConfig) -> String {
+    meetings_list_out(c).text
+}
+
+fn items(n: usize) -> String {
+    match n {
+        0 => "no action items".into(),
+        1 => "1 action item".into(),
+        n => format!("{n} action items"),
+    }
+}
+
+/// A recording's folder name as a time he knows: "20261219-1430" or "tg-20261219-143005" -> "19 Dec 2:30 PM".
+pub fn stamp_label(stamp: &str) -> String {
+    let t = stamp.trim_start_matches("tg-");
+    chrono::NaiveDateTime::parse_from_str(t, "%Y%m%d-%H%M%S")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&format!("{t}00"), "%Y%m%d-%H%M%S"))
+        .map(|d| d.format("%-d %b %-I:%M %p").to_string())
+        .unwrap_or_else(|_| "earlier".to_string())
+}
+
+/// /meetings: recent notes (a button opens each) and failed ones (a button tries again).
+pub fn meetings_list_out(c: &MeetingsConfig) -> crate::menu::Out {
     let (ok, failed) = list_meetings(&c.out_dir);
     if ok.is_empty() && failed.is_empty() {
-        let how = if backend(c) == Backend::None { format!("\n\n{NO_BACKEND}") } else { String::new() };
-        return format!("No meeting notes yet.\n{NOTES_USAGE}{how}");
+        return crate::menu::Out::text(if backend(c) == Backend::None { NO_BACKEND.to_string() } else { format!("No meeting notes yet.\n{NOTES_USAGE}") });
     }
     let mut s = String::from("📝 Recent meetings\n");
-    for m in ok.iter().take(8) {
-        s.push_str(&format!("{} {}: {} action item(s). /meetings full {}\n", m.date, m.title, m.action_items.len(), m.stamp));
+    let mut rows: Vec<Vec<(String, String)>> = Vec::new();
+    for (i, m) in ok.iter().take(8).enumerate() {
+        s.push_str(&format!("{}. {} {}: {}\n", i + 1, m.date, m.title, items(m.action_items.len())));
+        rows.push(vec![(format!("Notes {}", i + 1), format!("/meetings full {}", m.stamp))]);
     }
+    let rows: Vec<Vec<(String, String)>> = rows.chunks(4).map(|c| c.iter().flatten().cloned().collect()).collect();
+    let mut rows = rows;
     for (stamp, err) in failed.iter().take(5) {
-        s.push_str(&format!("{stamp}: failed ({err}). /meetings retry {stamp}\n"));
+        let when = stamp_label(stamp);
+        s.push_str(&format!("• The recording from {when} didn't work: {}\n", plain_failure(err)));
+        if backend(c) != Backend::None {
+            rows.push(vec![(format!("🔁 Try again ({when})"), format!("/meetings retry {stamp}"))]);
+        }
     }
-    s.trim_end().to_string()
+    if !ok.is_empty() {
+        s.push_str("\nTap Notes and a number for the full notes.");
+    }
+    crate::menu::Out { text: s.trim_end().to_string(), keyboard: crate::menu::keyboard(rows) }
 }
 
 pub fn recording_text() -> String {
@@ -1003,7 +1055,7 @@ impl Daemon {
             let _ = std::fs::create_dir_all(c.out_dir.join(&rec.stamp));
             let _ = std::fs::write(c.out_dir.join(&rec.stamp).join("error.txt"), NO_BACKEND);
             let d = self.clone();
-            tokio::spawn(async move { d.reply_pub(&format!("🎙 A new recording ({}) is waiting.\n{NO_BACKEND}\nThen /meetings retry {}.", rec.stamp, rec.stamp)).await });
+            tokio::spawn(async move { d.reply_pub(&format!("🎙 A new recording is waiting. {NO_BACKEND} I've kept it, so its notes can be made once they are.")).await });
             return;
         }
         self.meetings.active.lock().unwrap().insert(rec.stamp.clone());
@@ -1047,10 +1099,11 @@ impl Daemon {
         if let Err(e) = &r {
             let _ = std::fs::create_dir_all(&out);
             let _ = std::fs::write(out.join("error.txt"), format!("{e:#}"));
+            eprintln!("meeting {stamp}: {}", crate::config::redact(&format!("{e:#}"), &self.cfg.secrets()));
             let what = title.unwrap_or_else(|| format!("recording {stamp}"));
-            let has_transcript = out.join("transcript.md").exists();
-            let tail = if has_transcript { format!("The transcript is saved. /meetings retry {stamp} writes the notes again.") } else { format!("/meetings retry {stamp} tries again.") };
-            self.reply_pub(&format!("❌ Meeting notes for {what} failed: {e}\n{tail}")).await;
+            let why = plain_failure(&format!("{e:#}"));
+            let keyboard = crate::menu::keyboard(vec![vec![("🔁 Try again".to_string(), format!("/meetings retry {stamp}"))]]);
+            self.send_out(&crate::menu::Out { text: format!("❌ Meeting notes for {what} didn't work: {why}."), keyboard }).await;
         }
         r
     }
@@ -1165,7 +1218,7 @@ impl Daemon {
         let w: Vec<&str> = arg.split_whitespace().collect();
         let out_of = |s: &str| c.out_dir.join(clean_stamp(s));
         match w.as_slice() {
-            [] => self.reply_pub(&meetings_list_text(c)).await,
+            [] => self.send_out(&meetings_list_out(c)).await,
             ["full", stamp] => {
                 let dir = out_of(stamp);
                 let file = [dir.join("notes.md"), dir.join("transcript.md")].into_iter().find(|p| p.exists());
@@ -1176,7 +1229,7 @@ impl Daemon {
                             self.reply_pub(&format!("❌ couldn't send the notes: {e}")).await;
                         }
                     }
-                    None => self.reply_pub(&format!("No notes saved for '{stamp}'. /meetings lists them.")).await,
+                    None => self.reply_pub("I can't find those notes any more. Meetings > Recent meetings lists the ones I have.").await,
                 }
             }
             ["remind", stamp, n] => self.remind_item(stamp, n).await,
@@ -1184,10 +1237,10 @@ impl Daemon {
                 let stamp = clean_stamp(stamp);
                 let dir = c.out_dir.join(&stamp);
                 if dir.join("meta.json").exists() {
-                    return self.reply_pub("Those notes are already done. /meetings full shows them.").await;
+                    return self.reply_pub("Those notes are already done. Meetings > Recent meetings shows them.").await;
                 }
                 if !dir.join("error.txt").exists() {
-                    return self.reply_pub(&format!("Nothing to retry for '{stamp}'.")).await;
+                    return self.reply_pub("There's nothing to try again for that one.").await;
                 }
                 let _ = std::fs::remove_file(dir.join("error.txt"));
                 // a Telegram recording is kept in its folder; a recorder one is picked up again from MEETINGS_DIR
@@ -1204,7 +1257,7 @@ impl Daemon {
                     None => self.reply_pub("🔁 I'll pick it up again from the recordings folder within a minute.").await,
                 }
             }
-            _ => self.reply_pub("Usage: /meetings | /meetings full <stamp> | /meetings remind <stamp> <n> | /meetings retry <stamp>").await,
+            _ => self.send_out(&meetings_list_out(c)).await,
         }
     }
 
@@ -1212,14 +1265,15 @@ impl Daemon {
     async fn remind_item(&self, stamp: &str, n: &str) {
         let path = self.cfg.meetings.out_dir.join(clean_stamp(stamp)).join("meta.json");
         let Some(m) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Meeting>(&t).ok()) else {
-            return self.reply_pub("I can't find that meeting any more. /meetings lists them.").await;
+            return self.reply_pub("I can't find that meeting any more. Meetings > Recent meetings lists the ones I have.").await;
         };
         let Some(item) = n.parse::<usize>().ok().and_then(|i| i.checked_sub(1)).and_then(|i| m.action_items.get(i)) else {
             return self.reply_pub("That meeting has no such action item.").await;
         };
         let message = format!("Meeting action ({}): {}", m.title, item_line(item));
         if let Some(j) = self.scheduler.list().into_iter().find(|j| j.message == message) {
-            return self.reply_pub(&format!("That reminder is already set ({}). /cancel {} removes it.", j.id, j.id)).await;
+            let keyboard = crate::menu::keyboard(vec![vec![("✖ Cancel the reminder".to_string(), format!("/cancel {}", j.id))]]);
+            return self.send_out(&crate::menu::Out { text: "That reminder is already set.".into(), keyboard }).await;
         }
         let now_local = self.local_now();
         let today = now_local.date();
@@ -1233,7 +1287,10 @@ impl Daemon {
         let at_utc = DateTime::<Utc>::from_naive_utc_and_offset(at_local - tz, Utc);
         let note = if due.is_none() { " (no day was said, so tomorrow)" } else { "" };
         match self.scheduler.add(crate::scheduler::JobKind::Reminder, Some(&crate::scheduler::once_spec(at_utc)), &message, None, Utc::now()) {
-            Ok(id) => self.reply_pub(&format!("⏰ I'll remind you {} at {}{note}: {}\n/cancel {id} removes it.", at_local.format("%a %-d %b"), at_local.format("%H:%M"), item_line(item))).await,
+            Ok(id) => {
+                let keyboard = crate::menu::keyboard(vec![vec![("✖ Cancel the reminder".to_string(), format!("/cancel {id}"))]]);
+                self.send_out(&crate::menu::Out { text: format!("⏰ I'll remind you {} at {}{note}: {}", at_local.format("%a %-d %b"), at_local.format("%-I:%M %p"), item_line(item)), keyboard }).await
+            }
             Err(e) => self.reply_pub(&format!("❌ couldn't set the reminder: {e}")).await,
         }
     }

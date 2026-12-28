@@ -703,6 +703,51 @@ impl MemoryStore {
         v.sort_by(|a, b| b.0.cmp(&a.0));
         v.into_iter().map(|x| x.1).collect()
     }
+
+    /// Forget one fact without deleting it: it goes where the tidy puts facts (/tidy restore brings it back).
+    pub fn put_aside(&self, slug: &str) -> Result<()> {
+        let slug = slug.trim();
+        if slug.is_empty() || slug != slugify(slug) {
+            bail!("invalid fact name");
+        }
+        if !self.fact_path(slug).exists() {
+            bail!("no fact named '{slug}'");
+        }
+        self.set_aside(slug)
+    }
+
+    /// The text of a set-aside fact (for "Bring back" buttons), or None.
+    pub fn set_aside_text(&self, slug: &str) -> Option<String> {
+        if slug.is_empty() || slug != slugify(slug) {
+            return None;
+        }
+        let t = std::fs::read_to_string(self.replaced_dir().join(format!("{slug}.md"))).ok()?;
+        let body = t.split_once("\n\n").map(|(_, b)| b).unwrap_or(&t).trim().to_string();
+        (!body.is_empty()).then_some(body)
+    }
+
+    /// Facts that contradict each other, by the same check the tidy uses (same subject and attribute, different
+    /// value): (older, newer, what). Changes nothing; /memory shows them so he can tidy.
+    pub fn disagreements(&self) -> Vec<(Fact, Fact, String)> {
+        let Some(facts) = self.try_list_facts() else { return vec![] };
+        let mut items: Vec<(Fact, Option<std::time::SystemTime>)> = facts.into_iter().map(|f| {
+            let t = std::fs::metadata(self.fact_path(&f.slug)).and_then(|m| m.modified()).ok();
+            (f, t)
+        }).collect();
+        items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.slug.cmp(&b.0.slug)));
+        let mut out = Vec::new();
+        for i in 0..items.len() {
+            for j in (i + 1)..items.len() {
+                let (a, b) = (&items[i].0, &items[j].0);
+                if let (Some((sa, attr_a, va)), Some((sb, attr_b, vb))) = (claim(&a.text), claim(&b.text)) {
+                    if sa == sb && attr_a == attr_b && va != vb {
+                        out.push((b.clone(), a.clone(), format!("{sa}'s {attr_a}")));
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 fn clip_line(s: &str) -> String {
@@ -918,6 +963,39 @@ mod tests {
         assert_eq!(s.list_facts().len(), 4);
         assert!(s.restore("rahim-old").is_err(), "already back");
         assert!(s.restore("../etc").is_err());
+    }
+
+    #[test]
+    fn disagreements_are_shown_without_changing_anything_and_forgotten_facts_can_come_back() {
+        let (_d, s) = st();
+        s.remember(Some("rahim-old"), &[], "Rahim lives in Chittagong").unwrap();
+        s.remember(Some("rahim-new"), &[], "Rahim lives in Dhaka, Banani").unwrap();
+        age(&s, "rahim-old", 7200);
+        let d = s.disagreements();
+        assert_eq!(d.len(), 1);
+        assert_eq!((d[0].0.slug.as_str(), d[0].1.slug.as_str()), ("rahim-old", "rahim-new"), "older first, newer second");
+        assert_eq!(s.list_facts().len(), 2, "nothing set aside by looking");
+        // forget = set aside, so Undo works
+        s.put_aside("rahim-old").unwrap();
+        assert_eq!(s.list_facts().len(), 1);
+        assert_eq!(s.set_aside_text("rahim-old").as_deref(), Some("Rahim lives in Chittagong"));
+        assert!(s.put_aside("rahim-old").is_err() && s.put_aside("../x").is_err());
+        s.restore("rahim-old").unwrap();
+        assert_eq!(s.list_facts().len(), 2);
+    }
+
+    // Live on 29 Dec 2026, /memory cut "mra-fee-proposal" at 80 characters, so it read as "stamp duty 0.75%" against
+    // the owner's 1.5%. The whole fact says 0.75% is only a proposal and MRA uses 1.5%: no conflict, and neither the
+    // tidy nor the disagreement check may set one aside.
+    #[test]
+    fn a_proposal_fact_and_the_ruling_it_points_to_are_not_a_conflict() {
+        let (_d, s) = st();
+        s.remember(Some("mra-fee-proposal"), &["mra-notes".into(), "fees".into()], "Stamp duty 0.75% and registration fee 0.75% are only an October 2026 government panel proposal, not law. MRA uses stamp duty on flats 1.5% and a registration fee of 1%.").unwrap();
+        s.remember(Some("mra-fees-registration"), &["mra-notes".into(), "fees".into()], "Registration costs (set 23 Dec 2026): stamp duty on flats 1.5%, registration fee 1%, local government tax 2% in a city corporation or municipality and 3% in a union parishad, land development tax 1%.").unwrap();
+        age(&s, "mra-fee-proposal", 7200);
+        assert!(s.disagreements().is_empty());
+        assert!(s.tidy_at(at(11, 23)).unwrap().is_empty());
+        assert_eq!(s.list_facts().len(), 2);
     }
 
     #[test]
