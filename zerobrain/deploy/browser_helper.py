@@ -27,6 +27,8 @@ NAV_TIMEOUT_MS = 25000
 SENSITIVE_FIELD = re.compile(r"passw|card|cvv|cvc|otp|one.?time|\bpin\b|security.?code|routing|iban|account.?num|nid|ssn", re.I)
 MONEY_BUTTON = re.compile(r"\b(pay|buy|purchase|checkout|check out|place order|order now|subscribe|donate|send money|transfer|delete|remove account|close account)\b", re.I)
 PAYMENT_TEXT = re.compile(r"card number|cvv|cvc|expiry date|bkash pin|nagad pin|pay now|place order|checkout", re.I)
+# buttons that write something somewhere (not links: a link only opens a page)
+WRITE_BUTTON = re.compile(r"\b(publish|submit|send|post|save|sign ?up|register|apply|upload|comment|reply|confirm)\b", re.I)
 CAPTCHA_SRC = re.compile(r"recaptcha|hcaptcha|turnstile|captcha", re.I)
 
 
@@ -172,18 +174,24 @@ def check_step(page, step):
         n = int(same[0])
     info = loc.evaluate(
         "e => ({label: (e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || e.value || '').replace(/\\s+/g,' ').trim(),"
-        " meta: [e.type || '', e.getAttribute('autocomplete') || '', e.getAttribute('name') || '', e.id || ''].join(' '), tag: e.tagName})"
+        " meta: [e.type || '', e.getAttribute('autocomplete') || '', e.getAttribute('name') || '', e.id || ''].join(' '), tag: e.tagName,"
+        " posts: (() => { const f = e.form || e.closest('form'); return !!f && (f.getAttribute('method') || 'get').toLowerCase() !== 'get'; })()})"
     )
     if expect not in info["label"].lower():
         fail(f"element {n} now says '{info['label'][:60]}', not '{expect}'; the page changed, look again")
+    if info["posts"]:
+        # with page scripts off, a form that posts is the only way a page can write: messages, edits, sign-ups, leads
+        fail(f"element {n} ('{info['label'][:40]}') is in a form that sends data to the site (not a search); the owner does that himself")
     if step.get("do") == "type":
-        if info["tag"] not in ("INPUT", "TEXTAREA") or SENSITIVE_FIELD.search(info["meta"]) or SENSITIVE_FIELD.search(info["label"]):
+        if info["tag"] != "INPUT" or SENSITIVE_FIELD.search(info["meta"]) or SENSITIVE_FIELD.search(info["label"]):
             fail(f"element {n} is not a plain text field, or it asks for a password, card, PIN or code; I never type there")
         if not isinstance(step.get("text"), str) or len(step["text"]) > 500:
             fail("type needs text (at most 500 characters)")
     elif step.get("do") == "click":
         if MONEY_BUTTON.search(info["label"]):
             fail(f"element {n} ('{info['label'][:40]}') looks like a payment, purchase or delete button; the owner does that himself")
+        if info["tag"] != "A" and WRITE_BUTTON.search(info["label"]):
+            fail(f"element {n} ('{info['label'][:40]}') looks like a publish, send or submit button; the owner does that himself")
     else:
         fail("do must be click or type")
     return loc

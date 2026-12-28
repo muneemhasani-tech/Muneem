@@ -271,8 +271,8 @@ impl Agent {
             // only the broker's own cards may show: a copied card would get buttons that approve nothing
             let real: Vec<String> = approvals.iter().filter_map(|a| a.rsplit("/deny ").next().map(|x| x.trim().to_string())).collect();
             let (clean, faked) = g::strip_fake_cards(&answer, &real);
+            answer = clean;
             if faked {
-                answer = clean;
                 if real.is_empty() {
                     answer.push_str(&format!("{}{}", if answer.is_empty() { "" } else { "\n\n" }, g::NO_CARD));
                 }

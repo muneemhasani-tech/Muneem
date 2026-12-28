@@ -9,8 +9,8 @@ applications in my particular computer, like using the Instagram edits tool".
 |---|---|---|
 | Read a web page (`browser_read`) | live | allowlisted domains only, no clicks, no JavaScript, text marked untrusted |
 | Run a CLI-Anything program (`computer_run`) | live since 34c197b | only `cli-anything-*` in `~/cli-anything/bin`, refused before any card (0dd6e64), each run waits for /approve |
-| Open and read pages in ZeroBrain's own browser (`browser_open`) | built, off until `BROWSER_ACT_DOMAINS` is set | allowlisted sites only; text marked untrusted |
-| Click or type in that browser (`browser_act`) | built, off until `BROWSER_ACT_DOMAINS` is set | every action waits for /approve |
+| Open and read pages in ZeroBrain's own browser (`browser_open`) | live since 2026-12-28 | allowlisted sites only; text marked untrusted |
+| Click or type in that browser (`browser_act`) | live since 2026-12-28 | every action waits for /approve |
 | Control a Windows desktop app | not possible | the bot runs headless in WSL; computer_run refuses every Windows launcher |
 
 ## Facts that shape the plan
@@ -40,8 +40,9 @@ applications in my particular computer, like using the Instagram edits tool".
    needs the owner to sign in to that profile himself, once.
 2. **Two tools with fixed verbs.**
    - `browser_open`: `open <url>` or `look`. It returns the page text and numbered elements, with no screenshots yet.
-   - `browser_act`: 1 to 5 steps of `click <n>` or `type <n> <text>`, optionally pressing Enter after typing. Each
-     step names the words expected on the element, so a changed page is refused.
+   - `browser_act`: 1 to 5 steps of `click` or `type <text>`, optionally pressing Enter after typing. Each step names
+     the exact words on the element. The element number is optional: without it, or when it's wrong, the one element
+     with exactly those words is used. If none or several (going to different places) match, it is refused.
    - No JavaScript from the model, no downloads, no uploads, and pop-ups are closed.
    - Each call starts the browser, does one thing and closes it, so nothing keeps running between messages.
 3. **Guardrails, all enforced in code:**
@@ -49,7 +50,11 @@ applications in my particular computer, like using the Instagram edits tool".
    - `open` and `look` are read-only and need no approval, but they mark the turn untrusted like `browser_read`.
    - `click` and `type` always wait for /approve, and the card shows the page address, the element's text and the
      words to be typed.
-   - Typing is refused into password, card number and one-time code fields, and on pages with a payment form.
+   - Typing is refused into password, card number and one-time code fields, into big text boxes (textarea), and on
+     pages with a payment form.
+   - **Nothing is ever sent to a site.** Any field or button inside a form that posts data is refused (lead forms,
+     contact-agent forms, edits, sign-ups). So are buttons saying publish, submit, send, post, save, sign up,
+     register, apply, upload, comment, reply or confirm. Search forms (which only ask for a page) still work.
    - Login, CAPTCHA, payment and "confirm purchase" pages make it stop and tell the owner; it never gets past them.
    - At most 20 browser starts an hour, a 60-second hard limit per call, and one call at a time.
    - Any page or click that tries to go to a site off the list is blocked. That includes redirects.
@@ -121,3 +126,7 @@ applications in my particular computer, like using the Instagram edits tool".
 
 Each phase is built and proven in a zero-token simulation first, with the setting off on the live bot. Switching
 `BROWSER_ACT_DOMAINS` on needs the owner's explicit yes after seeing this list.
+
+- Phase 1 met this gate on 2026-12-28. The owner said "Choose the websites yourself and check everything out".
+- **To switch it off:** delete the `BROWSER_ACT_DOMAINS` line in `~/Muneem/zerobrain/.env`, then
+  `systemctl restart zerobrain`.

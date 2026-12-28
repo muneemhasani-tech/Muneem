@@ -55,14 +55,15 @@ fn cap_ids(line: &str) -> Vec<String> {
 
 /// The model may copy the look of an earlier approval card into its own words. Only cards the broker really made
 /// (`real` ids, appended after this) may show: any line naming another CAP id, or imitating a card, is removed.
-/// Returns the cleaned text and whether anything was removed.
+/// Returns the cleaned text and whether a would-be card (a CAP id or a card line) was among what was removed.
 pub fn strip_fake_cards(answer: &str, real: &[String]) -> (String, bool) {
     let mut removed = false;
     let kept: Vec<&str> = answer
         .lines()
         .filter(|l| {
-            let fake = l.contains("needs your approval:") || l.contains("/approve ") || l.contains("/deny ") || cap_ids(l).iter().any(|id| !real.contains(id));
-            removed |= fake;
+            let card = l.contains("needs your approval:") || cap_ids(l).iter().any(|id| !real.contains(id));
+            let fake = card || l.contains("/approve ") || l.contains("/deny ");
+            removed |= card;
             !fake
         })
         .collect();
@@ -480,6 +481,9 @@ mod fake_card_tests {
         assert!(!gone && t.contains("CAP-7"));
         let (t, gone) = strip_fake_cards("Done. CAP-12 ran earlier.", &[]);
         assert!(gone && t.is_empty(), "{t}");
+        // explaining how approving works: the command line goes (only real cards carry one), but no "no card" note
+        let (t, gone) = strip_fake_cards("Tap Approve under a card.\nOr type /approve with its number.", &[]);
+        assert!(!gone && t == "Tap Approve under a card.", "{t}");
         let (t, gone) = strip_fake_cards("Bashundhara flats start near 1 crore.", &[]);
         assert!(!gone && t.contains("1 crore"));
         assert_eq!(cap_ids("CAP-1, CAP-23 and CAP-x"), vec!["CAP-1", "CAP-23"]);
