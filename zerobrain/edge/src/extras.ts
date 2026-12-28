@@ -730,13 +730,13 @@ export function briefDue(now: number, off: number, hour: number, lastSent: strin
 
 export function briefText(o: { now: number; off: number; agenda: string | null; reminders: Array<{ due: number; text: string }>; laptopLine: string; waiting: number }): string {
   const h = localParts(o.now, o.off).h;
-  const lines = [`${h < 12 ? "☀️ Good morning." : "📋 Your day so far."} ${fmtDay(o.now, o.off)}`, "", "📅 Today", o.agenda ?? "Calendar not linked (/today shows how)."];
+  const lines = [`${h < 12 ? "☀️ Good morning." : "📋 Your day so far."} ${fmtDay(o.now, o.off)}`, "", "📅 Today", o.agenda ?? "Calendar not linked yet (My day > Link my calendar shows how)."];
   lines.push("", "⏰ Reminders today");
   if (o.reminders.length) for (const r of o.reminders) lines.push(`• ${fmtTime(r.due, o.off)} ${r.text}`);
-  else lines.push("None set. /remind adds one.");
+  else lines.push("None set.");
   lines.push("", `💻 ${o.laptopLine}`);
   if (o.waiting) lines.push(`📥 ${o.waiting} message(s) waiting for the laptop.`);
-  lines.push("", "/brief off stops this.");
+  lines.push("", "To stop this brief: My day > Morning brief on or off.");
   return lines.join("\n");
 }
 
@@ -759,7 +759,7 @@ export function alertStep(o: { on: boolean; online: boolean; lastSeen: number | 
   if (o.now - o.lastSeen < ALERT_AFTER_MS || quietHour(o.now, o.off)) return { send: null, alerted: false };
   const mins = Math.round((o.now - o.lastSeen) / MIN);
   return {
-    send: `🔴 The laptop has been offline for ${mins} min. I'm answering here in the cloud; commands and Claude Code jobs will wait for it. /alerts off stops these.`,
+    send: `🔴 The laptop has been offline for ${mins} min. I'm answering here in the cloud; commands and Claude Code jobs will wait for it. Tap Stop laptop alerts to turn these off.`,
     alerted: true,
   };
 }

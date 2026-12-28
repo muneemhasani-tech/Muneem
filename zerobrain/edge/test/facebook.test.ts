@@ -91,7 +91,10 @@ describe("Facebook replies are off until he switches them on", () => {
     const calls = world({ comments: [comment("C1", "PRICE please", T0)] });
     await igTick(deps());
     expect(calls).toHaveLength(0);
-    expect((await igCommand(deps(), "")).text).toContain("Facebook: ⏸ off (/ig fb on turns it on).");
+    const st = await igCommand(deps(), "");
+    expect(st.text).toContain("Facebook: ⏸ off.");
+    expect(st.text).not.toContain("/ig fb on"); // a button turns it on, nothing to type
+    expect(JSON.stringify(st.markup)).toContain("c:/ig fb on");
   });
   it("needs the Page key to switch on, and says how in one line", async () => {
     // nothing connected: one line per channel saying what to set

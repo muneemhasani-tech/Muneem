@@ -162,7 +162,7 @@ export async function costCommand(d: PropDeps, arg: string): Promise<Reply> {
   const tail = [
     changed
       ? `_The seller usually pays the source (gain) tax. Rates as you set them on ${changed.slice(0, 10)}._`
-      : "_The seller usually pays the source (gain) tax. Rates are the 2026 defaults; your deed writer confirms them. /cost rates shows them._",
+      : "_The seller usually pays the source (gain) tax. Rates are the 2026 defaults; your deed writer confirms them._",
   ];
   return { text: [head, "", ...lines, "", ...tail].join("\n") };
 }
@@ -407,9 +407,10 @@ except the bullets, no claims like "best" or "guaranteed".`;
 
 export async function listingCommand(d: PropDeps, arg: string): Promise<Reply> {
   const facts = arg.trim();
-  if (facts.length < 12) return { text: "Give the facts in one line, for example: /listing 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing, 2 parking" };
+  if (facts.length < 12) return { text: "Give the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing, 2 parking" };
   if (facts.length > 800) return { text: "That's long for one listing: give the main facts in under 800 characters." };
   if (!d.write) return { text: "Writing listings isn't set up here." };
-  const out = (await d.write(LISTING_SYSTEM, `Facts: ${facts}`)).trim();
+  // every free engine busy or down: say so, instead of failing silently and being retried behind his back
+  const out = (await d.write(LISTING_SYSTEM, `Facts: ${facts}`).catch(() => "")).trim();
   return { text: out ? `${out}\n\n_Written from your facts only. Check each line before you post._` : "No engine answered just now. Try again in a minute." };
 }

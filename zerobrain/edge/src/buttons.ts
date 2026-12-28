@@ -86,8 +86,8 @@ export const MORE_KEYBOARD = kb([
   [cmdBtn("🧠 What I learned", "/learn"), cmdBtn("✅ Check my answers", "/eval")],
   [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗂 Post queue", "/queue")],
   [cmdBtn("🧑‍💼 Hiring", "/hire"), cmdBtn("🤖 AI engines", "/engines")],
-  [cmdBtn("📍 Saved places", "/pins"), cmdBtn("🧊 3D tours", "/tour")],
-  [cmdBtn("🎬 Video edits", "/edit"), cmdBtn("⚙️ Brief settings", "/brief")],
+  [cmdBtn("📍 Saved places", "/pins"), cmdBtn("🎬 Video edits", "/edit")],
+  [cmdBtn("⚙️ Brief settings", "/brief")],
 ]);
 
 export const PROPERTY_KEYBOARD = kb([
@@ -102,7 +102,7 @@ export const PROPERTY_KEYBOARD = kb([
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind" | "landlook" | "plotfind";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind" | "landlook" | "plotfind" | "pin" | "hireown" | "igkey";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -135,6 +135,9 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   landlook: { text: "Send the place, the mouza and a khatian or dag number. For example: United City mutation mouza Boro Kathaldia dag 19064, or Narayanganj Araihazar RS mouza 9 khatian 5", command: "/landlook", placeholder: "United City mutation mouza Boro Kathaldia dag 19064" },
   libfind: { text: "What should the free photos show? A few words.", command: "/skill mra-visual-posts library find", placeholder: "dhaka apartment balcony" },
   designedit: { text: "What should change in the design? Reply here, one change at a time.", command: "/skill mra-visual-posts edit last", placeholder: "make the headline shorter" },
+  pin: { text: "Which place should I save? Reply with a name and the area, for example: Rupganj plot, Rupganj", command: "/pin", placeholder: "Rupganj plot, Rupganj" },
+  hireown: { text: "What must a good applicant have or be able to do? Reply with 3 to 6 things, split by commas.", command: "/hire mine", placeholder: "has sold property, visits sites, speaks English" },
+  igkey: { text: "Which word should people send, and what should I reply? Put the word first, then a colon. For example: PRICE: Here is our price list for Bashundhara", command: "/ig key", placeholder: "PRICE: Here is our price list for Bashundhara" },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;

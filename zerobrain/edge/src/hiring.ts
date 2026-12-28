@@ -9,7 +9,7 @@
 // - Rejected applications are deleted 90 days after the decision; /hire delete <id> deletes one at once.
 
 import { askEngines, sameModel, usableEngines, type Answer, type Engine, type Msg } from "./engines";
-import { kb, cmdBtn, promptBtn, type Btn, type Markup } from "./buttons";
+import { kb, cmdBtn, promptBtn, promptMarkup, PROMPTS, type Btn, type Markup } from "./buttons";
 import { parseJsonObject } from "./learn";
 import { slugify } from "./logic";
 import { briefDue, fmtDay, localDateKey } from "./extras";
@@ -550,7 +550,7 @@ export async function morningDigest(d: HireDeps): Promise<boolean> {
   const rows = (await DB.prepare("SELECT * FROM hr_apps WHERE digested = 0 AND stage IN ('new','scored') ORDER BY id LIMIT 11").all()).results;
   if (!rows.length) return false;
   const shown = rows.slice(0, 10);
-  const more = rows.length > 10 ? " More are waiting: /hire digest." : "";
+  const more = rows.length > 10 ? " More are waiting: tap New applicants again." : "";
   const unscored = shown.filter((r: any) => r.stage === "new").length;
   const why = unscored && !privateEngines(d.env).length ? " No engine that keeps applicant data private is set up, so they are stored unscored (set GROQ_API_KEY or BACKUP_LLM_API_KEY, or the Workers AI binding)." : "";
   await d.send(`🧑‍💼 Hiring: ${shown.length} new application${shown.length === 1 ? "" : "s"}.${unscored ? ` ${unscored} not scored yet.${why}` : ""}${more} Every decision is yours: tap a button under each.`);
@@ -602,7 +602,7 @@ async function decide(d: HireDeps, what: Decision, id: number | null, via: "tap"
       return { text: `✅ #${id} shortlisted for ${role.title}.`, markup: kb([[cmdBtn("📞 Call", `/hire call ${id}`), cmdBtn("❌ No", `/hire no ${id}`), cmdBtn("📄 Full", `/hire full ${id}`)]]) };
     case "no":
       return {
-        text: `❌ #${id}: no. Their application is deleted on ${fmtDay(t + RETAIN_DAYS * DAY, d.off)} (/hire delete ${id} does it now).\n\n${never}\nTo: ${app.contact}\n\n${draftReply("no", app, role)}`,
+        text: `❌ #${id}: no. Their application is deleted on ${fmtDay(t + RETAIN_DAYS * DAY, d.off)} (Delete now does it at once).\n\n${never}\nTo: ${app.contact}\n\n${draftReply("no", app, role)}`,
         markup: kb([[cmdBtn("🗑 Delete now", `/hire delete ${id}`)]]),
         private: true,
       };
@@ -613,7 +613,7 @@ async function decide(d: HireDeps, what: Decision, id: number | null, via: "tap"
         private: true,
       };
     case "hired":
-      return { text: `🎉 #${id} hired for ${role.title}. Move their details to your HR records; /hire delete ${id} then clears them here.` };
+      return { text: `🎉 #${id} hired for ${role.title}. Move their details to your HR records, then tap Delete now to clear them here.`, markup: kb([[cmdBtn("🗑 Delete now", `/hire delete ${id}`)]]) };
     case "withdrawn":
       return { text: `#${id} marked withdrawn. Their application is deleted on ${fmtDay(t + RETAIN_DAYS * DAY, d.off)}.` };
   }
@@ -638,28 +638,61 @@ export async function rememberBase(DB: D1Database, origin: string) {
   baseSeen = origin;
 }
 
+/** A ready scorecard for the usual roles, so opening one is two taps. Work only, never a personal trait. */
+export function usualCard(title: string): string {
+  const t = title.toLowerCase();
+  if (/sales|agent|broker|marketing exec/.test(t)) return "must: has sold property or other big-ticket items; can visit sites across Dhaka | nice: has a driving licence; can talk with buyers in English";
+  if (/video|editor|reel|camera/.test(t)) return "must: can show videos they edited; edits in Premiere Pro or CapCut | nice: has made short videos for social media";
+  if (/office|assistant|admin|secretary/.test(t)) return "must: keeps files and records in order; writes clear messages in English and Bangla | nice: uses Google Sheets or Excel";
+  return "must: has done this kind of work before; can show an example of their work | nice: can start within a month";
+}
+
+const roleButtons = (id: number): Btn[][] => [[cmdBtn("✅ Use this scorecard", `/hire usual ${id}`), cmdBtn("✏️ Write my own", `/hire own ${id}`)], [cmdBtn("🗑 Remove this role", `/hire drop ${id}`)]];
+
+/** The scorecard step for a role still being set up: the usual scorecard to take as it is, or his own. */
+function cardScreen(role: Role, lead: string): HireOut {
+  const card = parseCard(usualCard(role.title), role.title) as Card;
+  const pts = [...card.must.map((p) => `• Must: ${p}`), ...card.nice.map((p) => `• Nice: ${p}`)];
+  return {
+    text: `${lead}\n\nBefore it takes applicants, it needs a scorecard: the things every applicant is scored on. A usual one for this role:\n${pts.join("\n")}\n\nUse it, or write your own.`,
+    markup: kb(roleButtons(role.id)),
+  };
+}
+
+async function draftRole(DB: D1Database, id: number | null): Promise<Role | null> {
+  const r = id ? await DB.prepare("SELECT * FROM hr_roles WHERE id = ? AND status = 'draft'").bind(id).first() : await DB.prepare("SELECT * FROM hr_roles WHERE status = 'draft' ORDER BY id DESC LIMIT 1").first();
+  return r ? roleOf(r) : null;
+}
+const NO_DRAFT: HireOut = { text: "No role is waiting for its scorecard.", markup: kb([[["➕ Open a role", "t:j:hire_new"], cmdBtn("📋 Roles", "/hire roles")]]) };
+
 async function newRole(d: HireDeps, rest: string): Promise<HireOut> {
   const DB = d.env.DB;
   const [titleRaw, ...cardParts] = rest.split("|");
   const title = titleRaw.replace(/\s+/g, " ").trim().slice(0, 80);
-  if (!title) return { text: `What's the role? /hire new <title>, for example: /hire new Sales agent (MRA)\n\n${CARD_HELP}` };
+  if (!title) return { text: "Which role? Tap one.", markup: kb([[["➕ Open a role", "t:j:hire_new"]]]) };
+  // tapping Open a role again for the same title picks up the role already waiting, never a second copy
+  const same = await DB.prepare("SELECT * FROM hr_roles WHERE status = 'draft' AND LOWER(title) = LOWER(?) ORDER BY id DESC LIMIT 1").bind(title).first();
+  if (same && !cardParts.length) return cardScreen(roleOf(same), `📝 "${title}" is already started.`);
   const base = slugify(title) || "role";
   let slug = base;
   for (let i = 2; await DB.prepare("SELECT 1 FROM hr_roles WHERE slug = ?").bind(slug).first(); i++) slug = `${base.slice(0, 36)}-${i}`;
   const row = await DB.prepare("INSERT INTO hr_roles (slug, title, status, created) VALUES (?, ?, 'draft', ?) RETURNING id").bind(slug, title, d.now()).first<{ id: number }>();
   await audit(DB, { role: row?.id, at: d.now(), who: "owner", action: "role drafted" });
   if (cardParts.length) return saveCard(d, cardParts.join("|"));
-  return { text: `📝 Role "${title}" started. Now its scorecard: tap below and reply.\n\n${CARD_HELP}`, markup: kb([[promptBtn("📝 Send the scorecard", "hirecard")]]) };
+  return cardScreen((await draftRole(DB, row!.id))!, `📝 Role "${title}" started.`);
 }
 
-/** The scorecard goes on the newest draft role, which then opens. */
+/** A typed scorecard goes on the newest draft role, which then opens. */
 async function saveCard(d: HireDeps, text: string): Promise<HireOut> {
+  const role = await draftRole(d.env.DB, null);
+  if (!role) return NO_DRAFT;
+  return saveCardFor(d, role, text);
+}
+
+async function saveCardFor(d: HireDeps, role: Role, text: string, tapped = false): Promise<HireOut> {
   const DB = d.env.DB;
-  const r = await DB.prepare("SELECT * FROM hr_roles WHERE status = 'draft' ORDER BY id DESC LIMIT 1").first();
-  if (!r) return { text: "No role is waiting for a scorecard. Start one with /hire new <title>." };
-  const role = roleOf(r);
   const card = parseCard(text, role.title);
-  if ("error" in card) return { text: card.error, markup: kb([[promptBtn("📝 Try again", "hirecard")]]) };
+  if ("error" in card) return { text: tapped ? card.error.replace(` ${CARD_HELP}`, "") : card.error, markup: kb(tapped ? roleButtons(role.id) : [[promptBtn("📝 Try again", "hirecard")]]) };
   await DB.prepare("UPDATE hr_roles SET card = ?, status = 'open' WHERE id = ? AND status = 'draft'").bind(JSON.stringify(card), role.id).run();
   await audit(DB, { role: role.id, at: d.now(), who: "owner", action: "role opened" });
   const pts = [...card.must.map((p) => `must: ${p}`), ...card.nice.map((p) => `nice: ${p}`)];
@@ -669,16 +702,52 @@ async function saveCard(d: HireDeps, text: string): Promise<HireOut> {
   };
 }
 
+const kvPut = (DB: D1Database, k: string, v: string) => DB.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(k, v).run();
+const kvRead = async (DB: D1Database, k: string) => (await DB.prepare("SELECT v FROM kv WHERE k = ?").bind(k).first<{ v: string }>())?.v ?? "";
+
+/** The scorecard by taps: /hire usual <id> takes the usual one, /hire own <id> asks for his own in one line
+ *  (his reply comes back as /hire mine ...), /hire drop <id> removes a role that never opened. */
+async function cardTap(d: HireDeps, sub: string, rest: string): Promise<HireOut> {
+  const DB = d.env.DB;
+  if (sub === "mine") {
+    const role = (await draftRole(DB, Number(await kvRead(DB, "hire_card_for")) || null)) ?? (await draftRole(DB, null));
+    if (!role) return NO_DRAFT;
+    const items = rest.split(/[,;\n]/).map((x) => x.replace(/^\s*(?:must|nice)\s*:\s*/i, "").replace(/^\s*[-*•\d.)]+\s*/, "").trim()).filter(Boolean);
+    if (items.length < 3 || items.length > 6)
+      return { text: `A scorecard has 3 to 6 things (you sent ${items.length}). Write it again, or use the usual one.`, markup: kb(roleButtons(role.id)) };
+    return saveCardFor(d, role, `must: ${items.join("; ")}`, true);
+  }
+  const id = idOf(rest);
+  const role = id ? await draftRole(DB, id) : await draftRole(DB, null);
+  if (!role) return NO_DRAFT;
+  switch (sub) {
+    case "card":
+      return cardScreen(role, `📝 "${role.title}" is waiting for its scorecard.`);
+    case "usual":
+      return saveCardFor(d, role, usualCard(role.title), true);
+    case "own":
+      await kvPut(DB, "hire_card_for", String(role.id));
+      return { text: PROMPTS.hireown.text, markup: promptMarkup("hireown") };
+    case "drop": {
+      const r = await DB.prepare("DELETE FROM hr_roles WHERE id = ? AND status = 'draft' RETURNING title").bind(role.id).first<{ title: string }>();
+      if (r) await audit(DB, { role: role.id, at: d.now(), who: "owner", action: "draft role removed" });
+      return { text: r ? `🗑 Removed "${r.title}". It never took applicants.` : "That role is already gone.", markup: kb([[cmdBtn("📋 Roles", "/hire roles")]]) };
+    }
+  }
+  return NO_DRAFT;
+}
+
 async function rolesText(d: HireDeps): Promise<HireOut> {
   const DB = d.env.DB;
   const rows = (await DB.prepare("SELECT * FROM hr_roles WHERE status IN ('open','draft') ORDER BY id").all()).results.map(roleOf);
-  if (!rows.length) return { text: `No open roles. /hire new <title> opens one.\n\n${HIRE_HELP}` };
+  if (!rows.length) return { text: "No open roles yet.", markup: kb([[["➕ Open a role", "t:j:hire_new"]]]) };
   const base = await publicBase(DB);
   const lines = ["🧑‍💼 Open roles:"];
   const btns: Btn[][] = [];
   for (const r of rows) {
     if (r.status === "draft") {
-      lines.push(`${r.title}: waiting for its scorecard (/hire new again, or reply to the scorecard prompt)`);
+      lines.push(`${r.title}: needs its scorecard before it takes applicants.`);
+      btns.push([cmdBtn(`📝 Finish ${r.title}`.slice(0, 26), `/hire card ${r.id}`), cmdBtn("🗑 Remove", `/hire drop ${r.id}`)]);
       continue;
     }
     const c = await DB.prepare("SELECT stage, COUNT(*) AS n FROM hr_apps WHERE role_id = ? GROUP BY stage").bind(r.id).all<{ stage: string; n: number }>();
@@ -686,7 +755,7 @@ async function rolesText(d: HireDeps): Promise<HireOut> {
     lines.push(`${r.title} (${r.slug}): ${counts}\n${appLink(base, r.slug)}`);
     btns.push([cmdBtn(`📋 Export ${r.slug}`.slice(0, 28), `/hire export ${r.slug}`), cmdBtn("🔒 Close", `/hire close ${r.slug}`)]);
   }
-  btns.push([cmdBtn("🗂 Waiting for you", "/hire digest")]);
+  btns.push([cmdBtn("🗂 New applicants", "/hire digest"), ["➕ Open a role", "t:j:hire_new"]]);
   return { text: lines.join("\n"), markup: kb(btns) };
 }
 
@@ -737,7 +806,7 @@ export async function exportCsv(d: HireDeps, key: string): Promise<HireOut> {
 
 async function digestNow(d: HireDeps): Promise<HireOut> {
   const rows = (await d.env.DB.prepare("SELECT * FROM hr_apps WHERE stage IN ('new','scored') ORDER BY id DESC LIMIT 10").all()).results;
-  if (!rows.length) return { text: "Nobody is waiting for a decision. /hire roles shows your roles and links." };
+  if (!rows.length) return { text: "Nobody is waiting for a decision.", markup: kb([[cmdBtn("📋 Roles", "/hire roles")]]) };
   const n = await sendCards(d, rows);
   for (const r of rows) await d.env.DB.prepare("UPDATE hr_apps SET digested = 1 WHERE id = ?").bind((r as any).id).run();
   return { text: `Above: ${n} applicant${n === 1 ? "" : "s"} waiting for your decision (newest first, at most 10).`, markup: kb([[cmdBtn("📋 Roles", "/hire roles")]]) };
@@ -766,7 +835,7 @@ export async function hireCommand(d: HireDeps, arg: string, inc: { edited: boole
   const m = arg.trim().match(/^(\S*)\s*([\s\S]*)$/)!;
   const sub = m[1].toLowerCase();
   const rest = m[2].trim();
-  const changes = ["new", "card", "close", "open", "delete", "forget", ...Object.keys(DECISIONS)];
+  const changes = ["new", "card", "usual", "own", "mine", "drop", "close", "open", "delete", "forget", ...Object.keys(DECISIONS)];
   // an edited old message must not replay a decision
   if (inc.edited && changes.includes(sub)) return { text: "Edits don't change hiring. Send the command again as a new message." };
   const via = inc.callback !== null ? "tap" : "typed";
@@ -777,7 +846,12 @@ export async function hireCommand(d: HireDeps, arg: string, inc: { edited: boole
     case "new":
       return newRole(d, rest);
     case "card":
-      return saveCard(d, rest);
+      return !rest || idOf(rest) ? cardTap(d, "card", rest) : saveCard(d, rest);
+    case "usual":
+    case "own":
+    case "mine":
+    case "drop":
+      return cardTap(d, sub, rest);
     case "close":
       return setRoleStatus(d, rest, "closed");
     case "open":

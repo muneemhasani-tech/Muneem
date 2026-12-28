@@ -424,13 +424,13 @@ describe("/queue check (GET only)", () => {
     expect(checkCalls.every((c) => c.method === "GET")).toBe(true);
     expect(checkCalls).toHaveLength(1);
     expect(text).toContain("✅ TikTok: connected as MRA Real Estate. It sends videos to your TikTok inbox as drafts.");
-    expect(text).toContain("📋 X: I send you the text at the time");
+    expect(text).not.toMatch(/\bX\b/); // X was dropped (24 Dec 2026): not offered any more
     noLeaks(calls);
   });
 
   it("not connected: the old line, unchanged", async () => {
     mockFetch([]);
-    expect(await postingCheck(deps({ TIKTOK_CLIENT_KEY: "", TIKTOK_CLIENT_SECRET: "", TIKTOK_REFRESH_TOKEN: "" }))).toContain("📋 X and TikTok: I send you the text at the time, and you post it yourself.");
+    expect(await postingCheck(deps({ TIKTOK_CLIENT_KEY: "", TIKTOK_CLIENT_SECRET: "", TIKTOK_REFRESH_TOKEN: "" }))).toContain("📋 TikTok: I send you the text at the time, and you post it yourself.");
   });
 });
 

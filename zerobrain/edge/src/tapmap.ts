@@ -100,8 +100,9 @@ export const JOBS: Job[] = [
   { id: "listing", label: "Write a listing", does: "A ready-to-post listing", where: "cloud", command: "/listing {beds} bed flat, {area}, {size}, {price}", next: ["post_new"], steps: [{ key: "beds", ask: "How many bedrooms?", chips: [["2", "2"], ["3", "3"], ["4", "4"]] }, { key: "area", ask: "Area?", chips: AREAS, other: true }, { key: "size", ask: "Size?", chips: SIZES, other: true }, { key: "price", ask: "Price?", chips: PRICES, other: true }] },
   { id: "visits", label: "Plan site visits", does: "The shortest order to visit places", where: "cloud", command: "/visits", prompt: "visits" },
   { id: "place", label: "Nearby places", does: "Schools, hospitals and markets near an area", where: "cloud", command: "/place {area}", steps: [{ key: "area", ask: "Which area?", chips: AREAS, other: true }] },
-  { id: "pins", label: "Saved places", does: "Places you saved, on a map", where: "cloud", command: "/pins" },
-  { id: "tour", label: "3D tours", does: "3D tours made from floor plans", where: "cloud", command: "/tour" },
+  { id: "pins", label: "Saved places", does: "Places you saved, each with a map link; tap Save a place to add one", where: "cloud", command: "/pins" },
+  // 3D tours (/tour) left the menus on 29 Dec 2026: making one needs a phone scan, a file export and your own
+  // hosting, which is not a tap. /tour still answers when typed, and tour pages already shared keep working.
 
   // ---- jobs
   { id: "work_new", label: "New job", does: "Tell me a job; I plan it and do it step by step", where: "cloud", command: "/work {what}", steps: [{ key: "what", ask: "What should I do?", chips: [["Plan next week's visits", "plan next week's site visits"], ["Follow up quiet buyers", "draft follow ups for buyers who went quiet"], ["Weekly market report", "write this week's Dhaka market report"]], other: true }], next: ["work_list"] },
@@ -173,7 +174,7 @@ export const JOBS: Job[] = [
 
 export const AREAS_HOME: Area[] = [
   { id: "day", symbol: "📅", label: "My day", intro: "Your day. Tap one.", groups: [{ title: "Calendar", jobs: ["today", "tomorrow", "week"] }, { title: "Reminders", jobs: ["reminders", "remind_new"] }, { title: "Brief", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
-  { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "Money", jobs: ["cost", "emi", "invest", "yield", "rate", "fee"] }, { title: "Land", jobs: ["landcheck", "plot", "docs", "units"] }, { title: "Selling", jobs: ["listing", "visits", "place", "pins", "tour"] }] },
+  { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "Money", jobs: ["cost", "emi", "invest", "yield", "rate", "fee"] }, { title: "Land", jobs: ["landcheck", "plot", "docs", "units"] }, { title: "Selling", jobs: ["listing", "visits", "place", "pins"] }] },
   { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "edit", "design", "library"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume", "landlook", "plotfind"] }] },
   { id: "social", symbol: "📣", label: "Social", intro: "Social media. To post, just send me the video or photo. Or tap a platform.", groups: [{ title: "Posts", jobs: ["post_new", "captions", "queue"] }, { title: "Platforms", jobs: ["p_fb", "p_ig", "p_th", "p_yt", "p_tt", "p_wa", "p_all"] }, { title: "Replies", jobs: ["ig", "ig_leads", "auto_replies", "test_off"] }, { title: "More", jobs: ["posts"] }] },
   { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "Hiring", jobs: ["hire", "hire_new", "hire_digest"] }] },
@@ -184,7 +185,7 @@ export const AREAS_HOME: Area[] = [
 
 /** After a file arrives with no caption: what to do with it, as buttons. */
 export const AFTER_FILE: Record<"photo" | "document", Array<[label: string, caption: string]>> = {
-  photo: [["What is this?", ""], ["Floor plan to 3D", "floor plan"], ["Khatian", "khatian"], ["RAJUK report", "dap"]],
+  photo: [["What is this?", ""], ["Read a floor plan", "floor plan"], ["Khatian", "khatian"], ["RAJUK report", "dap"]],
   document: [["Sum it up", ""], ["Khatian", "khatian"], ["RAJUK report", "dap"], ["Pull out the numbers", "List every number in this file with what it is."]],
 };
 

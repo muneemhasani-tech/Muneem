@@ -274,8 +274,8 @@ describe("queueing from Telegram", () => {
     expect(list.text).toContain("#1 Sun 20 Dec 09:00 · Instagram · image");
     expect(list.text).toContain("#2 Fri 25 Dec 18:30 · X · text");
     expect(list.markup.inline_keyboard.map((r: any) => r.map((b: any) => b.callback_data))).toEqual([
-      ["c:/queue now 1", "c:/queue move 1", "c:/queue del 1"],
-      ["c:/queue now 2", "c:/queue move 2", "c:/queue del 2"],
+      ["c:/queue now 1", "c:/queue move 1", "c:/queue del 1", "c:/queue 1"],
+      ["c:/queue now 2", "c:/queue move 2", "c:/queue del 2", "c:/queue 2"],
     ]);
     const move = await queueCommand(deps(), "move 1");
     expect(move.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/queue move 1 in 1h", "c:/queue move 1 tonight 20:00", "c:/queue move 1 tomorrow 9:00"]);
@@ -596,7 +596,7 @@ describe("guardrails: nothing is published without his Approve tap", () => {
     await scheduleCommand(deps(), "tomorrow 9am fb Waiting", null);
     const list = await queueCommand(deps(), "");
     expect(list.text).toContain("· waiting for your OK");
-    expect(list.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/queue ok 1", "c:/queue move 1", "c:/queue del 1"]);
+    expect(list.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/queue ok 1", "c:/queue move 1", "c:/queue del 1", "c:/queue 1"]);
     expect((await queueCommand(deps(), "del 1")).text).toBe("🗑 Post #1 deleted. Nothing was published.");
   });
 });

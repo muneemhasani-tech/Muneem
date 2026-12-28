@@ -444,7 +444,7 @@ export async function ttCheckLine(d: TtDeps, fmt: (ms: number) => string): Promi
     const meta = JSON.parse((await kvGet(d.DB, META)) ?? "{}") as Meta;
     if (meta.err && meta.src === (await fingerprint(env.TIKTOK_REFRESH_TOKEN!.trim()))) return `❌ TikTok: I could not renew the key: ${meta.err}. ${TOKEN_HELP}`;
     const s = await stored(d.DB, env);
-    return s ? `🟡 TikTok: connected; it ${mode}. (The short key is renewed at the next post, so I can't show the account name now. That is normal.)` : "🟡 TikTok: keys are set. I test them within a minute; send /queue check again then.";
+    return s ? `🟡 TikTok: connected; it ${mode}. (The short key is renewed at the next post, so I can't show the account name now. That is normal.)` : "🟡 TikTok: keys are set. I test them within a minute; tap Is it connected? again then.";
   }
   const r = await ttCall(`${TT_API}/v2/user/info/?fields=open_id,display_name`, { method: "GET", bearer: have.token }, ttSecrets(env, have.token));
   const scopes = have.scope.split(/[\s,]+/).filter(Boolean);

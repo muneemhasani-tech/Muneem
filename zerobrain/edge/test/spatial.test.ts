@@ -22,7 +22,9 @@ import {
   overpassQuery,
   parseFloorPlan,
   parseLatLon,
+  loosePin,
   pinCommand,
+  pinItButton,
   pinsList,
   placeCommand,
   resetSpatialSchema,
@@ -35,7 +37,7 @@ import {
   type SpatialDeps,
 } from "../src/spatial";
 import { parseCloudCommand } from "../src/extras";
-import { MORE_KEYBOARD } from "../src/buttons";
+import { MORE_KEYBOARD, PROMPTS, rewriteTaps } from "../src/buttons";
 
 // A made-up point in Bashundhara and a few OpenStreetMap elements around it (no real listings or people).
 const HOME = { lat: 23.8193, lon: 90.4315 };
@@ -342,7 +344,7 @@ describe("OpenStreetMap lookups", () => {
 describe("pins and the Google My Maps export", () => {
   it("saves pins, lists them, exports a safe CSV and deletes", async () => {
     mockFetch([]);
-    expect((await pinCommand(deps, "Rupganj plot | 23.79, 90.53 | 12 katha, owner wants offers")).text).toContain("Pinned #1");
+    expect((await pinCommand(deps, "Rupganj plot | 23.79, 90.53 | 12 katha, owner wants offers")).text).toContain("Saved #1");
     await pinCommand(deps, "=HYPERLINK(evil) | 23.8, 90.4");
     const list = await pinsList(deps);
     expect(list.text).toContain("#1 Rupganj plot: 23.79000, 90.53000 (12 katha, owner wants offers)");
@@ -353,6 +355,38 @@ describe("pins and the Google My Maps export", () => {
     expect(csv.text).toContain("'=HYPERLINK(evil)"); // never a live formula
     expect((await pinCommand(deps, "delete 1")).text).toContain("Removed");
     expect((await pinsList(deps)).text).not.toContain("Rupganj");
+  });
+  it("saving a place needs no typed syntax: a tap, then a name and the area", async () => {
+    mockFetch([]);
+    const empty = await pinsList(deps);
+    expect(empty.text).not.toMatch(/\/pin|<|\|/);
+    const btns = JSON.stringify(empty.markup);
+    expect(btns).toContain("p:pin"); // Save a place opens the one-line prompt
+    expect(btns).toContain("t:j:place"); // and Nearby places is one tap away
+    expect(PROMPTS.pin.command).toBe("/pin");
+    // his reply "Rupganj plot, Rupganj" becomes /pin Rupganj plot, Rupganj
+    const u: any = { message: { text: "Rupganj plot, Rupganj", reply_to_message: { from: { is_bot: true }, text: PROMPTS.pin.text } } };
+    expect(rewriteTaps(u)).toBe(true);
+    expect(u.message.text).toBe("/pin Rupganj plot, Rupganj");
+    expect(loosePin("Rupganj plot, Rupganj")).toEqual(["Rupganj plot", "Rupganj"]);
+    expect(loosePin("Gulshan 2")).toEqual(["Gulshan 2", "Gulshan 2"]);
+    expect(loosePin("Purbachal site 23.85, 90.52")).toEqual(["Purbachal site", "23.85, 90.52"]);
+    expect(loosePin("23.85, 90.52")).toEqual(["Saved place", "23.85, 90.52"]);
+    const calls = mockFetch([["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.84", lon: "90.56", display_name: "Rupganj, Narayanganj, Bangladesh" }])]]);
+    const saved = await pinCommand(deps, "Rupganj plot, Rupganj");
+    expect(saved.text).toContain('Saved #1 "Rupganj plot"');
+    expect(saved.text).toContain("https://www.google.com/maps?q=23.84000,90.56000");
+    expect(decodeURIComponent(calls[0].url)).toContain("Rupganj");
+    const list = await pinsList(deps);
+    expect(list.text).toContain("#1 Rupganj plot: 23.84000, 90.56000");
+    expect(JSON.stringify(list.markup)).toContain("c:/pin delete 1");
+  });
+  it("Pin it keeps the whole coordinates, even for a long or Bangla name", () => {
+    for (const name of ["Bashundhara Block D", "x".repeat(80), "বসুন্ধরা আবাসিক এলাকা ব্লক ডি রোড ১২"]) {
+      const [, data] = pinItButton(name, { lat: 23.81934, lon: 90.43151 });
+      expect(new TextEncoder().encode(data).length, name).toBeLessThanOrEqual(64);
+      expect(data.endsWith(" | 23.81934,90.43151"), data).toBe(true);
+    }
   });
   it("csvCell quotes commas and defuses formulas", () => {
     expect(csvCell('a,"b"')).toBe('"a,""b"""');
@@ -468,7 +502,7 @@ describe("wiring", () => {
     expect(parseCloudCommand("/map")).toEqual({ op: "map" });
     expect(parseCloudCommand("/tour add a | b")).toEqual({ op: "tour", arg: "add a | b" });
     expect(JSON.stringify(MORE_KEYBOARD)).toContain("c:/pins");
-    expect(JSON.stringify(MORE_KEYBOARD)).toContain("c:/tour");
+    expect(JSON.stringify(MORE_KEYBOARD)).not.toContain("c:/tour"); // 3D tours left the menus (29 Dec 2026); /tour still parses
   });
 });
 
