@@ -65,3 +65,13 @@ Run them: `cd zerobrain/desktop && python3 -m pytest tests/test_plotfind.py` and
 | P13 | His whole message | ZeroBrain runs the real program on the fake records | pytest p13, cargo f05 |
 | P14 | Name matching | Spelling slips match (Rahman, রহমান); different names never do (Rahman/Rahima, Rahim/Rahima) | pytest p14 |
 | P15 | Other ways he says it | "10 katha" without "size", "dags 19060-19070", "not 19065 19066", "corner" | cargo f03 |
+| P16 | United City pin | "no building at the pin in any year 2016-2023", an empty frontier area, 23 buildings, tallest about 12 floors (2022); the dag answer is unchanged | pytest p16, cargo f05 |
+| P17 | Five other areas (saved real answers) | Bashundhara older and Dhanmondi mature, Purbachal frontier, Bashundhara newer filling fast | pytest p17 |
+| P18 | A built pin; a year that flips | "a building at the pin since 2016"; unsure years counted | pytest p18 |
+| P19 | Pin reversed, outside Bangladesh, not numbers | Plain message; nothing read | pytest p19, cargo f06 |
+| P20 | Helpers missing, outside coverage, site timeout | A one-line note; the dags still come | pytest p20, cargo f07 |
+| P21 | A huge or tiny box | Kept to 100-600 m | pytest p21 |
+| P22 | No pin, or signals switched off | No building step | pytest p22 |
+
+Live check from the sandbox on 28 Dec: the United City pin read "no building at the pin in any year 2016-2023",
+an empty frontier area; a pin in the sea at 20.8, 89.0 read "doesn't cover this pin".

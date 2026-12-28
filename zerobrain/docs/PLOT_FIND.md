@@ -15,8 +15,13 @@ What it does:
 3. Crosses out the blocks he says are not the target. For "far from", the far end of the run from those blocks;
    the corner sits on the last 2 or 3 recorded dags there. A block near the middle gives both ends, not a guess.
 4. Checks the candidates' survey (BRS) records: the original holding, its total area, and government land.
-5. Can run the Monte Carlo dag fit (plot_hunt) when the deeds give plot sizes and a plot-to-dag anchor.
-6. Answers with the most likely dags, how sure, why, free map links at the pin (Google satellite, Esri Wayback,
+5. With a pin, reads Google's free Open Buildings 2.5D Temporal data in a 400 m box around it (8 small reads,
+   one a year, about 20 s): whether a building stood at the pin each year (with an "unsure" flag), how built-up
+   and how fast-growing the area is, the neighbours' heights and floors, and buildings that fit the plot size.
+   Limits: no plot lines, dags or owners; data stops mid-2023; a road reads as empty; about 1 in 7 empty calls
+   is unsure. It never changes the dag answer. Needs, once: python3 -m pip install rasterio s2sphere scipy numpy.
+6. Can run the Monte Carlo dag fit (plot_hunt) when the deeds give plot sizes and a plot-to-dag anchor.
+7. Answers with the most likely dags, how sure, why, free map links at the pin (Google satellite, Esri Wayback,
    OpenStreetMap), the one free fact that would settle it, and the proof needed (developer's layout with dags,
    the mouza map, or the Tk 120 copy, which he orders himself).
 

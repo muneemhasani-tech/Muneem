@@ -27,6 +27,7 @@ import re
 import sys
 
 import landlookup as L
+import plot_signals as OB
 
 MAX_SEARCHES = 30
 KATHA_ACRE = 0.0165  # 1 katha = 720 sq ft = 0.01653 acre
@@ -322,6 +323,9 @@ def find(site, ask):
     }
     if ask.get("pin"):
         out["maps"] = map_links(ask["pin"])
+        # free building signals at the pin (Google Open Buildings 2.5D Temporal, 2016 to mid-2023)
+        if ask.get("signals", True):
+            out["buildings"] = OB.safe_signals(ask["pin"][0], ask["pin"][1], size, run=ask.get("_signals_run"))
     return out
 
 

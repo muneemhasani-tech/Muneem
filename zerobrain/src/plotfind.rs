@@ -18,6 +18,8 @@ pub struct Ask {
     pub not_owners: Vec<String>,
     pub not_dags: Vec<String>,
     pub pin: Option<(f64, f64)>,
+    /// he wrote "pin" but no pin inside Bangladesh followed it
+    pub bad_pin: bool,
 }
 
 pub const USAGE: &str = "To find a plot, send these in one message (I ask for anything missing):\n/plotfind United City size 10 katha mouza Boro Kathaldia dag 19066 far from Karim pin 23.802784, 90.455269\n\n• the project (or district and upazila)\n• the plot size in katha\n• the mouza and one dag from a deed in the same block\n• which end: \"far from\" a block that isn't it (an owner's name or its dags), or \"corner\"\n• a map pin inside the project, if you have one\n\nI read the free DLRMS records only. Proof of a dag still needs the developer's layout, the mouza map or the Tk 120 copy.";
@@ -57,6 +59,11 @@ pub fn parse(arg: &str) -> Ask {
         let mut j = i + 1;
         let mut take = |stop_at_num: bool| {
             let mut v = Vec::new();
+            if stop_at_num && j < words.len() && is_num(words[j]) {
+                v.push(words[j].to_string());
+                j += 1;
+                return v;
+            }
             // "10 katha" is the size, never a dag or a name
             while j < words.len() && !keys.contains(&words[j].to_lowercase().as_str()) && !(stop_at_num && is_num(words[j])) && words.get(j + 1).map(|x| x.to_lowercase()) != Some("katha".into()) {
                 v.push(words[j].to_string());
@@ -67,6 +74,7 @@ pub fn parse(arg: &str) -> Ask {
         match w.as_str() {
             "district" => a.district = take(false).join(" "),
             "upazila" | "thana" => a.upazila = take(false).join(" "),
+            // a JL number ("mouza 7") or a name that runs until the next number or key word
             "mouza" | "mauza" => a.mouza = take(true).join(" "),
             "dag" | "dags" => {
                 let v = take(false);
@@ -121,6 +129,13 @@ pub fn parse(arg: &str) -> Ask {
                     .into();
                 }
             }
+            "pin" => {
+                let v = take(false);
+                if a.pin.is_none() {
+                    a.bad_pin = true;
+                }
+                let _ = v;
+            }
             "corner" => {
                 if a.end == "any" {
                     a.end = "corner".into()
@@ -165,6 +180,9 @@ pub fn missing(a: &Ask) -> Vec<&'static str> {
     }
     if a.end == "far" && a.not_owners.is_empty() && a.not_dags.is_empty() {
         m.push("the block it's far from: an owner's name there or its dags (far from Karim)");
+    }
+    if a.bad_pin {
+        m.push("the pin as latitude then longitude inside Bangladesh (pin 23.802784, 90.455269), or leave the pin out");
     }
     m
 }
@@ -217,6 +235,30 @@ pub fn answer(a: &Ask, v: &Value) -> String {
     }).collect();
     if !blocks.is_empty() {
         t.push_str(&format!("\n• Names that repeat on neighbouring dags (one family's block, names only): {}.", blocks.join("; ")));
+    }
+    if let Some(b) = v.get("buildings") {
+        if b.get("ok").and_then(Value::as_bool) == Some(true) {
+            let m = &b["summary"];
+            let g = |k: &str| m.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            let n = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            let yrs: Vec<String> = m.get("years").and_then(Value::as_array).into_iter().flatten().filter_map(|y| y.as_str().map(String::from).or_else(|| y.as_i64().map(|x| x.to_string()))).collect();
+            t.push_str("\n\nAt your pin (Google Open Buildings, free, up to mid-2023):");
+            t.push_str(&format!("\n• {}{}", g("pin"), match m.get("unsure_years").and_then(Value::as_u64).unwrap_or(0) { 0 => String::new(), 1 => " (1 year unsure)".into(), k => format!(" ({k} years unsure)") }));
+            if yrs.len() == 2 {
+                t.push_str(&format!("\n• It's {}: {:.1}% built in {}, {:.1}% in {}, {:+.2} points a year", g("kind"), n("share_from"), yrs[0], n("share_to"), yrs[1], n("trend")));
+            }
+            let mut l = format!("\n• {} buildings within about {} m", m.get("buildings").and_then(Value::as_u64).unwrap_or(0), b.get("box_m").and_then(Value::as_f64).unwrap_or(400.0) as u64 / 2);
+            if let Some(tl) = m.get("tallest") {
+                l.push_str(&format!("; the tallest is about {} floors, first seen {}", tl.get("floors").and_then(Value::as_u64).unwrap_or(0), tl.get("first_year").and_then(Value::as_u64).unwrap_or(0)));
+            }
+            t.push_str(&l);
+            if let Some(pm) = m.get("plot_matches").and_then(Value::as_u64) {
+                t.push_str(&format!("\n• {pm} buildings have a footprint that fits a {} plot", a.size_katha.map(|k| format!("{k} katha")).unwrap_or_default()));
+            }
+            t.push_str(&format!("\n• Limits: {}", g("limits")));
+        } else if let Some(note) = b.get("note").and_then(Value::as_str) {
+            t.push_str(&format!("\n\nBuilding signals at the pin: {note}"));
+        }
     }
     if let Some(maps) = v.get("maps").and_then(Value::as_array) {
         t.push_str("\n\nFree maps at your pin:");
@@ -292,6 +334,23 @@ mod tests {
     }
 
     #[test]
+    fn f06_a_bad_pin_is_asked_again_and_a_reversed_pin_is_not_used() {
+        let a = parse("United City size 10 katha mouza 7 dag 19066 corner pin 90.455269, 23.802784");
+        assert!(a.pin.is_none() && missing(&a).iter().any(|m| m.contains("latitude then longitude")), "{a:?}");
+        let b = parse("United City size 10 katha mouza 7 dag 19066 corner pin here");
+        assert!(b.bad_pin && b.district == "Dhaka");
+        let c = parse("United City size 10 katha mouza 7 dag 19066 corner");
+        assert!(!c.bad_pin && missing(&c).is_empty());
+    }
+
+    #[test]
+    fn f07_building_notes_are_passed_on() {
+        let a = parse("United City size 10 katha mouza 7 dag 19066 corner pin 23.802784, 90.455269");
+        let v = json!({"ok": true, "candidates": [], "buildings": {"ok": false, "note": "Google's Open Buildings data doesn't cover this pin, so there are no building signals."}});
+        assert!(answer(&a, &v).contains("Building signals at the pin: Google's Open Buildings data doesn't cover this pin"));
+    }
+
+    #[test]
     fn f03_other_ways_he_says_it() {
         let a = parse("Dhaka Gulshan mouza 7 dags 19066 19064 10 katha far from the Karim family");
         assert_eq!((a.dags.len(), a.size_katha, a.not_owners.clone()), (2, Some(10.0), vec!["Karim".to_string()]));
@@ -332,6 +391,8 @@ mod tests {
         let missing = run("United City size 10 end far").await;
         std::env::remove_var("PLOT_FIND_CMD");
         assert!(t.contains("Most likely dags: 19070, 19069, 19068"), "{t}");
+        assert!(t.contains("At your pin (Google Open Buildings, free, up to mid-2023):\n• no building at the pin in any year 2016-2023"), "{t}");
+        assert!(t.contains("an empty frontier area") && t.contains("about 12 floors, first seen 2022") && t.contains("a road reads as empty"), "{t}");
         assert!(!t.contains("Most likely dags: 19064"));
         assert!(missing.starts_with("To find the plot I still need: the mouza"), "{missing}");
     }

@@ -1,0 +1,369 @@
+{
+ "pin": [
+  23.77,
+  90.443
+ ],
+ "tile": "3755c/tile_XYLMruB9JYI.tif",
+ "box_m": 400,
+ "builtup_share": {
+  "2016": {
+   "pct": 0.7,
+   "range": [
+    0.6,
+    0.9
+   ]
+  },
+  "2017": {
+   "pct": 0.7,
+   "range": [
+    0.6,
+    0.9
+   ]
+  },
+  "2018": {
+   "pct": 0.5,
+   "range": [
+    0.4,
+    0.7
+   ]
+  },
+  "2019": {
+   "pct": 0.6,
+   "range": [
+    0.4,
+    0.7
+   ]
+  },
+  "2020": {
+   "pct": 0.7,
+   "range": [
+    0.5,
+    0.9
+   ]
+  },
+  "2021": {
+   "pct": 1.2,
+   "range": [
+    0.8,
+    1.5
+   ]
+  },
+  "2022": {
+   "pct": 1.4,
+   "range": [
+    0.9,
+    1.8
+   ]
+  },
+  "2023": {
+   "pct": 1.9,
+   "range": [
+    1.5,
+    2.4
+   ]
+  }
+ },
+ "vacancy_by_year": {
+  "2016": "empty",
+  "2017": "empty (unsure)",
+  "2018": "empty",
+  "2019": "empty (unsure)",
+  "2020": "empty (unsure)",
+  "2021": "built 6% (unsure)",
+  "2022": "empty",
+  "2023": "empty (unsure)"
+ },
+ "growth_pts_per_year": 0.17,
+ "change_2020_2023_pts": 1.2,
+ "buildings": [
+  {
+   "footprint_m2": 414,
+   "height_m": 5.5,
+   "floors": 2,
+   "first_year": 2016,
+   "offset_m": [
+    -92,
+    154
+   ]
+  },
+  {
+   "footprint_m2": 311,
+   "height_m": 17.0,
+   "floors": 6,
+   "first_year": 2022,
+   "offset_m": [
+    -138,
+    -183
+   ]
+  },
+  {
+   "footprint_m2": 304,
+   "height_m": 4.0,
+   "floors": 1,
+   "first_year": 2016,
+   "offset_m": [
+    39,
+    71
+   ]
+  },
+  {
+   "footprint_m2": 272,
+   "height_m": 22.5,
+   "floors": 8,
+   "first_year": 2022,
+   "offset_m": [
+    -169,
+    -99
+   ]
+  },
+  {
+   "footprint_m2": 255,
+   "height_m": 13.5,
+   "floors": 4,
+   "first_year": 2023,
+   "offset_m": [
+    -93,
+    -108
+   ]
+  },
+  {
+   "footprint_m2": 223,
+   "height_m": 5.0,
+   "floors": 2,
+   "first_year": 2021,
+   "offset_m": [
+    76,
+    50
+   ]
+  },
+  {
+   "footprint_m2": 198,
+   "height_m": 4.5,
+   "floors": 2,
+   "first_year": 2022,
+   "offset_m": [
+    -156,
+    160
+   ]
+  },
+  {
+   "footprint_m2": 168,
+   "height_m": 8.0,
+   "floors": 3,
+   "first_year": 2023,
+   "offset_m": [
+    -174,
+    26
+   ]
+  },
+  {
+   "footprint_m2": 109,
+   "height_m": 3.5,
+   "floors": 1,
+   "first_year": 2020,
+   "offset_m": [
+    35,
+    -107
+   ]
+  },
+  {
+   "footprint_m2": 102,
+   "height_m": 21.0,
+   "floors": 7,
+   "first_year": 2022,
+   "offset_m": [
+    -190,
+    -197
+   ]
+  },
+  {
+   "footprint_m2": 98,
+   "height_m": 3.5,
+   "floors": 1,
+   "first_year": 2023,
+   "offset_m": [
+    -117,
+    -107
+   ]
+  },
+  {
+   "footprint_m2": 94,
+   "height_m": 5.5,
+   "floors": 2,
+   "first_year": 2016,
+   "offset_m": [
+    47,
+    94
+   ]
+  },
+  {
+   "footprint_m2": 78,
+   "height_m": 4.0,
+   "floors": 1,
+   "first_year": 2020,
+   "offset_m": [
+    -44,
+    164
+   ]
+  },
+  {
+   "footprint_m2": 55,
+   "height_m": 3.0,
+   "floors": 1,
+   "first_year": 2022,
+   "offset_m": [
+    -35,
+    70
+   ]
+  },
+  {
+   "footprint_m2": 42,
+   "height_m": 2.5,
+   "floors": 1,
+   "first_year": 2023,
+   "offset_m": [
+    -176,
+    -159
+   ]
+  },
+  {
+   "footprint_m2": 42,
+   "height_m": 4.0,
+   "floors": 1,
+   "first_year": 2023,
+   "offset_m": [
+    -159,
+    -180
+   ]
+  },
+  {
+   "footprint_m2": 40,
+   "height_m": 3.0,
+   "floors": 1,
+   "first_year": 2023,
+   "offset_m": [
+    -14,
+    -20
+   ]
+  },
+  {
+   "footprint_m2": 37,
+   "height_m": 4.5,
+   "floors": 2,
+   "first_year": 2016,
+   "offset_m": [
+    102,
+    117
+   ]
+  },
+  {
+   "footprint_m2": 37,
+   "height_m": 2.0,
+   "floors": 0,
+   "first_year": 2023,
+   "offset_m": [
+    191,
+    116
+   ]
+  },
+  {
+   "footprint_m2": 31,
+   "height_m": 3.0,
+   "floors": 1,
+   "first_year": 2023,
+   "offset_m": [
+    198,
+    -188
+   ]
+  },
+  {
+   "footprint_m2": 29,
+   "height_m": 2.5,
+   "floors": 1,
+   "first_year": 2023,
+   "offset_m": [
+    188,
+    -189
+   ]
+  },
+  {
+   "footprint_m2": 28,
+   "height_m": 4.5,
+   "floors": 2,
+   "first_year": 2022,
+   "offset_m": [
+    117,
+    112
+   ]
+  },
+  {
+   "footprint_m2": 22,
+   "height_m": 1.0,
+   "floors": 0,
+   "first_year": 2022,
+   "offset_m": [
+    -13,
+    157
+   ]
+  },
+  {
+   "footprint_m2": 20,
+   "height_m": 2.5,
+   "floors": 1,
+   "first_year": 2023,
+   "offset_m": [
+    -7,
+    -6
+   ]
+  },
+  {
+   "footprint_m2": 20,
+   "height_m": 3.0,
+   "floors": 1,
+   "first_year": 2022,
+   "offset_m": [
+    183,
+    -198
+   ]
+  }
+ ],
+ "building_count": 25,
+ "far_estimate": 0.057,
+ "row_spacing_m": {
+  "north_south": null,
+  "east_west": 78
+ },
+ "plot_m2": 334,
+ "plot_matches": [
+  {
+   "footprint_m2": 223,
+   "height_m": 5.0,
+   "floors": 2,
+   "first_year": 2021,
+   "offset_m": [
+    76,
+    50
+   ]
+  },
+  {
+   "footprint_m2": 198,
+   "height_m": 4.5,
+   "floors": 2,
+   "first_year": 2022,
+   "offset_m": [
+    -156,
+    160
+   ]
+  },
+  {
+   "footprint_m2": 168,
+   "height_m": 8.0,
+   "floors": 3,
+   "first_year": 2023,
+   "offset_m": [
+    -174,
+    26
+   ]
+  }
+ ]
+}

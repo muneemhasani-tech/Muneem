@@ -73,9 +73,19 @@ class Site:
         pass
 
 
+DATA = os.path.join(os.path.dirname(__file__), "data")
+
+
+def fixture_signals(name):
+    """Open Buildings answers saved from real runs on 28 Dec 2026 (no network in tests)."""
+    def run(lat, lon, katha, box):
+        return json.load(open(os.path.join(DATA, f"ob_{name}.json")))
+    return run
+
+
 def ask(**kw):
     a = {"district": "Dhaka", "upazila": "Gulshan", "mouza": "Boro Kathaldia", "dags": ["19066"], "size_katha": 10,
-         "end": "far", "not_owners": ["Karim"], "_wait": 0}
+         "end": "far", "not_owners": ["Karim"], "_wait": 0, "_signals_run": fixture_signals("uc")}
     a.update(kw)
     return a
 
@@ -189,12 +199,16 @@ def test_p13_whole_program_on_the_fake_site():
     import io, contextlib
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        P.main(["--json", json.dumps(ask())], make_browser=lambda profile, shot: Site())
+        a = ask()
+        a.pop("_signals_run")
+        P.main(["--json", json.dumps(a)], make_browser=lambda profile, shot: Site())
     out = json.loads(buf.getvalue())
     assert out["ok"] and out["candidates"][0]["dag"] == "19070"
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        P.main(["--json", json.dumps(ask(mouza=""))], make_browser=lambda profile, shot: Site())
+        a = ask(mouza="")
+        a.pop("_signals_run")
+        P.main(["--json", json.dumps(a)], make_browser=lambda profile, shot: Site())
     assert json.loads(buf.getvalue())["need"]
 
 
@@ -204,3 +218,63 @@ def test_p13_whole_program_on_the_fake_site():
                                               ("মোছাঃ রহিমা করিম", "Rahim", False), ("মোঃ আব্দুল করিম গং", "Md", False)])
 def test_p14_names_match_spelling_slips_but_never_a_different_name(owner, typed, want):
     assert P.mentions(owner, typed) is want, (owner, typed)
+
+
+
+# P16-P22. Building signals at the pin (Google Open Buildings 2.5D Temporal), from saved real answers
+import plot_signals as OB  # noqa: E402
+
+
+def test_p16_united_city_pin_reads_empty_frontier():
+    out = P.find(Site(), ask(pin=[23.802784, 90.455269]))
+    b = out["buildings"]
+    assert b["ok"] and b["box_m"] == OB.BOX_DEFAULT
+    s = b["summary"]
+    assert s["pin"] == "no building at the pin in any year 2016-2023" and s["kind"] == "an empty frontier area"
+    assert s["buildings"] == 23 and s["tallest"]["floors"] == 12 and s["tallest"]["first_year"] == 2022
+    assert "mid-2023" in s["limits"] and "road reads as empty" in s["limits"]
+    assert out["candidates"][0]["dag"] == "19070", "the signals never change the dag answer"
+
+
+@pytest.mark.parametrize("name,kind", [("area_bash_old", "a mature built-up area"), ("area_dhanmondi", "a mature built-up area"),
+                                       ("area_purbachal", "an empty frontier area"), ("area_bash_new", "an area filling fast")])
+def test_p17_area_kinds(name, kind):
+    s = OB.summary(json.load(open(os.path.join(DATA, f"ob_{name}.json"))), 5)
+    assert s["kind"] == kind, (name, s)
+
+
+def test_p18_a_built_pin_and_an_unsure_year():
+    old = OB.summary(json.load(open(os.path.join(DATA, "ob_area_bash_old.json"))))
+    assert old["pin"].startswith("a building at the pin since 2016")
+    aft = OB.summary(json.load(open(os.path.join(DATA, "ob_area_aftab.json"))))
+    assert aft["unsure_years"] >= 1
+
+
+@pytest.mark.parametrize("lat,lon,word", [(90.455269, 23.802784, "reversed"), (51.5, -0.12, "outside Bangladesh"),
+                                          ("abc", 90.4, "two numbers"), (float("nan"), 90.4, "two numbers")])
+def test_p19_bad_pins_are_explained_and_nothing_is_read(lat, lon, word):
+    called = []
+    r = OB.safe_signals(lat, lon, 10, run=lambda *a: called.append(a))
+    assert not r["ok"] and word in r["note"] and called == []
+
+
+@pytest.mark.parametrize("err,word", [(ImportError("rasterio"), "pip install rasterio"), (OB.OutsideCoverage("x"), "doesn't cover"),
+                                      (TimeoutError("slow"), "didn't answer (TimeoutError)")])
+def test_p20_failures_become_a_note_and_the_dags_still_come(err, word):
+    def boom(*a):
+        raise err
+    out = P.find(Site(), ask(pin=[23.802784, 90.455269], _signals_run=boom))
+    assert not out["buildings"]["ok"] and word in out["buildings"]["note"]
+    assert out["candidates"][0]["dag"] == "19070"
+
+
+def test_p21_windows_stay_small():
+    seen = []
+    OB.safe_signals(23.8, 90.45, 10, box=5000, run=lambda lat, lon, k, box: seen.append(box) or json.load(open(os.path.join(DATA, "ob_uc.json"))))
+    OB.safe_signals(23.8, 90.45, 10, box=10, run=lambda lat, lon, k, box: seen.append(box) or json.load(open(os.path.join(DATA, "ob_uc.json"))))
+    assert seen == [OB.BOX_MAX, OB.BOX_MIN]
+
+
+def test_p22_no_pin_no_signals_and_switch_off():
+    assert "buildings" not in P.find(Site(), ask())
+    assert "buildings" not in P.find(Site(), ask(pin=[23.8, 90.45], signals=False))
