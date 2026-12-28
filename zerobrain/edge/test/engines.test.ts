@@ -521,8 +521,8 @@ describe("/engines", () => {
     expect(text).toBe(
       [
         "🤖 AI engines today:",
-        "gemini-flash-lite: 3 answers, 1 failed, you rated 1 right 0 wrong (1% of today's free limit)",
-        "gemini-flash: 1 answer, 0 failed, you rated 0 right 1 wrong (5% of today's free limit)",
+        "gemini-flash-lite: 3 tries, 1 failed, you rated 1 right 0 wrong (1% of today's free limit)",
+        "gemini-flash: 1 try, 0 failed, you rated 0 right 1 wrong (5% of today's free limit)",
         "gemma: not used yet",
       ].join("\n"),
     );

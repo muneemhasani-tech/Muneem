@@ -1423,8 +1423,12 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
         return { text: "I'll read RAJUK's acquired land list again in the next few minutes, and tell you when it's done." };
       }
       return landcheckCommand(cmd.arg, await loadAcquired((k) => kvGet(env, k)));
-    case "calendarlink":
-      return { text: await linkCalendar(env, cmd.arg, updateId) };
+    case "calendarlink": {
+      // Unlink asks "sure?" first: without the link, Today and This week stop showing his meetings
+      if (/^sure\??$/i.test(cmd.arg.trim())) return { text: "Unlink your calendar? Today and This week stop showing your meetings until you link it again.", markup: kb([[cmdBtn("Yes, unlink", "/calendar off"), cmdBtn("No, keep it", "/calendar")]]) };
+      const text = await linkCalendar(env, cmd.arg, updateId);
+      return { text, markup: text.startsWith("📅 Your calendar is linked. Tap") ? kb([[cmdBtn("Unlink calendar", "/calendar sure")]]) : undefined };
+    }
     case "plot":
       return plotCommand(plotDeps(env), cmd.arg, await loadAcquired((k) => kvGet(env, k)), parseLandAsk);
     case "schedule":

@@ -427,14 +427,16 @@ export async function pinCommand(d: SpatialDeps, arg: string): Promise<Out> {
   const [name, where, note] = loose ? loosePin(arg) : arg.split("|").map((s) => s.trim());
   if (!name || !where) return { text: "Which place should I save? Tap Save a place and reply with a name and the area.", markup: kb([[promptBtn("📌 Save a place", "pin")]]) };
   try {
-    let p = await geocode(d, where);
-    // "Rupganj plot, Rupganj": the area is tried first, then the whole line
-    if (!p && loose && where !== arg.trim()) p = await geocode(d, arg.trim());
+    // a loose reply is looked up whole first ("Jamuna Future Park, Dhaka" is the mall, not the middle of Dhaka),
+    // then by the part after the name ("Rupganj plot, Rupganj" finds Rupganj)
+    const whole = arg.trim();
+    let p = await geocode(d, loose ? whole : where);
+    if (!p && loose && where !== whole) p = await geocode(d, where);
     if (!p) return { text: `I couldn't find "${where}" on the map. Try a nearby landmark or a bigger area name.`, markup: kb([[promptBtn("📌 Try again", "pin")]]) };
     const r = await d.DB.prepare("INSERT INTO geo_pins (name, lat, lon, note, at) VALUES (?, ?, ?, ?, ?) RETURNING id")
       .bind(name.slice(0, 80), p.lat, p.lon, (note ?? "").slice(0, 300), d.now())
       .first<{ id: number }>();
-    return { text: `📌 Saved #${r!.id} "${name.slice(0, 80)}" at ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}.\nMap: ${mapsLink(p)}`, markup: kb([[cmdBtn("📍 Saved places", "/pins"), promptBtn("📌 Save another", "pin")]]) };
+    return { text: `📌 Saved #${r!.id} "${name.slice(0, 80)}": ${shortName(p.name || where)}, ${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}.\nCheck it is the right spot: ${mapsLink(p)}`, markup: kb([[cmdBtn("📍 Saved places", "/pins"), promptBtn("📌 Save another", "pin")]]) };
   } catch (e) {
     return { text: `The map lookup didn't work just now: ${String((e as Error)?.message ?? e).slice(0, 120)}.` };
   }
@@ -446,7 +448,7 @@ export async function pinsList(d: SpatialDeps): Promise<Out> {
   if (!rows.length) return { text: "No saved places yet. Tap Save a place. Or look up an area in Nearby places and tap Pin it.", markup: kb([[promptBtn("📌 Save a place", "pin"), ["🗺 Nearby places", "t:j:place"]]]) };
   const text = ["📍 Your saved places (newest first):", ...rows.map((p: any) => `#${p.id} ${p.name}: ${Number(p.lat).toFixed(5)}, ${Number(p.lon).toFixed(5)}${p.note ? ` (${p.note})` : ""}\n${mapsLink({ lat: Number(p.lat), lon: Number(p.lon) })}`)].join("\n");
   const del: Btn[] = rows.slice(0, 6).map((p: any) => cmdBtn(`🗑 #${p.id}`, `/pin delete ${p.id}`));
-  return { text, markup: kb([[promptBtn("📌 Save a place", "pin"), cmdBtn("🗺 Export map", "/map")], del.slice(0, 3), del.slice(3)]) };
+  return { text, markup: kb([[promptBtn("📌 Save a place", "pin")], del.slice(0, 3), del.slice(3)]) };
 }
 
 /** A Google Maps link that opens the spot on the phone. */

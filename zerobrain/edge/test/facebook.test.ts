@@ -247,8 +247,9 @@ describe("switching Facebook on checks the key first", () => {
   it("an old key without the reply permissions is refused in plain words, and replies stay off", async () => {
     const calls = mockFetch([[`GET ${FB}/PAGE1/conversations?`, () => res({ error: { message: "(#200) Requires pages_messaging permission", type: "OAuthException", code: 200 } }, 403)]]);
     const out = await igCommand(deps(), "fb on");
-    expect(out.text).toContain("Facebook replies stay off: Facebook refused to show your Page's messages");
-    expect(out.text).toContain("pages_messaging and pages_read_user_content");
+    expect(out.text).toContain("Facebook replies stay off: Facebook did not let ZeroBrain read your Page's messages");
+    expect(out.text).toContain("Nothing was turned on.");
+    expect(out.text).not.toMatch(/make a new|store it|pages_read_user_content/i); // no key-making steps in his chat (Meta's own words stay in brackets)
     expect(calls.every((c) => c.method === "GET")).toBe(true);
     expect((await igCommand(deps(), "")).text).toContain("Facebook: ⏸ off");
     noLeaks(calls);
@@ -258,7 +259,7 @@ describe("switching Facebook on checks the key first", () => {
       [`GET ${FB}/PAGE1/conversations?`, () => res({ data: [] })],
       [`GET ${FB}/PAGE1/posts?`, () => res({ error: { message: "(#10) Requires pages_read_user_content", type: "OAuthException", code: 10 } }, 403)],
     ]);
-    expect((await igCommand(deps(), "fb on")).text).toContain("needs pages_read_user_content");
+    expect((await igCommand(deps(), "fb on")).text).toContain("did not let ZeroBrain read comments on your posts");
   });
   it("a pause set before this version (posting_paused) still holds, and resume clears it", async () => {
     await DB.prepare("INSERT INTO kv (k, v) VALUES ('posting_paused', '1')").run();

@@ -710,8 +710,13 @@ const kvRead = async (DB: D1Database, k: string) => (await DB.prepare("SELECT v 
 async function cardTap(d: HireDeps, sub: string, rest: string): Promise<HireOut> {
   const DB = d.env.DB;
   if (sub === "mine") {
-    const role = (await draftRole(DB, Number(await kvRead(DB, "hire_card_for")) || null)) ?? (await draftRole(DB, null));
-    if (!role) return NO_DRAFT;
+    // the role he tapped Write my own on; a late reply never lands on a different role
+    const forId = Number(await kvRead(DB, "hire_card_for")) || null;
+    const role = await draftRole(DB, forId);
+    if (!role) {
+      const was = forId ? await DB.prepare("SELECT title, status FROM hr_roles WHERE id = ?").bind(forId).first<{ title: string; status: string }>() : null;
+      return was ? { text: `"${was.title}" already has its scorecard, so I changed nothing.`, markup: kb([[cmdBtn("📋 Roles", "/hire roles")]]) } : NO_DRAFT;
+    }
     const items = rest.split(/[,;\n]/).map((x) => x.replace(/^\s*(?:must|nice)\s*:\s*/i, "").replace(/^\s*[-*•\d.)]+\s*/, "").trim()).filter(Boolean);
     if (items.length < 3 || items.length > 6)
       return { text: `A scorecard has 3 to 6 things (you sent ${items.length}). Write it again, or use the usual one.`, markup: kb(roleButtons(role.id)) };

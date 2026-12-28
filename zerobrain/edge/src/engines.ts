@@ -464,7 +464,7 @@ export async function enginesText(env: object & { DB: D1Database }, dayStart: nu
     const bad = Number(r.bad);
     const pct = Math.round((100 * n) / Math.max(1, e.daily_requests));
     const judged = Number(r.r) + Number(r.w) ? `, you rated ${r.r} right ${r.w} wrong` : "";
-    lines.push(`${e.id}: ${n} ${n === 1 ? "answer" : "answers"}, ${bad} failed${judged} (${pct}% of today's free limit)`);
+    lines.push(`${e.id}: ${n} ${n === 1 ? "try" : "tries"}, ${bad} failed${judged} (${pct}% of today's free limit)`);
   }
   return lines.join("\n");
 }

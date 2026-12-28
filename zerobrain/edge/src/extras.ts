@@ -109,7 +109,7 @@ export function parseWhen(input: string, now: number, off: number): When {
     s = s.slice(m[0].length);
   } else if ((m = s.match(new RegExp(`^every\\s+(day|${WD_RE})\\b\\s*`, "i")))) {
     const c = parseClock(s.slice(m[0].length));
-    if (!c) return { error: "Say the time too, like: /remind every day 8:00 review the leads" };
+    if (!c) return { error: "Say the time too, like: every day 8:00 review the leads" };
     const isDay = m[1].toLowerCase() === "day";
     repeat = isDay ? "day" : "week";
     due = nextAt(now, off, c.h, c.mi, isDay ? null : dayIndex(m[1]));

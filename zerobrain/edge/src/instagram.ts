@@ -1123,9 +1123,12 @@ async function fbProbe(d: IgDeps): Promise<string | null> {
     g = await client(d, "facebook", new Budget(2));
     if (!g) return FB_SETUP;
     const conv = await g.get(`/${g.ig}/conversations`, { platform: "messenger", fields: "updated_time", limit: "1" });
-    if (!conv.ok) return `Facebook refused to show your Page's messages (${conv.err?.message ?? "no answer"}). Make a new Page key that includes pages_messaging and pages_read_user_content, store it, and try again.`;
+    // the permission names are for whoever fixes the key, so they go to the log, not to his chat
+    if (!conv.ok) console.log("fb probe: messages refused; the Page key needs pages_messaging and pages_read_user_content");
+    if (!conv.ok) return `Facebook did not let ZeroBrain read your Page's messages (${conv.err?.message ?? "no answer"}). Nothing was turned on. The Facebook connection needs fixing on the laptop side first.`;
     const com = await g.get(`/${g.ig}/posts`, { fields: "comments.limit(1){id,created_time,can_reply_privately}", limit: "1" });
-    if (!com.ok) return `Facebook refused to show comments on your posts (${com.err?.message ?? "no answer"}). The Page key needs pages_read_user_content.`;
+    if (!com.ok) console.log("fb probe: comments refused; the Page key needs pages_read_user_content");
+    if (!com.ok) return `Facebook did not let ZeroBrain read comments on your posts (${com.err?.message ?? "no answer"}). Nothing was turned on. The Facebook connection needs fixing on the laptop side first.`;
     return null;
   } catch {
     return "Facebook refused the key or asked me to slow down. Try again in a few minutes.";

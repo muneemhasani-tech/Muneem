@@ -266,6 +266,8 @@ describe("scorecards", () => {
     expect(trait.text).not.toContain("must:");
     const out = await hireCommand(d, cmd.arg, TYPED);
     expect(out.text).toContain('✅ "Video editor" is open.');
+    // a second, late reply never lands on the other role still waiting
+    expect((await hireCommand(d, "mine a, b, c", TYPED)).text).toBe('"Video editor" already has its scorecard, so I changed nothing.');
     const rows = await q(d, "SELECT title, status, card FROM hr_roles ORDER BY id");
     expect(rows.map((r: any) => r.status)).toEqual(["open", "draft"]);
     expect(JSON.parse(rows[0].card).must).toEqual(["edits in CapCut", "has a reel portfolio", "delivers in 2 days"]);

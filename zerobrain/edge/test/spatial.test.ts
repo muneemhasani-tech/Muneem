@@ -374,9 +374,27 @@ describe("pins and the Google My Maps export", () => {
     expect(loosePin("23.85, 90.52")).toEqual(["Saved place", "23.85, 90.52"]);
     const calls = mockFetch([["GET https://nominatim.openstreetmap.org/search", () => res([{ lat: "23.84", lon: "90.56", display_name: "Rupganj, Narayanganj, Bangladesh" }])]]);
     const saved = await pinCommand(deps, "Rupganj plot, Rupganj");
-    expect(saved.text).toContain('Saved #1 "Rupganj plot"');
+    expect(saved.text).toContain('Saved #1 "Rupganj plot": Rupganj, Narayanganj, Bangladesh');
     expect(saved.text).toContain("https://www.google.com/maps?q=23.84000,90.56000");
-    expect(decodeURIComponent(calls[0].url)).toContain("Rupganj");
+    // the whole line is looked up first; nothing found, then the area after the name
+    expect(calls.map((c) => new URL(c.url).searchParams.get("q"))).toEqual(["Rupganj plot, Rupganj"]);
+    // "Jamuna Future Park, Dhaka" is the mall itself, not the middle of Dhaka
+    const asked: string[] = [];
+    mockFetch([["GET https://nominatim.openstreetmap.org/search", (c) => {
+      const q = new URL(c.url).searchParams.get("q")!;
+      asked.push(q);
+      return res(q.startsWith("Jamuna") ? [{ lat: "23.8133", lon: "90.4241", display_name: "Jamuna Future Park, Kuril, Dhaka" }] : [{ lat: "23.76", lon: "90.39", display_name: "Dhaka, Bangladesh" }]);
+    }]]);
+    expect((await pinCommand(deps, "Jamuna Future Park, Dhaka")).text).toContain("Jamuna Future Park, Kuril, Dhaka, 23.81330, 90.42410");
+    expect(asked).toEqual(["Jamuna Future Park, Dhaka"]);
+    const fallback: string[] = [];
+    mockFetch([["GET https://nominatim.openstreetmap.org/search", (c) => {
+      const q = new URL(c.url).searchParams.get("q")!;
+      fallback.push(q);
+      return res(q === "Rupganj" ? [{ lat: "23.84", lon: "90.56", display_name: "Rupganj, Narayanganj, Bangladesh" }] : []);
+    }]]);
+    expect((await pinCommand(deps, "My plot, Rupganj")).text).toContain('"My plot": Rupganj');
+    expect(fallback).toEqual(["My plot, Rupganj", "My plot, Rupganj", "Rupganj"]); // the whole line (in Bangladesh, then anywhere), then the area
     const list = await pinsList(deps);
     expect(list.text).toContain("#1 Rupganj plot: 23.84000, 90.56000");
     expect(JSON.stringify(list.markup)).toContain("c:/pin delete 1");
