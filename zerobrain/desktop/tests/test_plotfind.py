@@ -12,6 +12,22 @@ import plotfind as P
 
 NEP = "নেপচুন ল্যান্ড ডেঃ"
 UC = {
+    # the row south of road 113 (plot 04's row, 28 Dec ground truth); made-up owners
+    19044: ["২০২৫-১০০০০১ - পরীক্ষা বাবর"],
+    19045: [f"৯০০১ - {NEP}"],
+    19046: ["২০২৫-১০০০০২ - পরীক্ষা মিজান"],
+    19047: [],
+    19048: [f"৯০০২ - {NEP}", "২০২৫-১০০০০৩ - পরীক্ষা লিটন"],
+    19049: ["২০২৫-১০০০০৪ - পরীক্ষা শফিক"],
+    19050: [f"৯০০৩ - {NEP}"],
+    19051: ["২০২৫-১০০০০৫ - পরীক্ষা রুবেল"],
+    19052: ["২০২৫-১০০০০৬ - মোঃ আব্দুল করিম গং"],
+    19053: ["২০২৫-১০০০০৭ - পরীক্ষা সাকিব"],
+    19054: [f"৯০০৪ - {NEP}", "২০২৫-১০০০০৮ - পরীক্ষা মামুন"],
+    19055: ["২০২৫-১০০০০৯ - পরীক্ষা হাসান"],
+    19056: ["২০২৫-১০০১১০ - মোছাঃ রহিমা করিম"],
+    19057: ["২০২৫-১০০০১০ - পরীক্ষা নাঈম"],
+    19058: [f"৯০০৫ - {NEP}"],
     19059: [],
     19060: ["২০২৫-১০০১০১ - পরীক্ষা আলম"],
     19061: ["২০২৫-১০০১১১ - মোঃ আব্দুল করিম গং", "২০২৫-১০০১১২ - পরীক্ষা সুমন"],
@@ -278,3 +294,67 @@ def test_p21_windows_stay_small():
 def test_p22_no_pin_no_signals_and_switch_off():
     assert "buildings" not in P.find(Site(), ask())
     assert "buildings" not in P.find(Site(), ask(pin=[23.8, 90.45], signals=False))
+
+
+
+# P23-P30. A plot number counted from a known deed plot (28 Dec ground truth: plot 12, road 113, north and east corner)
+def pask(**kw):
+    a = ask(dags=[], not_owners=["Karim"], end="any", plot="12", road="113", faces=["north", "east"], rise="east",
+            known=[{"plot": "04", "dags": ["19056", "19061", "19062"], "road": "113", "face": "north"},
+                   {"plot": "34", "dags": ["19066"], "road": "113", "face": "south"}])
+    a.update(kw)
+    return a
+
+
+def test_p23_plot_12_is_counted_from_plot_04_on_the_same_side():
+    s = Site()
+    out = P.find(s, pask())
+    pl = out["placed"]
+    assert pl["known_plot"] == "04" and pl["steps"] == 4 and pl["way"] == "east" and pl["corner"]
+    assert 70 <= pl["distance_m"] <= 75 and 17 <= pl["frontage_m"] <= 19
+    assert pl["text"].startswith("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04")
+    cands = [int(c["dag"]) for c in out["candidates"]]
+    assert cands and all(19044 <= d <= 19062 for d in cands), cands
+    assert not {19068, 19069, 19070} & set(cands), "the north side of road 113 is never the answer"
+    assert not {19056, 19061, 19062} & set(cands), "plot 04's own dags are not plot 12"
+    assert not set(range(19063, 19071)) & set(s.searched), "dags across the road are not even searched"
+    assert len(s.searched) <= P.MAX_SEARCHES
+
+
+def test_p24_the_family_block_is_left_out_on_this_side_too():
+    out = P.find(Site(), pask())
+    assert "19052" not in [c["dag"] for c in out["candidates"]] and "19052" in out["excluded"]
+
+
+def test_p25_without_the_direction_it_says_so():
+    out = P.find(Site(), pask(rise=""))
+    assert "along the row from plot 04" in out["placed"]["text"] and out["placed"]["way"] is None
+
+
+def test_p26_a_lower_number_goes_the_other_way():
+    out = P.find(Site(), pask(plot="02", faces=["north", "west"]))
+    assert out["placed"]["steps"] == 1 and out["placed"]["way"] == "west"
+
+
+def test_p27_only_a_plot_across_the_road_is_not_enough():
+    with pytest.raises(L.Stop) as e:
+        P.find(Site(), pask(known=[{"plot": "34", "dags": ["19066"], "road": "113", "face": "south"}]))
+    assert "across the road" in str(e.value)
+
+
+@pytest.mark.parametrize("drop,word", [("road", "road the plot faces"), ("faces", "which side faces"), ("known", "one deed plot")])
+def test_p28_missing_plot_facts_are_asked_for_and_nothing_is_searched(drop, word):
+    s = Site()
+    with pytest.raises(L.Stop) as e:
+        P.find(s, pask(**{drop: [] if drop in ("faces", "known") else ""}))
+    assert word in str(e.value) and s.searched == [] and s.opens == 0
+
+
+def test_p29_odd_and_even_mixed_is_flagged():
+    out = P.find(Site(), pask(plot="11"))
+    assert any("parity" in n for n in out["placed"]["notes"])
+
+
+def test_p30_the_far_end_mode_still_works_without_a_plot_number():
+    out = P.find(Site(), ask())
+    assert out["candidates"][0]["dag"] == "19070" and out["placed"] is None

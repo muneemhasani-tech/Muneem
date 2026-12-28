@@ -204,18 +204,136 @@ def check(ask):
     need = []
     if not (ask.get("mouza") or "").strip():
         need.append("the mouza (from the deed's schedule, তফসিল)")
-    if not ask.get("dags"):
+    if not ask.get("dags") and ask.get("plot") in (None, ""):
         need.append("at least one dag number from a deed in the same block (city survey dag)")
     if not ask.get("size_katha"):
         need.append("the plot size in katha")
-    if ask.get("end") == "far" and not ask.get("not_owners") and not ask.get("not_dags"):
+    if ask.get("end") == "far" and not ask.get("not_owners") and not ask.get("not_dags") and ask.get("plot") in (None, ""):
         need.append("the known block it is far from: an owner's name on that block, or its dags")
     if not ask.get("district") and not ask.get("upazila"):
         need.append("the project or the district and upazila")
     return need
 
 
+OPPOSITE = {"north": "south", "south": "north", "east": "west", "west": "east"}
+DEPTH_M = 37.0  # a typical block depth in these townships (United City, 28 Dec); "depth" in the ask overrides it
+
+
+def _num(x):
+    t = L.number_of(str(x))
+    return int(t) if t.isdigit() else None
+
+
+def place_plot(ask):
+    """Place a numbered plot from a known deed plot (rules from the 28 Dec ground truth):
+    1. a plot's faces name its roads: "north face" = the road on its north side;
+    2. a known plot with the same road on the same face is in the same row; on the opposite face, across the road;
+    3. plot numbers keep one parity per side and rise one way, so count plots by twos from the known plot;
+    4. then search dags near the known plot's dags on the same side of the road."""
+    target = _num(ask.get("plot"))
+    road = str(ask.get("road") or "").strip()
+    faces = [f for f in ask.get("faces", []) if f in OPPOSITE]
+    known = ask.get("known", [])
+    if target is None:
+        return None
+    need = []
+    if not road:
+        need.append("the road the plot faces (road 113)")
+    if not faces:
+        need.append("which side faces that road (face north, or face north east for a corner)")
+    if not known:
+        need.append("one deed plot in the same sector: its plot number, its dags and which side its road is on "
+                    "(known 04 dags 19056 19061 19062 north 113)")
+    if need:
+        raise Stop("To place plot " + str(target) + " I still need: " + "; ".join(need) + ".")
+    main = faces[0]
+    same = [k for k in known if str(k.get("road", "")) == road and k.get("face") == main and _num(k.get("plot")) is not None]
+    across = [k for k in known if str(k.get("road", "")) == road and k.get("face") == OPPOSITE[main]]
+    if not same:
+        raise Stop(f"None of the deed plots you sent has road {road} on its {main} side, so I can't count to plot {target}. "
+                   f"Send one deed plot from the same row (the side where road {road} is on the plot's {main})."
+                   + (" The one you sent is across the road." if across else ""))
+    k = same[0]
+    kp = _num(k["plot"])
+    parity_ok = (kp - target) % 2 == 0
+    steps = abs(target - kp) // 2 if parity_ok else abs(target - kp)
+    rise = (ask.get("rise") or "").lower()
+    if rise in OPPOSITE:
+        way = rise if target > kp else OPPOSITE[rise]
+        where = f"{steps} plot{'s' if steps != 1 else ''} {way} of plot {k['plot']}"
+    else:
+        way = None
+        where = f"{steps} plot{'s' if steps != 1 else ''} along the row from plot {k['plot']} (send which way the numbers rise to say the side)"
+    depth = float(ask.get("depth") or DEPTH_M)
+    frontage = float(ask["size_katha"]) * L_KATHA_M2 / depth
+    corner = ""
+    if len(faces) > 1:
+        corner = f" It is a corner: road {road} on its {main} side and a cross road on its {faces[1]} side."
+    dags = sorted(d for d in (_num(x) for x in k.get("dags", [])) if d is not None)
+    across_dags = sorted(d for a in across for d in (_num(x) for x in a.get("dags", [])) if d is not None)
+    text = (f"Plot {target} is in plot {k['plot']}'s row (road {road} on their {main} side), {where}, about "
+            f"{round(steps * frontage)} m at {round(frontage)} m a plot if the block is about {round(depth)} m deep.{corner}")
+    notes = []
+    if not parity_ok:
+        notes.append(f"Plot numbers usually keep one parity on each side; {kp} and {target} differ, so check the deed's neighbour list.")
+    return {"plot": str(target), "known_plot": str(k["plot"]), "steps": steps, "way": way, "frontage_m": round(frontage, 1),
+            "distance_m": round(steps * frontage), "anchor_dags": dags, "across_dags": across_dags, "text": text, "notes": notes,
+            "corner": len(faces) > 1}
+
+
+L_KATHA_M2 = 66.89
+
+
+def find_by_plot(site, ask, placed):
+    """Search dags near the known plot's dags on the same side of the road, nearest first."""
+    anchor = placed["anchor_dags"]
+    if not anchor:
+        raise Stop(f"Send the dags of plot {placed['known_plot']} from its deed, so I know where to search.")
+    lo, hi = min(anchor), max(anchor)
+    reach = max(4, 3 * placed["steps"])
+    across = set()
+    for d in placed["across_dags"]:
+        across |= {n for n in range(d - 4, d + 5) if not (lo <= n <= hi) and n not in anchor}
+    window = [n for n in range(max(1, lo - reach), hi + reach + 1) if n not in across]
+    window.sort(key=lambda n: (0 if lo <= n <= hi else min(abs(n - lo), abs(n - hi)), n))
+    window = window[:MAX_SEARCHES]
+    picked = L.place(site, ask.get("district", ""), ask.get("upazila", ""), "", ask["mouza"], "mutation", wait=ask.get("_wait", 4.0))
+    info, searched = {}, 0
+    for n in sorted(window):
+        rs = site.search_dag(str(n).translate(L.BN_DIGITS))
+        searched += 1
+        ks = []
+        for r in rs[:25]:
+            num, owner = L.split_row(r)
+            ks.append({"khatian": num or "", "owner": owner, "kind": L.kind_of(owner), "more_owners": L.more_owners(owner)})
+        kinds = [x["kind"] for x in ks]
+        info[n] = {"dag": str(n), "count": len(rs), "khatians": ks, "developer": "company" in kinds,
+                   "only_developer": bool(ks) and set(kinds) == {"company"}, "government": "government" in kinds}
+    excluded = set(anchor)
+    for n in info:
+        if any(mentions(x["owner"], w) for x in info[n]["khatians"] for w in ask.get("not_owners", [])):
+            excluded.add(n)
+    cands = [n for n in sorted(info, key=lambda n: (min(abs(n - lo), abs(n - hi)), n)) if n not in excluded and info[n]["count"]]
+    cands = cands[:6]
+    reasons = [placed["text"]] + placed["notes"]
+    reasons.append(f"I searched dags {min(window)}-{max(window)} around plot {placed['known_plot']}'s dags "
+                   f"{', '.join(map(str, anchor))}" + (f", leaving out {min(across)}-{max(across)} across the road" if across else "") + ".")
+    if excluded - set(anchor):
+        reasons.append(f"Left out {', '.join(map(str, sorted(excluded - set(anchor))))}: the owners you said aren't it.")
+    reasons.append(f"Left out plot {placed['known_plot']}'s own dags.")
+    return picked, info, searched, cands, excluded, reasons
+
+
 def find(site, ask):
+    if ask.get("plot") not in (None, ""):
+        placed = place_plot(ask)
+        if not (ask.get("mouza") or "").strip():
+            raise Stop("To find the plot I still need: the mouza (from the deed's schedule, তফসিল).")
+        if not ask.get("size_katha"):
+            raise Stop("To find the plot I still need: the plot size in katha.")
+        picked, info, searched, ranked, excluded, reasons = find_by_plot(site, ask, placed)
+        return _finish(site, ask, picked, info, searched, ranked, excluded, reasons, [str(n) for n in sorted(info)],
+                       "low", placed)
     need = check(ask)
     if need:
         raise Stop("To find the plot I still need: " + "; ".join(need) + ".")
@@ -282,6 +400,14 @@ def find(site, ask):
         return s
 
     ranked = sorted(candidates, key=lambda n: -score(n))
+    confidence = "low-medium" if end == "far" and excluded else "low"
+    return _finish(site, ask, picked, info, searched, ranked, excluded, reasons, [str(n) for n in run], confidence, None, run)
+
+
+def _finish(site, ask, picked, info, searched, ranked, excluded, reasons, run_out, confidence, placed, run=None):
+    size = float(ask["size_katha"])
+    end = ask.get("end", "any")
+    run = run if run is not None else sorted(info)
     cands = [{"dag": str(n), "developer": info[n]["developer"], "only_developer": info[n]["only_developer"],
               "owners": len(info[n]["khatians"]), "government": info[n]["government"]} for n in ranked]
     # BRS (survey) check on the candidates: the original holding's khatian, its total area, and government land
@@ -307,17 +433,15 @@ def find(site, ask):
         for d, b in brs.items():
             if b["government"]:
                 reasons.append(f"Part of dag {d} is government land on the survey (BRS) record: check it before any deal.")
-    fit = None
-    if ask.get("fit"):
-        fit = dag_fit(ask["fit"])
-    confidence = "low-medium" if end == "far" and excluded else "low"
+    fit = dag_fit(ask["fit"]) if ask.get("fit") else None
     out = {
         "ok": True, "mode": "plotfind", "mouza": picked["mouza"], "upazila": picked["upazila"], "district": picked["district"],
-        "deed_dags": [str(d) for d in center], "searched": searched, "run": [str(n) for n in run],
-        "excluded": [str(n) for n in sorted(excluded)], "clusters": clusters(info, run)[:8],
-        "developer_only": [str(n) for n in run if info[n]["only_developer"]], "candidates": cands, "reasons": reasons,
-        "confidence": confidence, "fit": fit, "brs": brs, "size_katha": size, "end": end,
-        "settle": "The developer's layout map with dag numbers, or one deed for a plot at that end (its schedule names the dag).",
+        "deed_dags": [str(d) for d in ask.get("dags", [])], "searched": searched, "run": run_out,
+        "excluded": [str(n) for n in sorted(excluded)], "clusters": clusters(info, [n for n in run if n in info])[:8],
+        "developer_only": [str(n) for n in run if n in info and info[n]["only_developer"]], "candidates": cands, "reasons": reasons,
+        "confidence": confidence, "fit": fit, "brs": brs, "size_katha": size, "end": end, "placed": placed,
+        "settle": ("The certified khatian copy or the developer's layout for this plot, or a deed of a plot next to it in the same row."
+                   if placed else "The developer's layout map with dag numbers, or one deed for a plot at that end (its schedule names the dag)."),
         "proof": "The developer's layout with dags, the mouza map, or the certified khatian copy (Tk 120), which you order yourself.",
         "dags": [info[n] for n in sorted(info)],
     }

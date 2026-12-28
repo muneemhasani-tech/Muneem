@@ -3,7 +3,15 @@
 Which dag(s) a private-project plot most likely sits on, from the least information, with free sources only.
 Taught from MRA's plot-search playbook (United City run, 28 Dec 2026).
 
-What it asks first, in one message: the project (or district and upazila), the plot size in katha, the mouza and
+With a plot number (the best case, from the 28 Dec ground truth: United City sector 1, road 113, plot 12):
+1. A plot's faces name its roads: "north face" means the road is on the plot's north side; two faces = a corner.
+2. A known deed plot with the same road on the same face is in the same row; on the opposite face, across the road.
+3. Plot numbers keep one parity per side and rise one way (read it from the deed's neighbours), so count by twos:
+   04 to 12 is 4 plots east, about 72 m at 18 m a plot for 10 katha on a 37 m deep block.
+4. Search dags near the known plot's dags on the same side, nearest first, leaving out the dags across the road,
+   the known plot's own dags and the owners he says aren't it.
+
+Without a plot number, it asks first, in one message: the project (or district and upazila), the plot size in katha, the mouza and
 one dag from a deed in the same block, which end (far from a block that isn't it, named by an owner or its dags,
 or a corner), and a map pin if he has one.
 

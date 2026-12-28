@@ -20,9 +20,28 @@ pub struct Ask {
     pub pin: Option<(f64, f64)>,
     /// he wrote "pin" but no pin inside Bangladesh followed it
     pub bad_pin: bool,
+    /// the plot number, when he knows it ("plot 12")
+    pub plot: String,
+    /// the road the plot faces ("road 113") and its faces, main one first ("face north east")
+    pub road: String,
+    pub faces: Vec<String>,
+    /// deed plots he knows in the sector: number, dags, and the side its road is on ("known 04 dags 19056 19061 19062 north 113")
+    pub known: Vec<Known>,
+    /// which way plot numbers rise along the row ("rise east")
+    pub rise: String,
 }
 
-pub const USAGE: &str = "To find a plot, send these in one message (I ask for anything missing):\n/plotfind United City size 10 katha mouza Boro Kathaldia dag 19066 far from Karim pin 23.802784, 90.455269\n\n• the project (or district and upazila)\n• the plot size in katha\n• the mouza and one dag from a deed in the same block\n• which end: \"far from\" a block that isn't it (an owner's name or its dags), or \"corner\"\n• a map pin inside the project, if you have one\n\nI read the free DLRMS records only. Proof of a dag still needs the developer's layout, the mouza map or the Tk 120 copy.";
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    pub plot: String,
+    pub dags: Vec<String>,
+    pub face: String,
+    pub road: String,
+}
+
+const DIRS: [&str; 4] = ["north", "south", "east", "west"];
+
+pub const USAGE: &str = "To find a plot, send these in one message (I ask for anything missing):\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east\n\n• the project (or district and upazila), the plot size in katha and the mouza\n• the plot number, its road, and which side faces it (two sides for a corner)\n• one deed plot in the same sector: its number, its dags, and the side its road is on\n• which way plot numbers rise (from that deed's neighbours)\n• a map pin inside the project, if you have one\n\nNo plot number? Send one deed dag and which end instead: dag 19066 far from Karim\n\nI read the free DLRMS records only. Proof of a dag still needs the developer's layout, the mouza map or the Tk 120 copy.";
 
 fn is_num(w: &str) -> bool {
     !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || ('০'..='৯').contains(&c))
@@ -51,11 +70,11 @@ pub fn parse(arg: &str) -> Ask {
         }
     }
     let words: Vec<&str> = text.split_whitespace().filter(|w| *w != ",").collect();
-    let keys = ["district", "upazila", "thana", "mouza", "mauza", "dag", "dags", "size", "far", "not", "end", "pin", "corner", "katha"];
+    let keys = ["district", "upazila", "thana", "mouza", "mauza", "dag", "dags", "size", "far", "not", "end", "pin", "corner", "katha", "plot", "road", "face", "faces", "facing", "known", "rise", "rises", "depth"];
     let mut i = 0;
     let mut loose = Vec::new();
     while i < words.len() {
-        let w = words[i].to_lowercase();
+        let w = words[i].to_lowercase().trim_matches(|c: char| c == ':' || c == '.').to_string();
         let mut j = i + 1;
         let mut take = |stop_at_num: bool| {
             let mut v = Vec::new();
@@ -129,6 +148,80 @@ pub fn parse(arg: &str) -> Ask {
                     .into();
                 }
             }
+            "plot" => {
+                if let Some(x) = words.get(j).filter(|x| is_num(x)) {
+                    a.plot = x.to_string();
+                    j += 1;
+                }
+            }
+            "road" => {
+                if let Some(x) = words.get(j).filter(|x| is_num(x)) {
+                    a.road = x.to_string();
+                    j += 1;
+                }
+            }
+            "face" | "faces" | "facing" => {
+                // "face north east", "north/east", "North Face/East cornar plot" (his own words on 28 Dec)
+                while let Some(x) = words.get(j) {
+                    let parts: Vec<String> = x.to_lowercase().split(|c: char| c == '/' || c == '-' || c == ',').map(|p| p.trim_matches(|c: char| !c.is_ascii_alphabetic()).to_string()).collect();
+                    let dirs: Vec<String> = parts.iter().filter(|p| DIRS.contains(&p.as_str())).cloned().collect();
+                    let filler = parts.iter().all(|p| ["and", "corner", "cornar", "face", "faces", "facing", "plot", ""].contains(&p.as_str()) || DIRS.contains(&p.as_str()));
+                    if !filler {
+                        break;
+                    }
+                    for d in dirs {
+                        if !a.faces.contains(&d) {
+                            a.faces.push(d);
+                        }
+                    }
+                    j += 1;
+                }
+            }
+            "rise" | "rises" => {
+                if let Some(x) = words.get(j) {
+                    let d = x.to_lowercase();
+                    if DIRS.contains(&d.as_str()) {
+                        a.rise = d;
+                        j += 1;
+                    }
+                }
+            }
+            "depth" => {
+                j += 1; // the depth is a laptop default (37 m); a typed one is read there later
+            }
+            "known" => {
+                // known 04 dags 19056 19061 19062 north 113
+                let mut k = Known::default();
+                if let Some(x) = words.get(j).filter(|x| is_num(x)) {
+                    k.plot = x.to_string();
+                    j += 1;
+                }
+                while let Some(x) = words.get(j) {
+                    let lw = x.to_lowercase();
+                    if lw == "dag" || lw == "dags" {
+                        j += 1;
+                        while let Some(d) = words.get(j).filter(|d| is_num(d)) {
+                            k.dags.push(d.to_string());
+                            j += 1;
+                        }
+                    } else if DIRS.contains(&lw.as_str()) {
+                        k.face = lw;
+                        j += 1;
+                        if let Some(r) = words.get(j).filter(|r| is_num(r)) {
+                            k.road = r.to_string();
+                            j += 1;
+                        }
+                    } else if lw == "road" {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if k.road.is_empty() {
+                    k.road = a.road.clone();
+                }
+                a.known.push(k);
+            }
             "pin" => {
                 let v = take(false);
                 if a.pin.is_none() {
@@ -175,10 +268,21 @@ pub fn missing(a: &Ask) -> Vec<&'static str> {
     if a.mouza.trim().is_empty() {
         m.push("the mouza from the deed's schedule (mouza Boro Kathaldia)");
     }
-    if a.dags.is_empty() {
-        m.push("one dag from a deed in the same block (dag 19066)");
+    if a.plot.is_empty() && a.dags.is_empty() {
+        m.push("the plot number if you know it, with one deed plot in the same sector (plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113); if not, one dag from a deed in the same block (dag 19066)");
     }
-    if a.end == "far" && a.not_owners.is_empty() && a.not_dags.is_empty() {
+    if !a.plot.is_empty() {
+        if a.road.is_empty() {
+            m.push("the road the plot faces (road 113)");
+        }
+        if a.faces.is_empty() {
+            m.push("which side faces that road (face north, or face north east for a corner)");
+        }
+        if a.known.iter().all(|k| k.plot.is_empty() || k.dags.is_empty() || k.face.is_empty()) {
+            m.push("one deed plot in the same sector with its dags and the side its road is on (known 04 dags 19056 19061 19062 north 113)");
+        }
+    }
+    if a.plot.is_empty() && a.end == "far" && a.not_owners.is_empty() && a.not_dags.is_empty() {
         m.push("the block it's far from: an owner's name there or its dags (far from Karim)");
     }
     if a.bad_pin {
@@ -192,6 +296,13 @@ pub fn to_json(a: &Ask) -> Value {
                        "end": a.end, "not_owners": a.not_owners, "not_dags": a.not_dags});
     if let Some((lat, lon)) = a.pin {
         v["pin"] = json!([lat, lon]);
+    }
+    if !a.plot.is_empty() {
+        v["plot"] = json!(a.plot);
+        v["road"] = json!(a.road);
+        v["faces"] = json!(a.faces);
+        v["rise"] = json!(a.rise);
+        v["known"] = Value::Array(a.known.iter().map(|k| json!({"plot": k.plot, "dags": k.dags, "face": k.face, "road": k.road})).collect());
     }
     v
 }
@@ -211,12 +322,15 @@ pub fn answer(a: &Ask, v: &Value) -> String {
     }
     let cands: Vec<String> = v.get("candidates").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("dag").and_then(Value::as_str).map(String::from)).collect();
     let size = a.size_katha.map(|k| format!("{k} katha")).unwrap_or_default();
-    let what = if a.end == "far" { format!("{size}, far end from {}", if a.not_owners.is_empty() { format!("dags {}", a.not_dags.join(", ")) } else { a.not_owners.join(" ") }) } else { format!("{size} corner") };
+    let what = if !a.plot.is_empty() {
+        format!("plot {}, {size}, road {}, facing {}", a.plot, a.road, a.faces.join(" and "))
+    } else if a.end == "far" { format!("{size}, far end from {}", if a.not_owners.is_empty() { format!("dags {}", a.not_dags.join(", ")) } else { a.not_owners.join(" ") }) } else { format!("{size} corner") };
     let mut t = format!("🧭 Find a plot: {what}\nMouza {}, {}, {}\n", s("mouza"), s("upazila"), s("district"));
     if cands.is_empty() {
         t.push_str("\nNo dag fits yet: the free records around the deed's dag didn't show a run I could read. Send another dag from a deed in the block.");
     } else {
-        t.push_str(&format!("\nMost likely dags: {} ({} confidence, from the free records only)", cands.join(", "), s("confidence")));
+        let label = if a.plot.is_empty() { "Most likely dags" } else { "Dags to check first" };
+        t.push_str(&format!("\n{label}: {} ({} confidence, from the free records only)", cands.join(", "), s("confidence")));
     }
     for r in list("reasons") {
         t.push_str(&format!("\n• {r}"));
@@ -276,7 +390,7 @@ pub async fn run(arg: &str) -> String {
     let a = parse(arg);
     let m = missing(&a);
     if !m.is_empty() {
-        return format!("To find the plot I still need: {}.\n\nSend it all in one message, like:\n/plotfind United City size 10 katha mouza Boro Kathaldia dag 19066 far from Karim", m.join("; "));
+        return format!("To find the plot I still need: {}.\n\nSend it all in one message, like:\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east", m.join("; "));
     }
     let Ok(_turn) = crate::landlook::ONE_AT_A_TIME.try_lock() else {
         return "⏳ A land lookup is running. Send this again when it answers.".into();
@@ -328,7 +442,7 @@ mod tests {
         let a = parse("United City size 10 end far");
         let m = missing(&a);
         assert_eq!(m.len(), 3, "{m:?}");
-        assert!(m[0].contains("mouza") && m[1].contains("dag") && m[2].contains("far from"));
+        assert!(m[0].contains("mouza") && m[1].starts_with("the plot number if you know it") && m[2].contains("far from"));
         let a = parse("");
         assert_eq!(missing(&a).len(), 4);
     }
@@ -348,6 +462,35 @@ mod tests {
         let a = parse("United City size 10 katha mouza 7 dag 19066 corner pin 23.802784, 90.455269");
         let v = json!({"ok": true, "candidates": [], "buildings": {"ok": false, "note": "Google's Open Buildings data doesn't cover this pin, so there are no building signals."}});
         assert!(answer(&a, &v).contains("Building signals at the pin: Google's Open Buildings data doesn't cover this pin"));
+    }
+
+    #[test]
+    fn f08_plot_12_from_plot_04() {
+        let a = parse("United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north/east corner known 04 dags 19056 19061 19062 north 113 known 34 dag 19066 south 113 rise east pin 23.802784, 90.455269");
+        assert_eq!((a.plot.as_str(), a.road.as_str(), a.faces.clone(), a.rise.as_str()), ("12", "113", vec!["north".to_string(), "east".to_string()], "east"));
+        assert_eq!(a.known.len(), 2);
+        assert_eq!(a.known[0], Known { plot: "04".into(), dags: vec!["19056".into(), "19061".into(), "19062".into()], face: "north".into(), road: "113".into() });
+        assert_eq!((a.known[1].face.as_str(), a.known[1].dags.clone()), ("south", vec!["19066".to_string()]));
+        assert!(a.dags.is_empty() && a.pin.is_some() && missing(&a).is_empty(), "{:?}", missing(&a));
+        let v = to_json(&a);
+        assert_eq!(v["plot"], "12");
+        assert_eq!(v["known"][0]["dags"][2], "19062");
+    }
+
+    #[test]
+    fn f08b_his_own_words_for_the_faces() {
+        let a = parse("United City size 10 katha mouza 7 plot 12 road 113 Face: North Face/East cornar plot. known 04 dags 19056 north 113");
+        assert_eq!(a.faces, vec!["north".to_string(), "east".to_string()]);
+        assert_eq!(a.known.len(), 1);
+    }
+
+    #[test]
+    fn f09_a_plot_number_asks_for_the_deed_plot_first() {
+        let m = missing(&parse("United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east"));
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!(m[0].contains("known 04 dags"));
+        let m = missing(&parse("United City size 10 katha mouza Boro Kathaldia plot 12"));
+        assert_eq!(m.len(), 3, "{m:?}");
     }
 
     #[test]
@@ -388,12 +531,17 @@ mod tests {
         let here = env!("CARGO_MANIFEST_DIR");
         std::env::set_var("PLOT_FIND_CMD", format!("python3 {here}/desktop/tests/fake_plotfind.py"));
         let t = run("United City size 10 katha mouza Boro Kathaldia dag 19066 far from Karim pin 23.802784, 90.455269").await;
+        let p12 = run("United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 known 34 dag 19066 south 113 rise east not Karim pin 23.802784, 90.455269").await;
         let missing = run("United City size 10 end far").await;
         std::env::remove_var("PLOT_FIND_CMD");
         assert!(t.contains("Most likely dags: 19070, 19069, 19068"), "{t}");
         assert!(t.contains("At your pin (Google Open Buildings, free, up to mid-2023):\n• no building at the pin in any year 2016-2023"), "{t}");
         assert!(t.contains("an empty frontier area") && t.contains("about 12 floors, first seen 2022") && t.contains("a road reads as empty"), "{t}");
         assert!(!t.contains("Most likely dags: 19064"));
+        assert!(p12.starts_with("🧭 Find a plot: plot 12, 10 katha, road 113, facing north and east"), "{p12}");
+        assert!(p12.contains("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04"), "{p12}");
+        assert!(p12.contains("Dags to check first: 19055, 19057"), "{p12}");
+        assert!(!p12.contains("19068,") && !p12.contains("19069,") && p12.contains("leaving out 19063-19070 across the road"), "{p12}");
         assert!(missing.starts_with("To find the plot I still need: the mouza"), "{missing}");
     }
 }
