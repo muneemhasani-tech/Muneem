@@ -44,6 +44,8 @@ pub struct Page {
     pub note: String,
     /// A library picture for this page: a cover becomes a photo poster, a slide gets a photo card.
     pub photo: Option<Arc<crate::skills::library::Img>>,
+    /// A carousel's point headlines, in order, for the looks that draw a step list (filled by `pages`).
+    pub outline: Vec<String>,
 }
 
 /// The fonts and the logo, loaded once.
@@ -488,11 +490,13 @@ pub const MAX_SLIDES: usize = 8; // cover + 8 + end = 10, Instagram's limit for 
 
 /// The pages to draw, in order, with their role.
 pub fn pages(f: Format, c: &Copy) -> Vec<(Page, Role)> {
-    let cover = Page { eyebrow: c.eyebrow.clone(), headline: c.headline.clone(), gold: c.gold.clone(), body: c.body.clone(), points: if f == Format::Static { c.points.clone() } else { vec![] }, note: if f == Format::Static { c.note.clone() } else { String::new() }, photo: None };
+    let cover = Page { eyebrow: c.eyebrow.clone(), headline: c.headline.clone(), gold: c.gold.clone(), body: c.body.clone(), points: if f == Format::Static { c.points.clone() } else { vec![] }, note: if f == Format::Static { c.note.clone() } else { String::new() }, photo: None, outline: vec![] };
     let mut out = vec![(cover, Role::Cover)];
     if f == Format::Carousel {
+        let outline: Vec<String> = c.slides.iter().map(|s| s.headline.clone()).collect();
+        out[0].0.outline = outline.clone();
         for s in &c.slides {
-            out.push((Page { headline: s.headline.clone(), gold: s.gold.clone(), body: s.body.clone(), ..Default::default() }, Role::Point));
+            out.push((Page { headline: s.headline.clone(), gold: s.gold.clone(), body: s.body.clone(), outline: outline.clone(), ..Default::default() }, Role::Point));
         }
         if let Some(e) = &c.end {
             let note = if mentions_rates(&all_text(c)) { RATES_NOTE.to_string() } else { String::new() };
@@ -1219,7 +1223,76 @@ mod clear {
     }
 
     fn caps(x: f32, y: f32, size: f32, fill: &str, opacity: f32, anchor: &str, s: &str) -> String {
-        text(x, y, 500.0, size, fill, opacity, anchor, size * 0.24, &s.to_uppercase())
+        text(x, y, 600.0, size, fill, opacity, anchor, size * 0.22, &s.to_uppercase())
+    }
+
+    /// The step list as a navy card: every point of the carousel, the done ones ticked in gold, this one bright,
+    /// the rest dim. On the cover (current 0) it is the contents. Height and svg, or None when it doesn't fit.
+    fn outline_card(ed: &EdFonts, outline: &[String], current: usize, y: f32) -> Option<(f32, String)> {
+        if outline.len() < 2 || outline.len() > 8 {
+            return None;
+        }
+        let (x, w) = (CM, W - 2.0 * CM);
+        let tx = x + 112.0;
+        let max = w - 112.0 - 40.0;
+        let mut rows = Vec::new();
+        for o in outline {
+            let l = lines(ed, 500.0, 29.0, max, o);
+            if l.is_empty() || l.len() > 2 {
+                return None;
+            }
+            rows.push(l);
+        }
+        let head = 92.0;
+        let h = head + rows.iter().map(|r| 36.0 + 38.0 * r.len() as f32).sum::<f32>() + 24.0;
+        let mut s = format!("<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"20\" fill=\"{NAVY}\"/>");
+        let title = if current == 0 { format!("In this guide: {} steps", outline.len()) } else { format!("Step {current} of {}", outline.len()) };
+        s.push_str(&caps(x + 44.0, y + 58.0, 17.0, GOLD, 1.0, "start", &title));
+        s.push_str(&rule(x + 44.0, y + 78.0, w - 88.0, WHITE, 0.14));
+        let mut ry = y + head;
+        for (i, r) in rows.iter().enumerate() {
+            let n = i + 1;
+            let cy = ry + 32.0;
+            let cx = x + 66.0;
+            let (done, now) = (current > 0 && n < current, n == current);
+            if done {
+                s.push_str(&format!("<circle cx=\"{cx}\" cy=\"{cy}\" r=\"19\" fill=\"{GOLD}\"/><path d=\"M{} {} l6 6 l12 -13\" stroke=\"{NAVY}\" stroke-width=\"3.4\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", cx - 9.0, cy + 1.0));
+            } else if now {
+                s.push_str(&format!("<circle cx=\"{cx}\" cy=\"{cy}\" r=\"19\" fill=\"none\" stroke=\"{GOLD}\" stroke-width=\"2.4\"/>"));
+                s.push_str(&serif(cx, cy + 9.0, 25.0, true, GOLD, 1.0, "middle", &n.to_string()));
+            } else {
+                s.push_str(&format!("<circle cx=\"{cx}\" cy=\"{cy}\" r=\"19\" fill=\"none\" stroke=\"{WHITE}\" stroke-opacity=\"0.3\" stroke-width=\"1.6\"/>"));
+                s.push_str(&serif(cx, cy + 9.0, 25.0, true, WHITE, if current == 0 { 0.85 } else { 0.5 }, "middle", &n.to_string()));
+            }
+            let (wt, op) = if now { (600.0, 1.0) } else if current == 0 { (450.0, 0.9) } else if done { (450.0, 0.62) } else { (450.0, 0.55) };
+            for (k, l) in r.iter().enumerate() {
+                s.push_str(&text(tx, cy + 10.0 + k as f32 * 38.0, wt, 29.0, WHITE, op, "start", 0.0, l));
+            }
+            if i + 1 < rows.len() {
+                s.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"1.6\" height=\"{}\" fill=\"{WHITE}\" fill-opacity=\"0.18\"/>", cx - 0.8, cy + 22.0, 36.0 + 38.0 * r.len() as f32 - 44.0));
+            }
+            ry += 36.0 + 38.0 * r.len() as f32;
+        }
+        Some((h, s))
+    }
+
+    /// A small navy square with the step number in gold italics, laid on a photo's corner.
+    fn badge(x: f32, y: f32, n: usize) -> String {
+        format!("<rect x=\"{x}\" y=\"{y}\" width=\"112\" height=\"112\" fill=\"{NAVY}\"/>{}", serif(x + 56.0, y + 78.0, 62.0, true, GOLD, 1.0, "middle", &format!("{n:02}")))
+    }
+
+    /// The progress line on a point slide: a dot per point, the ones done and this one in gold.
+    fn progress(points: usize, n: usize, y: f32) -> String {
+        let gap = 34.0;
+        let mut s = rule(CM, y - 0.6, gap * (points as f32 - 1.0), NAVY, 0.25);
+        s.push_str(&format!("<rect x=\"{CM}\" y=\"{}\" width=\"{}\" height=\"2.4\" fill=\"{GOLD}\"/>", y - 1.2, gap * (n.max(1) as f32 - 1.0)));
+        for i in 0..points {
+            let cx = CM + i as f32 * gap;
+            let r = if i + 1 == n { 8.0 } else { 5.0 };
+            let fill = if i < n { GOLD } else { PAPER };
+            s.push_str(&format!("<circle cx=\"{cx}\" cy=\"{y}\" r=\"{r}\" fill=\"{fill}\" stroke=\"{}\" stroke-opacity=\"{}\" stroke-width=\"1.6\"/>", if i < n { GOLD } else { NAVY }, if i < n { 1.0 } else { 0.35 }));
+        }
+        s
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1252,8 +1325,12 @@ mod clear {
         format!("{}{right}{}", logo(kit, CM - 14.0, 44.0, 96.0, ink), rule(CM, TOP_RULE, W - 2.0 * CM, ink, 0.16))
     }
 
-    fn bottom_row(role: Role, count: usize) -> String {
+    fn bottom_row(role: Role, index: usize, count: usize) -> String {
         let y = H - 84.0;
+        if role == Role::Point {
+            let points = count.saturating_sub(2).clamp(1, 8);
+            return format!("{}{}{}", rule(CM, FOOT_RULE, W - 2.0 * CM, NAVY, 0.16), progress(points, index.saturating_sub(1), y - 6.0), caps(W - CM, y, 17.0, NAVY, 0.6, "end", SITE));
+        }
         let left = if count == 1 {
             "contact@mrarealestatebd.com"
         } else if role == Role::Cover {
@@ -1299,7 +1376,7 @@ mod clear {
         }
         let lh = size * 1.06;
         for (i, l) in hl.iter().enumerate() {
-            s.push_str(&head_svg(CM, h + size * 0.8 + i as f32 * lh, size, l, NAVY, NAVY, "start"));
+            s.push_str(&head_svg(CM, h + size * 0.8 + i as f32 * lh, size, l, NAVY, GOLD, "start"));
         }
         h += size * 0.8 + (hl.len() as f32 - 1.0) * lh;
         if !p.body.trim().is_empty() {
@@ -1345,34 +1422,60 @@ mod clear {
     fn body_page(kit: &Kit, ed: &EdFonts, p: &Page, role: Role, index: usize, count: usize, size: f32) -> Option<String> {
         let top = TOP_RULE + 64.0;
         let foot = FOOT_RULE - 64.0;
-        let numeral = role == Role::Point && p.photo.is_none();
-        let (h, words) = block(ed, p, size, if numeral { 4 } else { 5 })?;
+        let mut p2 = p.clone();
+        if role == Role::Point && p2.eyebrow.trim().is_empty() {
+            p2.eyebrow = format!("Step {:02}", index.saturating_sub(1));
+        }
+        let p = &p2;
+        let (h, words) = block(ed, p, size, 4)?;
         let mut s = format!("<rect width=\"{W}\" height=\"{H}\" fill=\"{PAPER}\"/>{}", defs());
         s.push_str(&top_row(kit, index, count, NAVY));
+        let n = index.saturating_sub(1);
         if p.photo.is_some() {
-            // a plate on top, the words under it
+            // a plate on top, the words under it; a point's plate carries its step number
             let text_top = foot - h;
             let pl = plate(p, top, text_top - 72.0)?;
             s.push_str(&pl);
+            if role == Role::Point {
+                s.push_str(&badge(CM, top, n));
+            }
             s.push_str(&format!("<g transform=\"translate(0 {text_top})\">{words}</g>"));
-        } else if numeral {
-            // a big italic numeral for the point, then the words low on the page
-            let n = index.saturating_sub(1);
-            let text_top = foot - h;
-            if text_top < top + 240.0 {
+        } else if role == Role::Point {
+            // the step list as an infographic on top, the point's words in the space under it
+            let mut text_top = foot - h;
+            match outline_card(ed, &p.outline, n, top) {
+                Some((ch, card)) if top + ch + 64.0 <= text_top => {
+                    s.push_str(&card);
+                    text_top = top + ch + ((foot - h) - (top + ch)) * 0.55;
+                }
+                _ => {
+                    if text_top < top + 240.0 {
+                        return None;
+                    }
+                    s.push_str(&serif(CM - 8.0, top + 210.0, 260.0, true, GOLD, 1.0, "start", &format!("{n:02}")));
+                }
+            }
+            s.push_str(&format!("<g transform=\"translate(0 {text_top})\">{words}</g>"));
+        } else if role == Role::Cover && count > 1 {
+            // a cover with no photo: the words on top, the guide's contents as a card below
+            if top + h > foot {
                 return None;
             }
-            s.push_str(&serif(CM - 8.0, top + 210.0, 260.0, true, GOLD, 1.0, "start", &format!("{n:02}")));
-            s.push_str(&format!("<g transform=\"translate(0 {text_top})\">{words}</g>"));
+            s.push_str(&format!("<g transform=\"translate(0 {top})\">{words}</g>"));
+            if let Some((ch, card)) = outline_card(ed, &p.outline, 0, top + h + 64.0) {
+                if top + h + 64.0 + ch <= foot {
+                    s.push_str(&card);
+                }
+            }
         } else {
-            // a cover or static with no photo: the words sit a little above the middle, the rest is air
+            // a static with no photo: the words sit a little above the middle, the rest is air
             let text_top = (top + (foot - h - top) * 0.42).max(top);
             if text_top + h > foot {
                 return None;
             }
             s.push_str(&format!("<g transform=\"translate(0 {text_top})\">{words}</g>"));
         }
-        s.push_str(&bottom_row(role, count));
+        s.push_str(&bottom_row(role, index, count));
         Some(s)
     }
 
@@ -1583,7 +1686,8 @@ mod tests {
         let n = ps.len();
         let svgs: Vec<String> = ps.iter().enumerate().map(|(i, (p, r))| page_svg(&k, p, *r, i + 1, n).unwrap()).collect();
         assert!(svgs[0].contains("#F4F1EA") && svgs[0].contains("SWIPE TO READ") && svgs[0].contains("01 / 06"), "ivory page, swipe cue, counter");
-        assert!(svgs[2].contains("03 / 06") && svgs[2].contains(">02</text>") && svgs[2].contains("font-style=\"italic\""), "a point slide has its counter and its big italic numeral");
+        assert!(svgs[2].contains("03 / 06") && svgs[2].contains("STEP 2 OF 4") && svgs[2].contains("STEP 02") && svgs[2].contains("Walk the street around it"), "a point slide has its counter and the step list");
+        assert!(svgs[0].contains("IN THIS GUIDE: 4 STEPS") && svgs[0].contains("Match the papers to the plot"), "the cover lists the steps");
         assert!(svgs[n - 1].contains("Every deed checked") && svgs[n - 1].contains("@mradhaka") && svgs[n - 1].contains("MRAREALESTATEBD.COM"), "end slide: tagline, handles, site");
         for s in &svgs {
             let j = render_jpeg(&k, s).unwrap();
@@ -1607,9 +1711,11 @@ mod tests {
         let ps = with_photos(pages(Format::Static, &st2), &[imgs.get(1).cloned()]);
         std::fs::write(out.join("clear-static-photo.jpg"), render_jpeg(&k, &page_svg(&k, &ps[0].0, ps[0].1, 1, 1).unwrap()).unwrap()).unwrap();
         let c = clear_carousel();
-        let pick = [imgs.first().cloned(), None, None, None, None, None];
+        let pick = [imgs.first().cloned(), None, imgs.get(1).cloned(), None, None, None];
         let ps = with_photos(pages(Format::Carousel, &c), &pick);
         let n = ps.len();
+        let bare = pages(Format::Carousel, &c);
+        std::fs::write(out.join("clear-cover-no-photo.jpg"), render_jpeg(&k, &page_svg(&k, &bare[0].0, bare[0].1, 1, n).unwrap()).unwrap()).unwrap();
         for (i, (p, r)) in ps.iter().enumerate() {
             std::fs::write(out.join(format!("clear-{}.jpg", i + 1)), render_jpeg(&k, &page_svg(&k, p, *r, i + 1, n).unwrap()).unwrap()).unwrap();
         }
