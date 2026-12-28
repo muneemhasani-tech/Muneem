@@ -3,13 +3,18 @@
 ZeroBrain (the laptop daemon) runs this when he asks, one plot at a time:
 
     python3 landlookup.py --district Narayanganj --upazila Araihazar --survey RS --mouza 9 --khatian 5
+    python3 landlookup.py --district Dhaka --upazila Gulshan --record mutation --mouza "Boro Kathaldia" --dag 19064
 
 It opens dlrms.land.gov.bd in its own headless browser (a separate profile, never his Chrome), picks the
 division, district, upazila, survey and mouza in the site's own lists, types the khatian number in the site's
 search box and reads the line the site shows: the khatian number and its first owner on record.
 
-What it never does: sign in, double-click a khatian (that starts an application), add anything to the cart,
-pay, or order a copy. Copies with dags, areas and shares cost Tk 120 and stay his to order.
+It can also search by dag number (the site's own "advanced search"), on the survey records or the mutation
+(namjari) records, and open the site's free preview of a khatian (a double-click shows the khatian, its first
+owner, its first dag and, on survey records, its area).
+
+What it never does: sign in, press "add to cart" (ঝুড়িতে রাখুন) or "needs correction" (সংশোধন প্রয়োজন), pay, or
+order a copy. Copies with every dag, area and share cost Tk 120 and stay his to order.
 
 Needs, once: python3 -m pip install playwright && python3 -m playwright install --with-deps chromium
 """
@@ -26,6 +31,16 @@ SITE = "https://dlrms.land.gov.bd/"
 
 # The site's own column names (Bangla), left to right.
 DIVISION, DISTRICT, UPAZILA, SURVEY, MOUZA, KHATIANS = "বিভাগ", "জেলা", "উপজেলা/থানা", "খতিয়ানের ধরন", "মৌজা", "খতিয়ানের তালিকা"
+# The two tabs: survey records (CS, SA, RS, BS...) and mutation records (namjari, today's owners after a sale)
+TABS = {"survey": "সার্ভে খতিয়ান", "mutation": "নামজারি খতিয়ান"}
+# Buttons on the free preview that this program must never press
+NEVER_PRESS = ("ঝুড়িতে রাখুন", "সংশোধন প্রয়োজন")
+# Dhaka's upazila list names revenue circles ("গুলশান রাজস্ব সার্কেল"); people type just "Gulshan"
+CIRCLE = ("রাজস্ব সার্কেল", "সার্কেল")
+# Private townships people name instead of an upazila: the district and revenue circle they sit in.
+# The mouza still comes from the deed: a township spans several mouzas.
+TOWNSHIPS = {"unitedcity": ("Dhaka", "Gulshan"), "bashundhara": ("Dhaka", "Gulshan"), "bashundhararesidentialarea": ("Dhaka", "Gulshan"),
+             "purbachal": ("Narayanganj", "Purbachal")}
 
 # district (as people type it) -> its division, in the site's Bangla
 DISTRICTS = {
@@ -58,16 +73,28 @@ EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _CONS = {"ক": "k", "খ": "kh", "গ": "g", "ঘ": "gh", "ঙ": "ng", "চ": "ch", "ছ": "chh", "জ": "j", "ঝ": "jh", "ঞ": "n",
          "ট": "t", "ঠ": "th", "ড": "d", "ঢ": "dh", "ণ": "n", "ত": "t", "থ": "th", "দ": "d", "ধ": "dh", "ন": "n",
          "প": "p", "ফ": "f", "ব": "b", "ভ": "bh", "ম": "m", "য": "j", "র": "r", "ল": "l", "শ": "sh", "ষ": "sh",
-         "স": "s", "হ": "h", "ড়": "r", "ঢ়": "rh", "য়": "y", "ৎ": "t", "ং": "ng", "ঃ": "", "ঁ": "n"}
+         "স": "s", "হ": "h", "\u09dc": "r", "\u09dd": "rh", "\u09df": "y", "ৎ": "t", "ং": "ng", "ঃ": "", "ঁ": "n"}
 _VOW = {"অ": "o", "আ": "a", "ই": "i", "ঈ": "i", "উ": "u", "ঊ": "u", "ঋ": "ri", "এ": "e", "ঐ": "oi", "ও": "o", "ঔ": "ou",
         "া": "a", "ি": "i", "ী": "i", "ু": "u", "ূ": "u", "ৃ": "ri", "ে": "e", "ৈ": "oi", "ো": "o", "ৌ": "ou", "্": ""}
 
 
-def romanize(bn: str) -> str:
+_NUKTA = {"ড\u09bc": "\u09dc", "ঢ\u09bc": "\u09dd", "য\u09bc": "\u09df"}
+_SIGNS = set("ািীুূৃেৈোৌ্\u09bc")
+
+
+def romanize(bn: str, inherent: bool = False) -> str:
+    """Bangla to rough Latin. With inherent=True a consonant followed by another consonant gets the spoken 'o'
+    ("বড়" -> "bor"), because people spell "Boro Kathaldia" with vowels the script leaves out."""
     s = unicodedata.normalize("NFC", bn)
-    # ড়, ঢ় and য় can arrive as a letter plus a dot (nukta)
-    s = s.replace("ড\u09bc", "ড়").replace("ঢ\u09bc", "ঢ়").replace("য\u09bc", "য়")
-    return "".join(_CONS.get(c, _VOW.get(c, c)) for c in s)
+    # ড়, ঢ় and য় come as a letter plus a dot (nukta) after NFC; join them back into one letter
+    for a, b in _NUKTA.items():
+        s = s.replace(a, b)
+    out = []
+    for i, c in enumerate(s):
+        out.append(_CONS.get(c, _VOW.get(c, c)))
+        if inherent and c in _CONS and c not in "ংঃঁৎ" and i + 1 < len(s) and s[i + 1] in _CONS and s[i + 1] not in "ংঃঁ":
+            out.append("o")
+    return "".join(out)
 
 
 def squash(s: str) -> str:
@@ -82,28 +109,73 @@ def squash(s: str) -> str:
     return re.sub(r"(.)\1+", r"\1", s)
 
 
-def jl_of(item: str):
-    """'৯ - পাঁচরুখী' -> ('9', 'পাঁচরুখী'); a line with no number -> (None, line)."""
-    m = re.match(r"\s*([0-9০-৯]+)\s*-\s*(.+)", item)
-    return (m.group(1).translate(EN_DIGITS).lstrip("0") or "0", m.group(2).strip()) if m else (None, item.strip())
+def split_row(item: str):
+    """A list line into (number, name): '৯ - পাঁচরুখী' -> ('9', 'পাঁচরুখী'), and a mutation khatian
+    '২০২৫-১০০০০১ - মোঃ সাফায়েত হোসেন' -> ('2025-100001', 'মোঃ সাফায়েত হোসেন'). No number -> (None, line)."""
+    m = re.match(r"\s*([0-9০-৯]+(?:[-/][0-9০-৯]+)?)\s+-\s+(.+)", item) or re.match(r"\s*([0-9০-৯]+)\s*-\s*(.+)", item)
+    if not m:
+        return (None, item.strip())
+    num = "-".join((p.lstrip("0") or "0") for p in re.split(r"[-/]", m.group(1).translate(EN_DIGITS)))
+    return (num, m.group(2).strip())
+
+
+jl_of = split_row  # the older name
+
+
+def number_of(text: str) -> str:
+    """What he typed as a number, in the site's own form: '019064' -> '19064', '২০২৫-১০০০০১' -> '2025-100001'."""
+    t = text.strip().translate(EN_DIGITS).replace("/", "-")
+    if not t or t.startswith("-") or t.endswith("-") or "--" in t:
+        return t  # left as typed, so the digit check refuses it
+    return "-".join((p.lstrip("0") or "0") for p in t.split("-") if p != "")
+
+
+def bare(name: str) -> str:
+    """A list name without the revenue-circle words, so 'গুলশান রাজস্ব সার্কেল' compares as 'গুলশান'."""
+    n = unicodedata.normalize("NFC", name).strip()
+    for w in CIRCLE:
+        n = n.replace(unicodedata.normalize("NFC", w), "").strip()
+    return n
+
+
+# English words for the Bangla ones in place names ("Keraniganj South" = "কেরানীগঞ্জ দক্ষিন")
+_DIRECTIONS = {"south": "dakshin", "north": "uttar", "east": "purba", "west": "paschim", "big": "boro", "small": "choto",
+               "new": "nutan", "old": "puran", "circle": "", "thana": "", "upazila": ""}
+
+
+def latin_target(w: str) -> str:
+    if re.search(r"[\u0980-\u09ff]", w):
+        return squash(romanize(w))
+    words = re.findall(r"[A-Za-z0-9']+", w.lower())
+    # "Keraniganj South" and "South Keraniganj" both mean "কেরানীগঞ্জ দক্ষিন" (name, then direction)
+    names = [x for x in words if x not in _DIRECTIONS]
+    dirs = [_DIRECTIONS[x] for x in words if x in _DIRECTIONS and _DIRECTIONS[x]]
+    return squash(" ".join(names + dirs))
+
+
+def _score(item: str, target: str) -> float:
+    name = bare(split_row(item)[1])
+    return max(difflib.SequenceMatcher(None, squash(romanize(name, v)), target).ratio() for v in (False, True))
 
 
 def best(items, wanted: str, min_score: float = 0.72):
     """The site's list item that he meant: same JL number, the same Bangla, or the closest spelling. None if unsure."""
-    w = wanted.strip()
+    w = unicodedata.normalize("NFC", wanted.strip())
     if not w:
         return None
     num = w.translate(EN_DIGITS)
     if num.isdigit():
         for it in items:
-            if jl_of(it)[0] == (num.lstrip("0") or "0"):
+            if split_row(it)[0] == (num.lstrip("0") or "0"):
                 return it
+        return None  # a JL number that the site doesn't list: never fall back to a name guess
     for it in items:
-        name = jl_of(it)[1]
-        if unicodedata.normalize("NFC", name) == unicodedata.normalize("NFC", w) or it.strip() == w:
+        name = split_row(it)[1]
+        if unicodedata.normalize("NFC", name) == w or bare(name) == bare(w) or it.strip() == w:
             return it
-    target = squash(w)
-    scored = sorted(((difflib.SequenceMatcher(None, squash(romanize(jl_of(it)[1])), target).ratio(), it) for it in items), reverse=True)
+    # Bangla he typed with a small slip: compare it in Latin like the rest
+    target = latin_target(w)
+    scored = sorted(((_score(it, target), it) for it in items), reverse=True)
     # a close second means he could mean either: ask, don't guess
     margin = 0.04 if scored and scored[0][0] >= 0.9 else 0.15
     if scored and scored[0][0] >= min_score and (len(scored) == 1 or scored[0][0] - scored[1][0] >= margin):
@@ -111,66 +183,206 @@ def best(items, wanted: str, min_score: float = 0.72):
     return None
 
 
+def closest(items, wanted: str, n: int = 5):
+    target = latin_target(wanted.strip())
+    return sorted(items, key=lambda x: -_score(x, target))[:n]
+
+
+GOVERNMENT = ("সরকার", "খাস", "জেলা প্রশাসক", "পানি উন্নয়ন", "ইউনিয়ন পরিষদ", "সড়ক ও জনপথ", "বন বিভাগ", "রেলওয়ে", "রাজউক")
+COMPANY = ("লিঃ", "লিমিটেড", "লি:", "প্রাঃ", "প্রাইভেট", "ডেভেলপমেন্ট", "ডেঃ", "মেসার্স", "কোম্পানী", "হাউজিং", "প্রপার্টি")
+
+
 def is_government(owner: str) -> bool:
-    return any(k in owner for k in ("সরকার", "খাস", "জেলা প্রশাসক", "পানি উন্নয়ন", "ইউনিয়ন পরিষদ", "সড়ক ও জনপথ", "বন বিভাগ"))
+    o = unicodedata.normalize("NFC", owner)
+    return any(unicodedata.normalize("NFC", k) in o for k in GOVERNMENT)
+
+
+def kind_of(owner: str) -> str:
+    """'government', 'company' (a developer or firm) or 'person', from the owner line alone."""
+    o = unicodedata.normalize("NFC", owner)
+    if is_government(o):
+        return "government"
+    if any(unicodedata.normalize("NFC", k) in o for k in COMPANY):
+        return "company"
+    return "person"
+
+
+def more_owners(owner: str) -> bool:
+    """The site cuts a list of owners with ',...' and Bangla deeds write 'গং' for 'and others'."""
+    return owner.rstrip().endswith(",...") or owner.rstrip().endswith("...") or " গং" in owner or owner.rstrip().endswith("গং")
 
 
 class Stop(Exception):
     """A step that can't go on: the message says which and what to do."""
 
 
-def lookup(site, district: str, upazila: str, survey: str, mouza: str, khatian: str) -> dict:
-    """The steps a person takes on the site. `site` is the real browser or a fake one in tests."""
-    division = DISTRICTS.get(district.strip().lower().replace(" ", ""), DISTRICTS.get(district.strip().lower()))
+def _district(district: str):
+    d = district.strip()
+    if re.search(r"[\u0980-\u09ff]", d):  # typed in Bangla: compare with the English keys in Latin
+        target = squash(romanize(d, True))
+        scored = sorted(((difflib.SequenceMatcher(None, squash(k), target).ratio(), k) for k in DISTRICTS), reverse=True)
+        return DISTRICTS[scored[0][1]] if scored[0][0] >= 0.75 else None
+    key = d.lower()
+    hit = DISTRICTS.get(key.replace(" ", "")) or DISTRICTS.get(key)
+    if hit:
+        return hit
+    scored = sorted(((difflib.SequenceMatcher(None, squash(k), squash(d)).ratio(), k) for k in DISTRICTS), reverse=True)
+    return DISTRICTS[scored[0][1]] if scored and scored[0][0] >= 0.85 else None
+
+
+def _items(site, col, what):
+    items = site.items(col)
+    if not items:
+        raise Stop(f"The site's {what} list didn't load. DLRMS is slow or down right now; try again in a few minutes.")
+    return items
+
+
+def _open(site, tries: int = 3, wait: float = 4.0):
+    last = None
+    for i in range(tries):
+        try:
+            site.open()
+            return
+        except Stop:
+            raise
+        except Exception as e:  # site down, timed out, or a network hiccup
+            last = e
+            if i + 1 < tries:
+                time.sleep(wait * (i + 1))
+    raise Stop(f"DLRMS didn't open after {tries} tries ({type(last).__name__}). The site is down or very slow; try again later.")
+
+
+def place(site, district: str, upazila: str, survey: str, mouza: str, record: str = "survey", tries: int = 3, wait: float = 4.0) -> dict:
+    """Open the site and pick division, district, upazila, survey (survey records only) and mouza.
+    Stops, with what to send, whenever it can't be sure which item he meant."""
+    record = (record or "survey").strip().lower()
+    record = {"namjari": "mutation", "mutation": "mutation", "survey": "survey", "": "survey"}.get(record)
+    if not record:
+        raise Stop("The record type is survey or mutation (namjari).")
+    key = re.sub(r"[^a-z]", "", (upazila or "").lower())
+    town = next((v for k, v in TOWNSHIPS.items() if key and (key == k or key.startswith(k))), None)
+    if town and (not district.strip() or district.strip().lower() == town[0].lower()):
+        district, upazila = town
+    if not district.strip():
+        raise Stop("I need the district, like Dhaka or Narayanganj.")
+    division = _district(district)
     if not division:
         raise Stop(f"I don't know the district '{district}'. Use its English name, like Narayanganj.")
-    survey_bn = SURVEYS.get(survey.strip().lower().replace(" ", ""))
-    if not survey_bn:
-        raise Stop(f"Survey '{survey}' is not one I know. Use CS, SA, RS, BS, BRS, BDS, Peti or Diara.")
-    site.open()
+    survey_bn = None
+    if record == "survey":
+        survey_bn = SURVEYS.get(survey.strip().lower().replace(" ", "").replace(".", ""))
+        if not survey_bn:
+            raise Stop(f"Survey '{survey}' is not one I know. Use CS, SA, RS, BS, BRS, BDS, Peti or Diara.")
+    if not mouza.strip():
+        raise Stop("I need the mouza: its name or JL number, as written in the deed's schedule (তফসিল).")
+    _open(site, tries, wait)
+    if hasattr(site, "tab"):
+        site.tab(TABS[record])
     site.choose(DIVISION, division)
 
-    picked = {}
-    for col, wanted, what in ((DISTRICT, district, "district"), (UPAZILA, upazila, "upazila"), (SURVEY, survey_bn, "survey")):
-        items = site.items(col)
-        it = best(items, wanted) if col != SURVEY else next((x for x in items if x.strip() == survey_bn), None)
+    picked = {"record": record}
+    steps = [(DISTRICT, district, "district"), (UPAZILA, upazila, "upazila")]
+    if record == "survey":
+        steps.append((SURVEY, survey_bn, "survey"))
+    for col, wanted, what in steps:
+        items = _items(site, col, what)
+        if col == SURVEY:
+            it = next((x for x in items if x.strip() == survey_bn), None)
+        else:
+            it = best(items, wanted)
         if not it:
-            shown = ", ".join(items[:12])
-            raise Stop(f"The site has no {what} matching '{wanted}' here. It lists: {shown}")
+            near = closest(items, wanted, 8) if col != SURVEY else items[:12]
+            raise Stop(f"The site has no {what} matching '{wanted}'. Closest on the site: {', '.join(near)}")
         site.choose(col, it)
         picked[what] = it
-    items = site.items(MOUZA)
+    items = _items(site, MOUZA, "mouza")
     it = best(items, mouza)
     if not it:
-        close = sorted(items, key=lambda x: -difflib.SequenceMatcher(None, squash(romanize(jl_of(x)[1])), squash(mouza)).ratio())[:5]
-        raise Stop(f"I couldn't tell which mouza '{mouza}' is. Closest on the site: {', '.join(close)}. Send its JL number.")
+        raise Stop(f"I couldn't tell which mouza '{mouza}' is. Closest on the site: {', '.join(closest(items, mouza))}. Send its JL number from the deed.")
     site.choose(MOUZA, it)
     picked["mouza"] = it
+    picked.setdefault("survey", "নামজারি" if record == "mutation" else "")
+    return picked
 
-    rows = site.search_khatian(khatian.translate(BN_DIGITS))
-    want = khatian.translate(EN_DIGITS).strip().lstrip("0")
-    exact = [r for r in rows if (jl_of(r)[0] or "") == want]
+
+def lookup(site, district: str, upazila: str, survey: str, mouza: str, khatian: str, record: str = "survey", preview: bool = False, **kw) -> dict:
+    """One khatian by its number."""
+    want = number_of(khatian)
+    if not want or not re.fullmatch(r"[0-9]+(-[0-9]+)?", want):
+        raise Stop(f"The khatian number should be digits, like 5 or 2025-100001 (got '{khatian}').")
+    picked = place(site, district, upazila, survey, mouza, record, **kw)
+    rows = site.search_khatian(want.translate(BN_DIGITS))
+    exact = [r for r in rows if (split_row(r)[0] or "") == want]
     found = exact[0] if exact else None
-    owner = jl_of(found)[1] if found else ""
-    return {
-        "ok": True,
-        "found": bool(found),
+    owner = split_row(found)[1] if found else ""
+    out = {
+        "ok": True, "mode": "khatian", "found": bool(found),
         "district": picked["district"], "upazila": picked["upazila"], "survey": picked["survey"], "mouza": picked["mouza"],
-        "khatian": want,
-        "first_owner": owner,
-        "government": bool(found) and is_government(owner),
-        "other_rows": [r for r in rows if r != found][:5],
-        "site": SITE,
+        "record": picked["record"], "khatian": want, "first_owner": owner,
+        "government": bool(found) and is_government(owner), "kind": kind_of(owner) if found else "",
+        "more_owners": bool(found) and more_owners(owner),
+        "other_rows": [r for r in rows if r != found][:5], "site": SITE,
+    }
+    if found and preview and hasattr(site, "preview"):
+        out["preview"] = read_preview(site, found)
+    return out
+
+
+def read_preview(site, row: str) -> dict:
+    """The site's free preview of one khatian, as label -> value, with the parts ZeroBrain uses named."""
+    raw = site.preview(row) or {}
+    if raw.get("pressed"):
+        raise Stop("Safety stop: a cart or correction button was touched. Nothing was ordered; check the laptop's lookup program.")
+    get = lambda *keys: next((v for k, v in raw.items() if any(x in k for x in keys)), "")
+    first_dag = get("দাগ")
+    return {
+        "khatian": number_of(re.sub(r"[^0-9০-৯\-/]", "", get("খতিয়ান"))) if get("খতিয়ান") else split_row(row)[0],
+        "owner": get("মালিক"), "first_dag": number_of(re.sub(r",?\.\.\..*$", "", first_dag).split(",")[0]) if first_dag else "",
+        "more_dags": "..." in first_dag or "," in first_dag, "area": get("পরিমাণ", "জমি", "আয়তন"),
+        "survey": get("সার্ভে"), "fields": raw,
     }
 
 
+def by_dag(site, district: str, upazila: str, survey: str, mouza: str, dag: str, record: str = "mutation", around: int = 0,
+           preview: bool = False, limit: int = 25, **kw) -> dict:
+    """Every khatian the site lists for a dag (and, with around=N, the N dags each side): the 'dag ladder'."""
+    d = number_of(dag)
+    if not re.fullmatch(r"[0-9]+", d or ""):
+        raise Stop(f"The dag number should be digits, like 19064 (got '{dag}').")
+    around = max(0, min(int(around or 0), 5))
+    picked = place(site, district, upazila, survey, mouza, record, **kw)
+    dags = []
+    for n in range(int(d) - around, int(d) + around + 1):
+        if n <= 0:
+            continue
+        rows = site.search_dag(str(n).translate(BN_DIGITS))
+        khatians = []
+        for r in rows[:limit]:
+            num, owner = split_row(r)
+            k = {"khatian": num or "", "owner": owner, "kind": kind_of(owner), "more_owners": more_owners(owner)}
+            if preview and hasattr(site, "preview") and len(khatians) < 3:
+                pv = read_preview(site, r)
+                k["preview"] = pv
+                # the free preview names only the khatian's FIRST dag; the dag search is what ties it to this dag
+                k["first_dag_differs"] = bool(pv.get("first_dag")) and pv["first_dag"] != str(n)
+            khatians.append(k)
+        kinds = {k["kind"] for k in khatians}
+        dags.append({
+            "dag": str(n), "count": len(rows), "shown": len(khatians), "khatians": khatians,
+            "only_developer": bool(khatians) and kinds == {"company"},
+            "government": "government" in kinds,
+        })
+    return {"ok": True, "mode": "dag", "record": picked["record"], "district": picked["district"], "upazila": picked["upazila"],
+            "survey": picked["survey"], "mouza": picked["mouza"], "dag": d, "around": around, "dags": dags, "site": SITE}
+
+
 class Browser:
-    """The real site, in its own headless Chromium profile. Only reads and the site's own search box."""
+    """The real site, in its own headless Chromium profile. Only reads, the site's lists and its search boxes."""
 
     def __init__(self, profile: str, shot: str = ""):
         from playwright.sync_api import sync_playwright  # imported here so the tests run without Playwright
         self._pw = sync_playwright().start()
-        self.ctx = self._pw.chromium.launch_persistent_context(profile, headless=True, locale="bn-BD", viewport={"width": 1366, "height": 900})
+        self.ctx = self._pw.chromium.launch_persistent_context(profile, headless=True, locale="bn-BD", viewport={"width": 1400, "height": 900})
         self.page = self.ctx.new_page()
         self.shot = shot
 
@@ -182,6 +394,11 @@ class Browser:
 
     def open(self):
         self.page.goto(SITE, wait_until="domcontentloaded", timeout=60000)
+        self._column(DIVISION).locator("li").first.wait_for(timeout=30000)
+
+    def tab(self, name):
+        self.page.get_by_text(name, exact=True).first.click()
+        time.sleep(1.0)
         self._column(DIVISION).locator("li").first.wait_for(timeout=30000)
 
     def _column(self, label):
@@ -198,22 +415,26 @@ class Browser:
         return []
 
     def choose(self, label, text):
-        # one click on the list item: the same as a person choosing it (never a double-click)
+        # one click on the list item: the same as a person choosing it
         self._column(label).locator("li").filter(has_text=text).first.click()
         time.sleep(0.6)
 
-    def search_khatian(self, number):
-        box = self.page.get_by_placeholder("খতিয়ান নং")
-        box.fill(number)
-        self.page.get_by_role("button", name="খুজুন").click()
+    def _rows(self, wait=25.0):
         col = self._column(KHATIANS)
-        end = time.time() + 25
+        end = time.time() + wait
         rows = []
         while time.time() < end:
             rows = [t.strip() for t in col.locator("li").all_inner_texts() if t.strip()]
             if rows:
                 break
             time.sleep(0.5)
+        return rows
+
+    def search_khatian(self, number):
+        box = self.page.get_by_placeholder("খতিয়ান নং")
+        box.fill(number)
+        self.page.get_by_role("button", name="খুজুন").first.click()
+        rows = self._rows()
         if self.shot:
             try:
                 self.page.locator(f"xpath=//*[normalize-space(text())='{KHATIANS}']/ancestor::*[4]").first.screenshot(path=self.shot)
@@ -221,16 +442,52 @@ class Browser:
                 pass
         return rows
 
+    def search_dag(self, number):
+        # "অধিকতর অনুসন্ধান" opens the owner/dag form; after a result the same button reopens it
+        self.page.get_by_role("button", name="অধিকতর অনুসন্ধান", exact=True).first.click()
+        time.sleep(0.6)
+        box = self.page.get_by_role("textbox", name="দাগ নংঃ")
+        box.fill(number)
+        box.locator("xpath=ancestor::*[2]").get_by_role("button", name="খুজুন").first.click()
+        time.sleep(1.0)
+        return self._rows()
 
-def main(argv=None):
+    def preview(self, row):
+        """Double-click opens the free preview. Read its label: value lines, then close it with its back arrow.
+        The two buttons in NEVER_PRESS are only read, never clicked."""
+        self._column(KHATIANS).locator("li").filter(has_text=row).first.dblclick()
+        head = self.page.get_by_text(re.compile(r"^খতিয়ান নং - ")).first
+        head.wait_for(timeout=20000)
+        box = head.locator("xpath=..")
+        fields = {"খতিয়ান নং": head.inner_text().split("-", 1)[-1].strip()}
+        for line in box.locator("xpath=./*[count(*)=3]").all():
+            parts = [p.strip() for p in line.locator("xpath=./*").all_inner_texts()]
+            if len(parts) == 3 and parts[1] == ":":
+                fields[parts[0]] = parts[2] or (line.locator("xpath=./*[3]").get_attribute("title") or "")
+        box.locator("xpath=preceding-sibling::*[1]").first.click()  # the back arrow
+        time.sleep(0.8)
+        return fields
+
+
+def main(argv=None, make_browser=None):
+    """make_browser(profile, shot) -> a site; the tests pass a fake one to run the whole program."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for a in ("district", "upazila", "survey", "mouza", "khatian"):
-        ap.add_argument(f"--{a}", required=True)
+    for a in ("district", "upazila", "mouza"):
+        ap.add_argument(f"--{a}", default="")
+    ap.add_argument("--survey", default="")
+    ap.add_argument("--record", default="survey", help="survey or mutation (namjari)")
+    ap.add_argument("--khatian", default="")
+    ap.add_argument("--dag", default="")
+    ap.add_argument("--around", type=int, default=0, help="also the N dags each side of --dag (at most 5)")
+    ap.add_argument("--preview", action="store_true", help="open the site's free preview of what is found")
     ap.add_argument("--profile", default=os.path.expanduser("~/.zerobrain/land-browser"))
     ap.add_argument("--shot", default="")
     a = ap.parse_args(argv)
+    if not a.khatian and not a.dag:
+        print(json.dumps({"ok": False, "error": "Send a khatian number or a dag number."}))
+        return 0
     try:
-        b = Browser(a.profile, a.shot)
+        b = (make_browser or Browser)(a.profile, a.shot)
     except ImportError:
         print(json.dumps({"ok": False, "setup": True, "error": "Playwright is not installed on this laptop."}))
         return 0
@@ -238,7 +495,10 @@ def main(argv=None):
         print(json.dumps({"ok": False, "setup": True, "error": f"The lookup browser would not start: {str(e).splitlines()[0][:200]}"}))
         return 0
     try:
-        out = lookup(b, a.district, a.upazila, a.survey, a.mouza, a.khatian)
+        if a.dag:
+            out = by_dag(b, a.district, a.upazila, a.survey, a.mouza, a.dag, a.record, a.around, a.preview)
+        else:
+            out = lookup(b, a.district, a.upazila, a.survey, a.mouza, a.khatian, a.record, a.preview)
         if a.shot and os.path.exists(a.shot):
             out["screenshot"] = a.shot
     except Stop as e:
