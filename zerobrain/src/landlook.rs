@@ -320,12 +320,33 @@ pub fn command_line(a: &Ask) -> Vec<String> {
     v
 }
 
+/// At most this many site lookups an hour, one at a time, so ZeroBrain is a polite visitor to a government site.
+pub const PER_HOUR: usize = 30;
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static RECENT: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+
+/// Room for one more lookup this hour? Counts it if so.
+fn take_slot(now: std::time::Instant, recent: &mut Vec<std::time::Instant>) -> bool {
+    recent.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(3600));
+    if recent.len() >= PER_HOUR {
+        return false;
+    }
+    recent.push(now);
+    true
+}
+
 /// Run one lookup (at most 2 minutes, 4 for a dag ladder) and word the answer.
 pub async fn run(arg: &str) -> String {
     let a = match parse(arg) {
         Ok(a) => a,
         Err(e) => return e,
     };
+    let Ok(_turn) = ONE_AT_A_TIME.try_lock() else {
+        return "⏳ Another land lookup is running. Send this one again when it answers.".into();
+    };
+    if !take_slot(std::time::Instant::now(), &mut RECENT.lock().unwrap()) {
+        return format!("⏳ That's {PER_HOUR} land lookups this hour, which is my limit for the government site. Send it again in a while.");
+    }
     let argv = command_line(&a);
     let mut cmd = tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
@@ -382,6 +403,17 @@ mod tests {
         let b = parse("united city নামজারি mouza বড় কাঠালদিয়া dag ১৯০৬৪ around 9 preview").unwrap();
         assert_eq!((b.mouza.as_str(), b.dag.as_str(), b.around, b.preview, b.record), ("বড় কাঠালদিয়া", "১৯০৬৪", 5, true, Record::Mutation));
         assert!(command_line(&b).join(" ").ends_with("--record mutation --around 5 --preview"));
+    }
+
+    #[test]
+    fn s10_at_most_30_lookups_an_hour() {
+        let now = std::time::Instant::now();
+        let mut recent = Vec::new();
+        for _ in 0..PER_HOUR {
+            assert!(take_slot(now, &mut recent));
+        }
+        assert!(!take_slot(now, &mut recent));
+        assert!(take_slot(now + std::time::Duration::from_secs(3601), &mut recent), "an hour later there is room again");
     }
 
     #[test]

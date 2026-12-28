@@ -212,6 +212,22 @@ def more_owners(owner: str) -> bool:
     return owner.rstrip().endswith(",...") or owner.rstrip().endswith("...") or " গং" in owner or owner.rstrip().endswith("গং")
 
 
+# Pages and calls this program must never reach: the cart, checkout, payment, sign-in, sign-up and applications.
+# The browser refuses any request whose address has one of these, so a stray click can't order or sign in.
+BLOCKED_WORDS = ("cart", "checkout", "payment", "pay/", "ekpay", "sslcommerz", "login", "signin", "sign-in", "register",
+                 "signup", "otp", "application/apply", "apply", "order")
+# A pause between two searches on the site, so a dag ladder doesn't hammer a government server
+PAUSE_SECONDS = 1.5
+
+
+def blocked_url(url: str) -> bool:
+    u = url.lower().split("?")[0]
+    if "dlrms.land.gov.bd" not in u and "land.gov.bd" in u:
+        return True  # other land.gov.bd portals (citizen sign-in, payment) are never needed
+    # whole words only, so a script named "footprint.js" isn't taken for "otp"
+    return any(re.search(rf"(?<![a-z]){re.escape(w.rstrip('/'))}(?![a-z])", u) for w in BLOCKED_WORDS)
+
+
 class Stop(Exception):
     """A step that can't go on: the message says which and what to do."""
 
@@ -383,6 +399,8 @@ class Browser:
         from playwright.sync_api import sync_playwright  # imported here so the tests run without Playwright
         self._pw = sync_playwright().start()
         self.ctx = self._pw.chromium.launch_persistent_context(profile, headless=True, locale="bn-BD", viewport={"width": 1400, "height": 900})
+        # guardrail: no request to a cart, payment, sign-in or application page ever leaves this browser
+        self.ctx.route("**/*", lambda route: route.abort() if blocked_url(route.request.url) else route.continue_())
         self.page = self.ctx.new_page()
         self.shot = shot
 
@@ -443,6 +461,7 @@ class Browser:
         return rows
 
     def search_dag(self, number):
+        time.sleep(PAUSE_SECONDS)
         # "অধিকতর অনুসন্ধান" opens the owner/dag form; after a result the same button reopens it
         self.page.get_by_role("button", name="অধিকতর অনুসন্ধান", exact=True).first.click()
         time.sleep(0.6)
@@ -455,7 +474,11 @@ class Browser:
     def preview(self, row):
         """Double-click opens the free preview. Read its label: value lines, then close it with its back arrow.
         The two buttons in NEVER_PRESS are only read, never clicked."""
-        self._column(KHATIANS).locator("li").filter(has_text=row).first.dblclick()
+        target = self._column(KHATIANS).locator("li").filter(has_text=row).first
+        if any(w in (target.inner_text() or "") for w in NEVER_PRESS):
+            return {"pressed": True}
+        time.sleep(PAUSE_SECONDS)
+        target.dblclick()
         head = self.page.get_by_text(re.compile(r"^খতিয়ান নং - ")).first
         head.wait_for(timeout=20000)
         box = head.locator("xpath=..")

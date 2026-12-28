@@ -283,3 +283,18 @@ def test_s16_kinds():
     assert L.kind_of("মেসার্স ইষ্ট ওয়েষ্ট প্রপার্টি ডেভেলপমেন্ট (প্রাঃ) লিমিটেড") == "company"
     assert L.kind_of("বাংলাদেশ সরকার পক্ষে সড়ক ও জনপথ বিভাগ") == "government"
     assert L.kind_of("পরীক্ষা মালিক এক") == "person"
+
+
+# 17. Guardrails: the browser refuses cart, payment, sign-in and application pages, and keeps the lookup pages
+@pytest.mark.parametrize("url", ["https://dlrms.land.gov.bd/cart", "https://dlrms.land.gov.bd/checkout/step1",
+                                 "https://dlrms.land.gov.bd/login", "https://portal-citizen.land.gov.bd/nagorik-corner",
+                                 "https://securepay.sslcommerz.com/gwprocess", "https://dlrms.land.gov.bd/application/apply"])
+def test_s17_blocked_pages(url):
+    assert L.blocked_url(url), url
+
+
+@pytest.mark.parametrize("url", ["https://dlrms.land.gov.bd/", "https://dlrms.land.gov.bd/api/v1/mouza-list?upazila=1",
+                                 "https://dlrms.land.gov.bd/assets/app.js", "https://dlrms.land.gov.bd/js/footprint.js",
+                                 "https://dlrms.land.gov.bd/application/track"])
+def test_s17b_lookup_pages_are_allowed(url):
+    assert not L.blocked_url(url), url
