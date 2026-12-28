@@ -29,6 +29,10 @@ pub struct Ask {
     pub known: Vec<Known>,
     /// which way plot numbers rise along the row ("rise east")
     pub rise: String,
+    /// the block or sector the plot is in ("block K", "sector 1")
+    pub block: String,
+    /// dags he read off the developer's layout plan, where the plan draws dag lines ("plan dag 19058")
+    pub plan_dags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,7 +45,7 @@ pub struct Known {
 
 const DIRS: [&str; 4] = ["north", "south", "east", "west"];
 
-pub const USAGE: &str = "To find a plot, send these in one message (I ask for anything missing):\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east\n\n• the project (or district and upazila), the plot size in katha and the mouza\n• the plot number, its road, and which side faces it (two sides for a corner)\n• one deed plot in the same sector: its number, its dags, and the side its road is on\n• which way plot numbers rise (from that deed's neighbours)\n• a map pin inside the project, if you have one\n\nNo plot number? Send one deed dag and which end instead: dag 19066 far from Karim\n\nI read the free DLRMS records only. Proof of a dag still needs the developer's layout, the mouza map or the Tk 120 copy.";
+pub const USAGE: &str = "To find a plot, send these in one message (I ask for anything missing):\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east\n\n• the project (or district and upazila), the plot size in katha and the mouza\n• the plot number, its road, and which side faces it (two sides for a corner)\n• one deed plot in the same sector: its number, its dags, and the side its road is on\n• which way plot numbers rise (from that deed's neighbours)\n• the block or sector, if the project has them (block K, sector 1)\n• the developer's layout plan as a full PDF, if you have one: where it draws dag lines, read the dag off it and add plan dag 19058. The plan beats every estimate; only what it draws counts, not its summary text\n• a map pin inside the project, if you have one\n\nNo plot number? Send one deed dag and which end instead: dag 19066 far from Karim\n\nI read the free DLRMS records only. Proof of a dag still needs the developer's layout, the mouza map or the Tk 120 copy.";
 
 fn is_num(w: &str) -> bool {
     !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || ('০'..='৯').contains(&c))
@@ -70,7 +74,7 @@ pub fn parse(arg: &str) -> Ask {
         }
     }
     let words: Vec<&str> = text.split_whitespace().filter(|w| *w != ",").collect();
-    let keys = ["district", "upazila", "thana", "mouza", "mauza", "dag", "dags", "size", "far", "not", "end", "pin", "corner", "katha", "plot", "road", "face", "faces", "facing", "known", "rise", "rises", "depth"];
+    let keys = ["district", "upazila", "thana", "mouza", "mauza", "dag", "dags", "size", "far", "not", "end", "pin", "corner", "katha", "plot", "road", "face", "faces", "facing", "known", "rise", "rises", "depth", "block", "sector", "plan"];
     let mut i = 0;
     let mut loose = Vec::new();
     while i < words.len() {
@@ -146,6 +150,22 @@ pub fn parse(arg: &str) -> Ask {
                         _ => "any",
                     }
                     .into();
+                }
+            }
+            "block" | "sector" => {
+                if let Some(x) = words.get(j) {
+                    a.block = format!("{} {}", if w == "sector" { "sector" } else { "block" }, x.trim_end_matches(','));
+                    j += 1;
+                }
+            }
+            "plan" => {
+                // plan dag 19058 19059: dags read off the layout plan's own dag lines
+                if words.get(j).map(|x| x.to_lowercase()).is_some_and(|x| x == "dag" || x == "dags") {
+                    j += 1;
+                }
+                while let Some(d) = words.get(j).filter(|d| is_num(d)) {
+                    a.plan_dags.push(d.to_string());
+                    j += 1;
                 }
             }
             "plot" => {
@@ -262,11 +282,14 @@ pub fn missing(a: &Ask) -> Vec<&'static str> {
     if a.district.is_empty() && a.upazila.is_empty() {
         m.push("the project, or the district and upazila");
     }
-    if a.size_katha.is_none() {
+    if a.size_katha.is_none() && a.plan_dags.is_empty() {
         m.push("the plot size in katha (size 10 katha)");
     }
     if a.mouza.trim().is_empty() {
         m.push("the mouza from the deed's schedule (mouza Boro Kathaldia)");
+    }
+    if !a.plan_dags.is_empty() {
+        return m; // the plan's dags settle it: only the place and the mouza are needed
     }
     if a.plot.is_empty() && a.dags.is_empty() {
         m.push("the plot number if you know it, with one deed plot in the same sector (plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113); if not, one dag from a deed in the same block (dag 19066)");
@@ -297,6 +320,12 @@ pub fn to_json(a: &Ask) -> Value {
     if let Some((lat, lon)) = a.pin {
         v["pin"] = json!([lat, lon]);
     }
+    if !a.plan_dags.is_empty() {
+        v["plan_dags"] = json!(a.plan_dags);
+    }
+    if !a.block.is_empty() {
+        v["block"] = json!(a.block);
+    }
     if !a.plot.is_empty() {
         v["plot"] = json!(a.plot);
         v["road"] = json!(a.road);
@@ -322,14 +351,16 @@ pub fn answer(a: &Ask, v: &Value) -> String {
     }
     let cands: Vec<String> = v.get("candidates").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("dag").and_then(Value::as_str).map(String::from)).collect();
     let size = a.size_katha.map(|k| format!("{k} katha")).unwrap_or_default();
-    let what = if !a.plot.is_empty() {
-        format!("plot {}, {size}, road {}, facing {}", a.plot, a.road, a.faces.join(" and "))
+    let what = if !a.plan_dags.is_empty() {
+        format!("dags from your layout plan{}", if a.plot.is_empty() { String::new() } else { format!(", plot {}", a.plot) })
+    } else if !a.plot.is_empty() {
+        format!("plot {}{}, {size}, road {}, facing {}", a.plot, if a.block.is_empty() { String::new() } else { format!(" ({})", a.block) }, a.road, a.faces.join(" and "))
     } else if a.end == "far" { format!("{size}, far end from {}", if a.not_owners.is_empty() { format!("dags {}", a.not_dags.join(", ")) } else { a.not_owners.join(" ") }) } else { format!("{size} corner") };
     let mut t = format!("🧭 Find a plot: {what}\nMouza {}, {}, {}\n", s("mouza"), s("upazila"), s("district"));
     if cands.is_empty() {
         t.push_str("\nNo dag fits yet: the free records around the deed's dag didn't show a run I could read. Send another dag from a deed in the block.");
     } else {
-        let label = if a.plot.is_empty() { "Most likely dags" } else { "Dags to check first" };
+        let label = if !a.plan_dags.is_empty() { "Dags on the plan" } else if a.plot.is_empty() { "Most likely dags" } else { "Dags to check first" };
         t.push_str(&format!("\n{label}: {} ({} confidence, from the free records only)", cands.join(", "), s("confidence")));
     }
     for r in list("reasons") {
@@ -390,7 +421,7 @@ pub async fn run(arg: &str) -> String {
     let a = parse(arg);
     let m = missing(&a);
     if !m.is_empty() {
-        return format!("To find the plot I still need: {}.\n\nSend it all in one message, like:\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east", m.join("; "));
+        return format!("To find the plot I still need: {}.\n\nSend it all in one message, like:\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east\n\nIf you have the developer's layout plan as a full PDF and it draws dag lines, add the dag you read off it (plan dag 19058): that settles it without any estimate.", m.join("; "));
     }
     let Ok(_turn) = crate::landlook::ONE_AT_A_TIME.try_lock() else {
         return "⏳ A land lookup is running. Send this again when it answers.".into();
@@ -482,6 +513,18 @@ mod tests {
         let a = parse("United City size 10 katha mouza 7 plot 12 road 113 Face: North Face/East cornar plot. known 04 dags 19056 north 113");
         assert_eq!(a.faces, vec!["north".to_string(), "east".to_string()]);
         assert_eq!(a.known.len(), 1);
+    }
+
+    #[test]
+    fn f10_dags_off_the_layout_plan_need_only_the_place() {
+        let a = parse("Bashundhara block K plot 12 road 5 mouza Vatara plan dag 1234 1235");
+        assert_eq!((a.plan_dags.clone(), a.block.as_str()), (vec!["1234".to_string(), "1235".to_string()], "block K"));
+        assert!(missing(&a).is_empty(), "{:?}", missing(&a));
+        assert_eq!(to_json(&a)["plan_dags"][1], "1235");
+        let v = json!({"ok": true, "mouza": "১৫ - ভাটারা", "upazila": "গুলশান রাজস্ব সার্কেল", "district": "ঢাকা", "confidence": "high for the dag (from the plan)",
+            "candidates": [{"dag": "1234"}, {"dag": "1235"}], "reasons": ["Dags 1234, 1235 read from the layout plan you sent: no estimate needed."], "settle": "x", "proof": "y"});
+        let t = answer(&a, &v);
+        assert!(t.starts_with("🧭 Find a plot: dags from your layout plan, plot 12") && t.contains("Dags on the plan: 1234, 1235 (high for the dag"), "{t}");
     }
 
     #[test]

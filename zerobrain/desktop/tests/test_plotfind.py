@@ -311,7 +311,9 @@ def test_p23_plot_12_is_counted_from_plot_04_on_the_same_side():
     out = P.find(s, pask())
     pl = out["placed"]
     assert pl["known_plot"] == "04" and pl["steps"] == 4 and pl["way"] == "east" and pl["corner"]
-    assert 70 <= pl["distance_m"] <= 75 and 17 <= pl["frontage_m"] <= 19
+    # the developer legend size for 10 katha is 72 x 100 ft, so a plot is 22 m wide and 4 plots are about 88 m
+    assert 86 <= pl["distance_m"] <= 90 and 21.5 <= pl["frontage_m"] <= 22.2
+    assert "legend size 72 x 100 ft" in pl["text"]
     assert pl["text"].startswith("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04")
     cands = [int(c["dag"]) for c in out["candidates"]]
     assert cands and all(19044 <= d <= 19062 for d in cands), cands
@@ -358,3 +360,30 @@ def test_p29_odd_and_even_mixed_is_flagged():
 def test_p30_the_far_end_mode_still_works_without_a_plot_number():
     out = P.find(Site(), ask())
     assert out["candidates"][0]["dag"] == "19070" and out["placed"] is None
+
+
+
+# P32-P35. Layout plans and legend sizes (Bashundhara layout plan, 28 Dec)
+@pytest.mark.parametrize("katha,ft", [(10, 72), (5, 50), (4, 45), (3, 36)])
+def test_p32_legend_sizes_are_fixed_inputs(katha, ft):
+    pl = P.place_plot(pask(size_katha=katha, plot="06"))
+    assert abs(pl["frontage_m"] - ft * 0.3048) < 0.06 and f"{ft} x" in pl["text"]
+    assert (ft * {10: 100, 5: 72, 4: 64, 3: 60}[katha]) == katha * 720, "each legend size is exactly its katha"
+
+
+def test_p33_a_size_with_no_legend_or_a_typed_depth_uses_the_depth():
+    assert "deep" in P.place_plot(pask(size_katha=7, plot="06"))["text"]
+    assert "about 40 m deep" in P.place_plot(pask(depth=40, plot="06"))["text"]
+
+
+def test_p34_dags_read_off_the_plan_skip_every_estimate():
+    s = Site()
+    out = P.find(s, ask(dags=[], plan_dags=["19055", "19057"], size_katha="", end="any", not_owners=[]))
+    assert s.searched == [19055, 19057] and [c["dag"] for c in out["candidates"]] == ["19055", "19057"]
+    assert out["confidence"].startswith("high") and out["placed"] is None
+    assert "read from the layout plan" in out["reasons"][0] and "not its summary text" in out["reasons"][0]
+
+
+def test_p35_plan_dags_still_need_the_mouza():
+    with pytest.raises(L.Stop):
+        P.find(Site(), ask(mouza="", plan_dags=["19055"]))

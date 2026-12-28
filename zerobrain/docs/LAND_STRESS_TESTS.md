@@ -75,7 +75,7 @@ Run them: `cd zerobrain/desktop && python3 -m pytest tests/test_plotfind.py` and
 
 Live check from the sandbox on 28 Dec: the United City pin read "no building at the pin in any year 2016-2023",
 an empty frontier area; a pin in the sea at 20.8, 89.0 read "doesn't cover this pin".
-| P23 | Plot 12, road 113, north and east corner, known plot 04 (dags 19056, 19061, 19062, road on its north) and plot 34 across the road | "4 plots east of plot 04, about 72 m"; dags to check near 19044-19062; never 19063-19070 (not even searched), never plot 04's own dags | pytest p23, cargo f05 |
+| P23 | Plot 12, road 113, north and east corner, known plot 04 (dags 19056, 19061, 19062, road on its north) and plot 34 across the road | "4 plots east of plot 04, about 88 m" (72 ft a plot from the legend); dags to check near 19044-19062; never 19063-19070 (not even searched), never plot 04's own dags | pytest p23, cargo f05 |
 | P24 | The family block on the same side | Left out | pytest p24 |
 | P25 | No numbering direction | Says "along the row" and asks which way | pytest p25 |
 | P26 | A lower number (02) | Goes the other way | pytest p26 |
@@ -84,3 +84,7 @@ an empty frontier area; a pin in the sea at 20.8, 89.0 read "doesn't cover this 
 | P29 | Odd and even mixed | Flagged | pytest p29 |
 | P30 | No plot number | The far-end mode still works | pytest p30 |
 | P31 | His own words: "Face: North Face/East cornar plot" | Faces north and east | cargo f08b |
+| P32 | Legend sizes 10, 5, 4 and 3 katha | 72, 50, 45 and 36 ft frontage; each legend size is exactly its katha | pytest p32 |
+| P33 | 7 katha (no legend), or a typed depth | Falls back to the depth | pytest p33 |
+| P34 | Dags read off the layout plan | Only those dags searched; high confidence for the dag; "only what the plan draws counts" | pytest p34, cargo f10 |
+| P35 | Plan dags with no mouza | Asks for the mouza | pytest p35 |

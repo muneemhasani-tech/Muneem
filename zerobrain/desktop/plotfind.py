@@ -204,9 +204,9 @@ def check(ask):
     need = []
     if not (ask.get("mouza") or "").strip():
         need.append("the mouza (from the deed's schedule, তফসিল)")
-    if not ask.get("dags") and ask.get("plot") in (None, ""):
+    if not ask.get("dags") and ask.get("plot") in (None, "") and not ask.get("plan_dags"):
         need.append("at least one dag number from a deed in the same block (city survey dag)")
-    if not ask.get("size_katha"):
+    if not ask.get("size_katha") and not ask.get("plan_dags"):
         need.append("the plot size in katha")
     if ask.get("end") == "far" and not ask.get("not_owners") and not ask.get("not_dags") and ask.get("plot") in (None, ""):
         need.append("the known block it is far from: an owner's name on that block, or its dags")
@@ -216,7 +216,10 @@ def check(ask):
 
 
 OPPOSITE = {"north": "south", "south": "north", "east": "west", "west": "east"}
-DEPTH_M = 37.0  # a typical block depth in these townships (United City, 28 Dec); "depth" in the ask overrides it
+DEPTH_M = 37.0  # used only for a size with no legend entry; "depth" in the ask overrides it
+FT = 0.3048
+# Developer legend sizes, width x depth in feet (Bashundhara layout plan, 28 Dec): fixed inputs, not guesses
+LEGEND_FT = {10: (72, 100), 5: (50, 72), 4: (45, 64), 3: (36, 60)}
 
 
 def _num(x):
@@ -264,15 +267,22 @@ def place_plot(ask):
     else:
         way = None
         where = f"{steps} plot{'s' if steps != 1 else ''} along the row from plot {k['plot']} (send which way the numbers rise to say the side)"
-    depth = float(ask.get("depth") or DEPTH_M)
-    frontage = float(ask["size_katha"]) * L_KATHA_M2 / depth
+    size = float(ask["size_katha"])
+    legend = LEGEND_FT.get(int(size)) if size == int(size) and not ask.get("depth") else None
+    if legend:
+        frontage, depth = legend[0] * FT, legend[1] * FT
+        basis = f"at {round(frontage)} m ({legend[0]} ft) a plot, from the developer's legend size {legend[0]} x {legend[1]} ft"
+    else:
+        depth = float(ask.get("depth") or DEPTH_M)
+        frontage = size * L_KATHA_M2 / depth
+        basis = f"at {round(frontage)} m a plot if the block is about {round(depth)} m deep"
     corner = ""
     if len(faces) > 1:
         corner = f" It is a corner: road {road} on its {main} side and a cross road on its {faces[1]} side."
     dags = sorted(d for d in (_num(x) for x in k.get("dags", [])) if d is not None)
     across_dags = sorted(d for a in across for d in (_num(x) for x in a.get("dags", [])) if d is not None)
     text = (f"Plot {target} is in plot {k['plot']}'s row (road {road} on their {main} side), {where}, about "
-            f"{round(steps * frontage)} m at {round(frontage)} m a plot if the block is about {round(depth)} m deep.{corner}")
+            f"{round(steps * frontage)} m {basis}.{corner}")
     notes = []
     if not parity_ok:
         notes.append(f"Plot numbers usually keep one parity on each side; {kp} and {target} differ, so check the deed's neighbour list.")
@@ -324,7 +334,35 @@ def find_by_plot(site, ask, placed):
     return picked, info, searched, cands, excluded, reasons
 
 
+def find_by_plan(site, ask):
+    """The layout plan shows the dag lines: read those dags' owners and skip every estimate."""
+    plan = [n for n in (_num(x) for x in ask["plan_dags"]) if n is not None][:MAX_SEARCHES]
+    if not plan:
+        raise Stop("The dag numbers from the plan should be digits, like 19058.")
+    picked = L.place(site, ask.get("district", ""), ask.get("upazila", ""), "", ask["mouza"], "mutation", wait=ask.get("_wait", 4.0))
+    info = {}
+    for n in plan:
+        rs = site.search_dag(str(n).translate(L.BN_DIGITS))
+        ks = []
+        for r in rs[:25]:
+            num, owner = L.split_row(r)
+            ks.append({"khatian": num or "", "owner": owner, "kind": L.kind_of(owner), "more_owners": L.more_owners(owner)})
+        kinds = [x["kind"] for x in ks]
+        info[n] = {"dag": str(n), "count": len(rs), "khatians": ks, "developer": "company" in kinds,
+                   "only_developer": bool(ks) and set(kinds) == {"company"}, "government": "government" in kinds}
+    reasons = [f"Dag{'s' if len(plan) > 1 else ''} {', '.join(map(str, plan))} read from the layout plan you sent: no estimate needed. "
+               "Only what the plan itself draws counts, not its summary text."]
+    return picked, info, len(plan), plan, set(), reasons
+
+
 def find(site, ask):
+    if ask.get("plan_dags"):
+        if not (ask.get("mouza") or "").strip():
+            raise Stop("To read the plan's dags I still need: the mouza (from the deed's schedule, তফসিল).")
+        ask.setdefault("size_katha", ask.get("size_katha") or 0)
+        picked, info, searched, ranked, excluded, reasons = find_by_plan(site, ask)
+        return _finish(site, ask, picked, info, searched, ranked, excluded, reasons, [str(n) for n in sorted(info)],
+                       "high for the dag (from the plan)", None)
     if ask.get("plot") not in (None, ""):
         placed = place_plot(ask)
         if not (ask.get("mouza") or "").strip():
@@ -405,7 +443,7 @@ def find(site, ask):
 
 
 def _finish(site, ask, picked, info, searched, ranked, excluded, reasons, run_out, confidence, placed, run=None):
-    size = float(ask["size_katha"])
+    size = float(ask.get("size_katha") or 0)
     end = ask.get("end", "any")
     run = run if run is not None else sorted(info)
     cands = [{"dag": str(n), "developer": info[n]["developer"], "only_developer": info[n]["only_developer"],
@@ -449,7 +487,7 @@ def _finish(site, ask, picked, info, searched, ranked, excluded, reasons, run_ou
         out["maps"] = map_links(ask["pin"])
         # free building signals at the pin (Google Open Buildings 2.5D Temporal, 2016 to mid-2023)
         if ask.get("signals", True):
-            out["buildings"] = OB.safe_signals(ask["pin"][0], ask["pin"][1], size, run=ask.get("_signals_run"))
+            out["buildings"] = OB.safe_signals(ask["pin"][0], ask["pin"][1], size or None, run=ask.get("_signals_run"))
     return out
 
 

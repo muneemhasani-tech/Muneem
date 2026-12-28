@@ -3,11 +3,17 @@
 Which dag(s) a private-project plot most likely sits on, from the least information, with free sources only.
 Taught from MRA's plot-search playbook (United City run, 28 Dec 2026).
 
-With a plot number (the best case, from the 28 Dec ground truth: United City sector 1, road 113, plot 12):
+Best of all, the developer's layout plan (Bashundhara plan, 28 Dec): ask for it up front as a full-resolution PDF.
+Where it draws dag lines, he reads the dag off it ("plan dag 19058") and ZeroBrain only looks up that dag's owners;
+no estimate runs. Only what the plan itself draws counts, never its summary text. The plan's legend sizes are
+fixed inputs: 10 katha = 72 x 100 ft, 5 katha = 50 x 72 ft, 4 katha = 45 x 64 ft, 3 katha = 36 x 60 ft
+(1 katha = 720 sq ft); a guessed block depth is used only for other sizes.
+
+With a plot number (the next best case, from the 28 Dec ground truth: United City sector 1, road 113, plot 12):
 1. A plot's faces name its roads: "north face" means the road is on the plot's north side; two faces = a corner.
 2. A known deed plot with the same road on the same face is in the same row; on the opposite face, across the road.
 3. Plot numbers keep one parity per side and rise one way (read it from the deed's neighbours), so count by twos:
-   04 to 12 is 4 plots east, about 72 m at 18 m a plot for 10 katha on a 37 m deep block.
+   04 to 12 is 4 plots east, about 88 m at 72 ft (22 m) a plot from the 10 katha legend size.
 4. Search dags near the known plot's dags on the same side, nearest first, leaving out the dags across the road,
    the known plot's own dags and the owners he says aren't it.
 
