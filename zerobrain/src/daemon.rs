@@ -409,7 +409,7 @@ impl Daemon {
             "/notes" => return self.reply(crate::meetings::notes_text(&self.cfg.meetings)).await,
             "/landlook" => {
                 if arg.trim().is_empty() {
-                    return self.reply(crate::landlook::USAGE).await;
+                    return self.send_out(&crate::menu::Out { text: "Tap below, then send the place, the mouza and a khatian or dag number.".into(), keyboard: crate::menu::keyboard(vec![vec![("📜 Look up a khatian".into(), "p:landlook".into())]]) }).await;
                 }
                 // RAJUK areas (Nikunja, Uttara, Purbachal...) first: the owner there is RAJUK's lessee
                 if crate::rajuk::is_rajuk(arg) {
@@ -423,7 +423,7 @@ impl Daemon {
             }
             "/plotfind" => {
                 if arg.trim().is_empty() {
-                    return self.reply(crate::plotfind::USAGE).await;
+                    return self.send_out(&crate::menu::Out { text: "Tap below, then send what you know about the plot in one message. I ask for anything missing.".into(), keyboard: crate::menu::keyboard(vec![vec![("🔎 Find a plot".into(), "p:plotfind".into())]]) }).await;
                 }
                 if crate::rajuk::is_rajuk(arg) {
                     self.reply("🔎 That's a RAJUK area, so I'm checking RAJUK's free owner search first.").await;
@@ -460,10 +460,10 @@ impl Daemon {
             Some(Route::Ask) => {
                 let target = triage::strip_code_prefix(text).filter(|s| !s.is_empty());
                 if text.trim() == "/code" || text.starts_with("/code ") && target.is_none() {
-                    return self.reply("Usage: /code <what you want Claude Code to do>").await;
+                    return self.send_out(&crate::menu::Out { text: "What should Claude Code do? Tap below and reply.".into(), keyboard: crate::menu::keyboard(vec![vec![("💻 Ask Claude Code".into(), "p:code".into())]]) }).await;
                 }
                 *self.pending_ask.lock().unwrap() = Some(text.to_string());
-                self.reply("🤔 Not sure who should take this. /here = I answer, /claude = send to Claude Code.").await
+                self.send_out(&crate::menu::Out { text: "🤔 Not sure who should take this. Tap one.".into(), keyboard: crate::menu::keyboard(vec![vec![("I answer it".into(), "/here".into()), ("💻 Send to Claude Code".into(), "/claude".into())]]) }).await
             }
         }
     }

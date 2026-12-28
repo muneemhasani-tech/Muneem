@@ -349,7 +349,7 @@ async fn routing_commands_and_unsure_flow() {
     assert_eq!(*e.llm.chat_calls.lock().unwrap(), 1, "one model call per message");
     assert_eq!(e.bridge.load().unwrap().tasks().count(), 0);
     e.daemon.handle_text("/code").await;
-    assert!(e.notes.all().last().unwrap().contains("Usage"));
+    assert!(e.notes.all().last().unwrap().contains("What should Claude Code do?") && !e.notes.all().last().unwrap().contains("Usage"), "a prompt button, not typed syntax");
     // the agent hands over in the same call: the owner's verbatim text becomes the task
     *e.llm.chat.lock().unwrap() = "DELEGATE_TO_CLAUDE".into();
     e.daemon.handle_text("look into the foo module for me").await;

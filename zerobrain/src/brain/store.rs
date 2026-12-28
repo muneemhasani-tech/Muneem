@@ -680,10 +680,10 @@ impl MemoryStore {
         if slug.is_empty() || slug != slugify(slug) {
             bail!("invalid fact name");
         }
-        let from = self.replaced_dir().join(format!("{slug}.md"));
-        if !from.exists() {
+        let from = [self.replaced_dir(), self.forgotten_dir()].into_iter().map(|d| d.join(format!("{slug}.md"))).find(|p| p.exists());
+        let Some(from) = from else {
             bail!("nothing set aside as '{slug}'");
-        }
+        };
         if self.fact_path(slug).exists() {
             bail!("'{slug}' already exists; /forget it first");
         }
@@ -704,7 +704,7 @@ impl MemoryStore {
         v.into_iter().map(|x| x.1).collect()
     }
 
-    /// Forget one fact without deleting it: it goes where the tidy puts facts (/tidy restore brings it back).
+    /// Forget one fact without deleting it: it is kept in semantic/.forgotten/ (/tidy restore brings it back).
     pub fn put_aside(&self, slug: &str) -> Result<()> {
         let slug = slug.trim();
         if slug.is_empty() || slug != slugify(slug) {
@@ -713,7 +713,15 @@ impl MemoryStore {
         if !self.fact_path(slug).exists() {
             bail!("no fact named '{slug}'");
         }
-        self.set_aside(slug)
+        // its own folder, so the tidy's "set aside" list never offers back what he chose to forget
+        let dir = self.forgotten_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::rename(self.fact_path(slug), dir.join(format!("{slug}.md")))?;
+        Ok(())
+    }
+
+    fn forgotten_dir(&self) -> PathBuf {
+        self.dir("semantic").join(".forgotten")
     }
 
     /// The text of a set-aside fact (for "Bring back" buttons), or None.
@@ -721,7 +729,7 @@ impl MemoryStore {
         if slug.is_empty() || slug != slugify(slug) {
             return None;
         }
-        let t = std::fs::read_to_string(self.replaced_dir().join(format!("{slug}.md"))).ok()?;
+        let t = [self.replaced_dir(), self.forgotten_dir()].into_iter().find_map(|d| std::fs::read_to_string(d.join(format!("{slug}.md"))).ok())?;
         let body = t.split_once("\n\n").map(|(_, b)| b).unwrap_or(&t).trim().to_string();
         (!body.is_empty()).then_some(body)
     }
@@ -978,6 +986,7 @@ mod tests {
         // forget = set aside, so Undo works
         s.put_aside("rahim-old").unwrap();
         assert_eq!(s.list_facts().len(), 1);
+        assert!(s.set_aside_facts().is_empty(), "a forgotten fact is not offered back by the tidy");
         assert_eq!(s.set_aside_text("rahim-old").as_deref(), Some("Rahim lives in Chittagong"));
         assert!(s.put_aside("rahim-old").is_err() && s.put_aside("../x").is_err());
         s.restore("rahim-old").unwrap();

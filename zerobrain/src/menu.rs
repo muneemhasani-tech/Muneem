@@ -119,7 +119,7 @@ fn routine_line(s: &Skill, st: &SkillState, now: DateTime<Utc>) -> String {
     }
     let Some(sc) = &s.meta.schedule else { return format!("• {name}: when you ask") };
     if !st.is_enabled(&s.meta.name) {
-        let why = if s.meta.kind == "claude" { " here (it runs as a Claude scheduled task)" } else { "" };
+        let why = if s.meta.kind == "claude" { " on the laptop" } else { "" };
         return format!("• {name}: off{why}");
     }
     let today = sc.local(now).date();
@@ -398,7 +398,7 @@ pub fn memory_page(facts: &[Fact], v: &Ventures, page: usize, disagree: &[Disagr
         forget.push(b(format!("Forget {}", i + 1), format!("/forget {}", f.slug)));
     }
     s.push_str("\nTo forget a note, tap Forget and its number.");
-    rows.extend(rows_of(forget, 5));
+    rows.extend(rows_of(forget, 3));
     let mut nav = Vec::new();
     if p > 1 {
         nav.push(b("‹ Back", format!("/memory {}", p - 1)));

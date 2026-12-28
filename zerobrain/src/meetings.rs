@@ -946,7 +946,8 @@ pub const RECORDING_LINE_BN: &str = "একটা কথা: ঠিকমতো 
 /// /recording: the line to tell the other people before recording (many places require it).
 /// The /meetings list: recent notes and failed ones.
 pub fn meetings_list_text(c: &MeetingsConfig) -> String {
-    meetings_list_out(c).text
+    // the cloud's copy has no buttons
+    meetings_list_out(c).text.replace("\n\nTap Notes and a number for the full notes.", "")
 }
 
 fn items(n: usize) -> String {

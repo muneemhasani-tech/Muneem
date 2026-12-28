@@ -491,7 +491,7 @@ async fn menu_skills_and_schedules_agree_and_skills_has_run_buttons() {
     e.daemon.handle_text("/skills").await;
     let s = plain(&e, "/skills");
     assert!(s.contains("• Written posts: on, next ") && s.contains("(hasn't run yet)"), "{s}");
-    assert!(s.contains("Property scout: off here (it runs as a Claude scheduled task)"), "{s}");
+    assert!(s.contains("Property scout: off on the laptop"), "{s}");
     assert!(!s.contains("for X") && !s.contains("UTC") && !s.contains("[native"), "no descriptions, offsets or kinds: {s}");
     let b = check_buttons(&e, "/skills");
     let data: Vec<&str> = b.iter().map(|x| x.1.as_str()).collect();

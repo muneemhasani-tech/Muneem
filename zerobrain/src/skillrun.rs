@@ -183,7 +183,7 @@ impl Daemon {
     pub async fn run_skill_and_reply(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) {
         let msgs = match self.run_skill_replies(name, args, from_phrase).await {
             Ok(m) => m,
-            Err(e) => plain![format!("❌ {name}: {e}")],
+            Err(e) => plain![format!("❌ {} didn't work: {e}", crate::menu::routine_name(name))],
         };
         for m in &msgs {
             self.say_reply(m).await;
