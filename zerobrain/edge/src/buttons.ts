@@ -102,7 +102,7 @@ export const PROPERTY_KEYBOARD = kb([
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind" | "landlook" | "plotfind";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -130,6 +130,11 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   postcaption: { text: "Type the caption for your post. Reply here.", command: "/tap w:cap", placeholder: "BUYING COSTS. RATED BY SURPRISE." },
   postidea: { text: "Type your idea, or paste the script. I'll write a caption for each platform in MRA's voice. Reply here.", command: "/tap w:idea", placeholder: "Stamp duty, registration and mutation: the costs buyers forget" },
   captions: { text: "Paste the script or the idea. I'll write captions for Facebook, Instagram, Threads, YouTube and TikTok in MRA's voice. Reply here.", command: "/captions", placeholder: "Stamp duty, registration and mutation: the costs buyers forget" },
+  design: { text: "What is the post about? Reply here, with any facts it must use. I'll make it in MRA's design. For swipe slides, say carousel and how many, for example: carousel, 5 slides", command: "/skill mra-visual-posts make auto", placeholder: "why buyers should check the khatian first" },
+  plotfind: { text: "Send these in one message: the project, the plot size in katha and the plot's own mouza from its own deed (or mouza unknown); the plot number, its block and road, and which side faces it (two sides for a corner); if the developer's layout plan draws dag lines, the dag you read off it (plan dag 19058); one deed plot in the same sector with its dags, the side its road is on, and its own mouza if it differs (in Boro Kathaldia); which way plot numbers rise; and a map pin if you have one. For example: United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east", command: "/plotfind", placeholder: "United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east" },
+  landlook: { text: "Send the place, the mouza and a khatian or dag number. For example: United City mutation mouza Boro Kathaldia dag 19064, or Narayanganj Araihazar RS mouza 9 khatian 5", command: "/landlook", placeholder: "United City mutation mouza Boro Kathaldia dag 19064" },
+  libfind: { text: "What should the free photos show? A few words.", command: "/skill mra-visual-posts library find", placeholder: "dhaka apartment balcony" },
+  designedit: { text: "What should change in the design? Reply here, one change at a time.", command: "/skill mra-visual-posts edit last", placeholder: "make the headline shorter" },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;

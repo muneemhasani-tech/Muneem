@@ -730,3 +730,124 @@ fn the_repair_prompt_names_the_openings_already_taken() {
     assert!(notes.contains("X already has 2 posts opening with a price"), "{notes}");
     assert_eq!(opening_notes(&[(&rules.platforms[0], 1usize)], &BTreeMap::new()), "");
 }
+
+// ---------- designs drawn by ZeroBrain (28 Dec 2026) ----------
+
+fn carousel_json() -> String {
+    serde_json::json!({
+        "eyebrow": "Before you buy",
+        "headline": "5 papers to check before buying a flat",
+        "gold": "5 papers",
+        "body": "",
+        "slides": [
+            {"headline": "The land deed", "gold": "deed", "body": "The developer must own the land, or have a registered deal with the landowner."},
+            {"headline": "The approved building plan", "gold": "approved", "body": "RAJUK or the city must approve the plan. Count the floors and match them with the plan."},
+            {"headline": "The khatian — up to date", "gold": "khatian", "body": "It shows the owner on government record. The name must match the deed."},
+            {"headline": "Mutation papers", "gold": "Mutation", "body": "They show the land was moved into the seller's name with the land office."},
+            {"headline": "Your sale agreement", "gold": "agreement", "body": "It must name the flat, the price, the handover date and what happens if the date is missed."}
+        ],
+        "end": {"headline": "Not sure about a paper?", "gold": "paper", "body": "Send us the project name and we will tell you what to ask for."},
+        "caption": "Five papers protect your money when you buy a flat in Dhaka.\nSave this for your next site visit.\nQuestions? Message MRA or visit mrarealestatebd.com"
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn designs_are_written_checked_drawn_changed_and_handed_over() {
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-visual-posts").unwrap().clone();
+    let roots: Vec<PathBuf> = vec![];
+    let changed = carousel_json().replace("5 papers to check before buying a flat", "5 papers to check before you buy");
+    let llm = Scripted::new(vec![carousel_json(), changed], &carousel_json());
+    let ctx = visual::Ctx { skill: &skill, llm: &*llm, today: day("2026-12-28"), roots: &roots };
+    let (files, text, kb) = match visual::run(&ctx, "make auto carousel, 5 slides: papers to check before buying a flat").await.unwrap() {
+        visual::Out::Designs { files, text, keyboard } => (files, text, keyboard),
+        _ => panic!("expected designs"),
+    };
+    assert_eq!(files.len(), 7, "cover, 5 slides, end");
+    assert!(files.iter().all(|f| std::fs::read(f).unwrap()[..2] == [0xff, 0xd8]));
+    assert!(text.starts_with("🖼 Design 1228-1: a carousel of 7 slides, no photos"), "{text}");
+    assert!(text.contains("Check 5: it is not in what you gave me.") == false, "the 5 is in his topic: {text}");
+    assert!(text.contains("each post still waits for your ✅ Approve"));
+    assert_eq!(kb["inline_keyboard"][0][0]["callback_data"], "/skill mra-visual-posts use 1228-1");
+    assert_eq!(kb["inline_keyboard"][1][0]["callback_data"], "p:designedit");
+    let saved = zerobrain::skills::design::load_draft(&skill.dir, "last").unwrap();
+    assert_eq!(saved.copy.slides[2].headline, "The khatian, up to date", "code takes the dash out");
+    // a change keeps the design number and is remembered for the next design
+    match visual::run(&ctx, "edit last make the headline shorter").await.unwrap() {
+        visual::Out::Designs { text, .. } => assert!(text.starts_with("🖼 Design 1228-1:") && text.contains("Changed: make the headline shorter"), "{text}"),
+        _ => panic!("expected designs"),
+    }
+    assert!(std::fs::read_to_string(skill.dir.join("design_lessons.md")).unwrap().contains("make the headline shorter"));
+    match visual::run(&ctx, "use 1228-1").await.unwrap() {
+        visual::Out::Upload { id, files, caption } => {
+            assert_eq!((id.as_str(), files.len()), ("1228-1", 7));
+            assert!(caption.starts_with("Five papers protect your money"));
+        }
+        _ => panic!("expected the hand-over"),
+    }
+    // pictures for a person to look at (kept only when asked)
+    if let Ok(dir) = std::env::var("ZB_DESIGN_OUT") {
+        for f in &files {
+            std::fs::copy(f, Path::new(&dir).join(f.file_name().unwrap())).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_design_that_breaks_a_rule_is_never_shown() {
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-visual-posts").unwrap().clone();
+    let roots: Vec<PathBuf> = vec![];
+    let bad = serde_json::json!({"headline": "Call us now", "body": "Ring 01712 345678 for prices.", "caption": ""}).to_string();
+    let llm = Scripted::new(vec![bad.clone(), bad], "{}");
+    let ctx = visual::Ctx { skill: &skill, llm: &*llm, today: day("2026-12-28"), roots: &roots };
+    let e = visual::run(&ctx, "make static our phone line").await.err().unwrap().to_string();
+    assert!(e.contains("phone number"), "{e}");
+    assert_eq!(*llm.calls.lock().unwrap(), 2, "one automatic fix round, then it stops");
+}
+
+#[tokio::test]
+async fn library_photos_go_on_the_pages_whose_words_match_and_free_photos_keep_their_credit() {
+    use zerobrain::skills::library::{Img, Library, Source};
+    let (_d, reg) = installed();
+    let skill = reg.get("mra-visual-posts").unwrap().clone();
+    let roots: Vec<PathBuf> = vec![];
+    let photo = |shade: u8| Img { w: 400, h: 500, rgb: vec![shade; 400 * 500 * 3] }.jpeg(85).unwrap();
+    let mut lib = Library::open(&skill.dir);
+    let own = lib.add(&photo(90), Source::Own, "own", "", "", vec!["land".into(), "deed".into()], "2026-12-28").unwrap();
+    let stock = lib.add(&photo(200), Source::Stock, "CC BY 4.0", "Jane Roe, CC BY 4.0", "https://example.org/p/1", vec!["building".into(), "plan".into()], "2026-12-28").unwrap();
+    let llm = Scripted::new(vec![carousel_json()], &carousel_json());
+    let ctx = visual::Ctx { skill: &skill, llm: &*llm, today: day("2026-12-28"), roots: &roots };
+    let text = match visual::run(&ctx, "make auto carousel, 5 slides: papers to check before buying a flat").await.unwrap() {
+        visual::Out::Designs { text, .. } => text,
+        _ => panic!("expected designs"),
+    };
+    assert!(text.contains("2 photos from your library"), "{text}");
+    let d = zerobrain::skills::design::load_draft(&skill.dir, "last").unwrap();
+    // cover, deed, approved plan, khatian, mutation, agreement, end
+    assert_eq!(d.pics[1], Some(own.id), "the land deed slide gets his deed photo");
+    assert_eq!(d.pics[2], Some(stock.id), "the building plan slide gets the free photo");
+    assert_eq!(d.pics[6], None, "the end slide stays calm");
+    assert!(d.copy.caption.ends_with("Photos: Jane Roe, CC BY 4.0"), "{}", d.copy.caption);
+    match visual::run(&ctx, "use last").await.unwrap() {
+        visual::Out::Upload { caption, .. } => assert!(caption.contains("Jane Roe")),
+        _ => panic!("expected the hand-over"),
+    }
+    let lib = Library::open(&skill.dir);
+    assert!(lib.pics().iter().all(|p| p.used == 1), "both are marked used");
+    // the library's own buttons and words
+    match visual::run(&ctx, "library").await.unwrap() {
+        visual::Out::Designs { files, text, keyboard } => {
+            assert!(files.is_empty() && text.contains("caption: library"), "{text}");
+            assert_eq!(keyboard["inline_keyboard"][0][0]["callback_data"], "p:libfind");
+        }
+        _ => panic!("expected the library screen"),
+    }
+    assert!(matches!(visual::run(&ctx, "library find dhaka balcony").await.unwrap(), visual::Out::Search { words } if words == "dhaka balcony"));
+    match visual::run(&ctx, &format!("library forget {}", own.id)).await.unwrap() {
+        visual::Out::Messages(m) => assert!(m[0].contains("out of the library")),
+        _ => panic!(),
+    }
+    assert_eq!(Library::open(&skill.dir).pics().len(), 1);
+}
