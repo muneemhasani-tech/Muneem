@@ -8,15 +8,15 @@ import pytest
 
 import landlookup as L
 
-DHAKA_CIRCLES = ["মিরপুর রাজস্ব সার্কেল", "কোতয়ালী রাজস্ব সার্কেল", "ক্যান্টনমেন্ট রাজস্ব সার্কেল", "গুলশান রাজস্ব সার্কেল",
+DHAKA_CIRCLES = ["মিরপুর রাজস্ব সার্কেল", "কোতয়ালী রাজস্ব সার্কেল", "ক্যান্টনমেন্ট রাজস্ব সার্কেল", "গুলশান রাজস্ব সার্কেল",
                  "ডেমরা রাজস্ব সার্কেল", "তেজগাঁও রাজস্ব সার্কেল", "ধানমন্ডি রাজস্ব সার্কেল", "মতিঝিল রাজস্ব সার্কেল",
                  "মোহাম্মদপুর রাজস্ব সার্কেল", "রমনা রাজস্ব সার্কেল", "লালবাগ রাজস্ব সার্কেল", "আমিন বাজার রাজস্ব সার্কেল",
-                 "আশুলিয়া রাজস্ব সার্কেল", "কেরানীগঞ্জ দক্ষিন রাজস্ব সার্কেল", "ধামরাই", "দোহার", "কেরানীগঞ্জ", "নবাবগঞ্জ", "সাভার"]
-GULSHAN_MOUZAS = ["২ - তালনা", "৩ - ঢেলনা", "৪ - মস্তুল", "৫ - পাতিরা", "৬ - ডুমনী", "৭ - বড় কাঠালদিয়া", "১৫ - ভাটারা",
-                  "১৬ - সামাইর", "১৭ - গুলশান আ/এ", "১৮ - করাইল", "২০ - বনানী আ/এ", "২১ - উজানপুর", "২২ - নয়াখোলা",
-                  "২৩ - নির্ন্নী", "২৪ - নির্ন্নীচক", "২৫ - গোবিন্দপুর", "২৬ - চামুরখান", "২৭ - আমাইয়া", "২৯ - পলাশিয়া",
-                  "৩০ - ছোট পলাশিয়া", "৩১ - স্নানঘাটা", "৩২ - ভাটুরিয়া", "৩৩ - বাওথার"]
-DHAKA_DISTRICTS = ["টাঙ্গাইল", "শরীয়তপুর", "রাজবাড়ী", "নরসিংদী", "নারায়ণগঞ্জ", "মুন্সিগঞ্জ", "মানিকগঞ্জ", "মাদারীপুর", "কিশোরগঞ্জ",
+                 "আশুলিয়া রাজস্ব সার্কেল", "কেরানীগঞ্জ দক্ষিন রাজস্ব সার্কেল", "ধামরাই", "দোহার", "কেরানীগঞ্জ", "নবাবগঞ্জ", "সাভার"]
+GULSHAN_MOUZAS = ["২ - তালনা", "৩ - ঢেলনা", "৪ - মস্তুল", "৫ - পাতিরা", "৬ - ডুমনী", "৭ - বড় কাঠালদিয়া", "১৫ - ভাটারা",
+                  "১৬ - সামাইর", "১৭ - গুলশান আ/এ", "১৮ - করাইল", "২০ - বনানী আ/এ", "২১ - উজানপুর", "২২ - নয়াখোলা",
+                  "২৩ - নির্ন্নী", "২৪ - নির্ন্নীচক", "২৫ - গোবিন্দপুর", "২৬ - চামুরখান", "২৭ - আমাইয়া", "২৯ - পলাশিয়া",
+                  "৩০ - ছোট পলাশিয়া", "৩১ - স্নানঘাটা", "৩২ - ভাটুরিয়া", "৩৩ - বাওথার"]
+DHAKA_DISTRICTS = ["টাঙ্গাইল", "শরীয়তপুর", "রাজবাড়ী", "নরসিংদী", "নারায়ণগঞ্জ", "মুন্সিগঞ্জ", "মানিকগঞ্জ", "মাদারীপুর", "কিশোরগঞ্জ",
                    "গোপালগঞ্জ", "গাজীপুর", "ফরিদপুর", "ঢাকা"]
 SURVEYS = ["সি এস", "এস এ", "আর এস", "বি আর এস", "সিটি জরিপ"]
 NEPTUNE = ["১১২২৩ - নেপচুন ল্যান্ড ডেভেলপমেন্ট লিঃ এর পক্ষে ব্যবস্থাপনা পরিচালক", "১৫৯৩৩ - নেপচুন ল্যান্ড ডেঃ"]
@@ -30,9 +30,9 @@ DAGS = {
     "500": ["৫ - বাংলাদেশ সরকার পক্ষে জেলা প্রশাসক, ঢাকা"],
     "777": [f"{str(10000 + i).translate(L.BN_DIGITS)} - পরীক্ষা মালিক {i} গং" for i in range(30)],
 }
-PREVIEW = {"১১২২৩": {"খতিয়ান নং": "১১২২৩", "সার্ভে": "নামজারি", "মৌজা": "৭ - বড় কাঠালদিয়া",
+PREVIEW = {"১১২২৩": {"খতিয়ান নং": "১১২২৩", "সার্ভে": "নামজারি", "মৌজা": "৭ - বড় কাঠালদিয়া",
                      "মালিকের নাম": "নেপচুন ল্যান্ড ডেভেলপমেন্ট লিঃ এর পক্ষে ব্যবস্থাপনা পরিচালক", "দাগ নং": "১৮১৩৬,..."},
-           "১৫৯৩৩": {"খতিয়ান নং": "১৫৯৩৩", "মালিকের নাম": "নেপচুন ল্যান্ড ডেঃ", "দাগ নং": "১৯০৬৪"}}
+           "১৫৯৩৩": {"খতিয়ান নং": "১৫৯৩৩", "মালিকের নাম": "নেপচুন ল্যান্ড ডেঃ", "দাগ নং": "১৯০৬৪"}}
 
 
 class Site:
@@ -75,7 +75,7 @@ class Site:
 
     def preview(self, row):
         self.previews.append(row)
-        f = dict(PREVIEW.get(row.split(" - ")[0], {"খতিয়ান নং": row.split(" - ")[0], "মালিকের নাম": row.split(" - ", 1)[1]}))
+        f = dict(PREVIEW.get(row.split(" - ")[0], {"খতিয়ান নং": row.split(" - ")[0], "মালিকের নাম": row.split(" - ", 1)[1]}))
         if self.press:
             f["pressed"] = True
         return f
@@ -91,7 +91,7 @@ def dag(site=None, **kw):
 def test_s01_united_city_known_answer():
     s = Site()
     out = dag(s, upazila="United City")
-    assert s.tabs == [L.TABS["mutation"]] and s.chosen[L.UPAZILA] == "গুলশান রাজস্ব সার্কেল" and s.chosen[L.MOUZA] == "৭ - বড় কাঠালদিয়া"
+    assert s.tabs == [L.TABS["mutation"]] and s.chosen[L.UPAZILA] == "গুলশান রাজস্ব সার্কেল" and s.chosen[L.MOUZA] == "৭ - বড় কাঠালদিয়া"
     d = out["dags"][0]
     assert [k["khatian"] for k in d["khatians"]] == ["11223", "15933"] and d["only_developer"] is True
     assert L.SURVEY not in s.chosen, "mutation records have no survey column"
@@ -130,11 +130,11 @@ def test_s03b_bashundhara_without_mouza_asks_for_it_and_opens_nothing():
 
 # 4. Misspelled, Bangla and JL forms of the mouza all land on the same one
 @pytest.mark.parametrize("m", ["Boro Kathaldia", "Baro Kathaldiya", "boro kathaldia", "Kathaldia", "Bara Kathaldia",
-                               "বড় কাঠালদিয়া", "বড় কাঠালদিআ", "7", "৭", "07"])
+                               "বড় কাঠালদিয়া", "বড় কাঠালদিআ", "7", "৭", "07"])
 def test_s04_mouza_spellings(m):
     s = Site()
     dag(s, mouza=m)
-    assert s.chosen[L.MOUZA] == "৭ - বড় কাঠালদিয়া", m
+    assert s.chosen[L.MOUZA] == "৭ - বড় কাঠালদিয়া", m
 
 
 # 5. A wrong mouza stops with the closest names and searches nothing
@@ -151,8 +151,8 @@ def test_s05b_two_mouzas_that_look_alike_are_not_guessed():
     with pytest.raises(L.Stop):
         dag(s, mouza="Palashia Choto Boro")  # between 29 Palashia and 30 Choto Palashia
     out = dag(Site(), mouza="Choto Palashia")
-    assert out["mouza"] == "৩০ - ছোট পলাশিয়া"
-    assert dag(Site(), mouza="Palashia")["mouza"] == "২৯ - পলাশিয়া"
+    assert out["mouza"] == "৩০ - ছোট পলাশিয়া"
+    assert dag(Site(), mouza="Palashia")["mouza"] == "২৯ - পলাশিয়া"
 
 
 # 6. Circles: "Gulshan", Bangla, with "circle", and the two Keraniganjs
@@ -160,7 +160,7 @@ def test_s05b_two_mouzas_that_look_alike_are_not_guessed():
                                     ("গুলশান", "গুলশান রাজস্ব সার্কেল"), ("Mohammadpur", "মোহাম্মদপুর রাজস্ব সার্কেল"),
                                     ("Keraniganj", "কেরানীগঞ্জ"), ("Keraniganj South", "কেরানীগঞ্জ দক্ষিন রাজস্ব সার্কেল"),
                                     ("South Keraniganj", "কেরানীগঞ্জ দক্ষিন রাজস্ব সার্কেল"), ("Savar", "সাভার"),
-                                    ("Ashulia", "আশুলিয়া রাজস্ব সার্কেল"), ("Tejgaon", "তেজগাঁও রাজস্ব সার্কেল")])
+                                    ("Ashulia", "আশুলিয়া রাজস্ব সার্কেল"), ("Tejgaon", "তেজগাঁও রাজস্ব সার্কেল")])
 def test_s06_circles(u, want):
     s = Site()
     dag(s, upazila=u, dag="500")
@@ -280,8 +280,8 @@ def test_s15_an_empty_dag_is_an_answer_not_an_error():
 
 def test_s16_kinds():
     assert L.kind_of("নেপচুন ল্যান্ড ডেঃ") == "company"
-    assert L.kind_of("মেসার্স ইষ্ট ওয়েষ্ট প্রপার্টি ডেভেলপমেন্ট (প্রাঃ) লিমিটেড") == "company"
-    assert L.kind_of("বাংলাদেশ সরকার পক্ষে সড়ক ও জনপথ বিভাগ") == "government"
+    assert L.kind_of("মেসার্স ইষ্ট ওয়েষ্ট প্রপার্টি ডেভেলপমেন্ট (প্রাঃ) লিমিটেড") == "company"
+    assert L.kind_of("বাংলাদেশ সরকার পক্ষে সড়ক ও জনপথ বিভাগ") == "government"
     assert L.kind_of("পরীক্ষা মালিক এক") == "person"
 
 
