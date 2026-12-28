@@ -229,6 +229,72 @@ describe("posting by tapping, through the whole Worker", () => {
   });
 });
 
+describe("an album of photos through the whole Worker", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("one set of buttons for the album; each platform's post gets all its photos, each photo downloaded once", async () => {
+    const worker = (await import("../src/index")).default;
+    const DB = d1();
+    DB.raw.exec(readFileSync(join(__dirname, "..", "schema.sql"), "utf8"));
+    const kv = new Map<string, { v: ArrayBuffer; meta: any }>();
+    const MEDIA_KV = {
+      put: async (k: string, v: ArrayBuffer, o: any) => void kv.set(k, { v, meta: o?.metadata }),
+      getWithMetadata: async (k: string) => (kv.has(k) ? { value: kv.get(k)!.v, metadata: kv.get(k)!.meta } : { value: null, metadata: null }),
+      delete: async (k: string) => void kv.delete(k),
+    };
+    const tg: Array<{ method: string; body: any }> = [];
+    const outside: string[] = [];
+    let downloads = 0;
+    vi.stubGlobal("fetch", async (url: string, init: any) => {
+      const u = String(url);
+      if (u.startsWith("https://tg.example/file/")) return (downloads++, new Response(new Uint8Array([255, 216, 255, 224]), { status: 200 }));
+      if (!u.startsWith("https://tg.example/")) {
+        outside.push(u);
+        return new Response("{}", { status: 500 });
+      }
+      const method = u.split("/").pop()!;
+      tg.push({ method, body: JSON.parse(init.body) });
+      if (method === "getFile") return new Response(JSON.stringify({ ok: true, result: { file_path: "photos/p.jpg" } }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 77 } }), { status: 200 });
+    });
+    const env: any = {
+      DB, MEDIA_KV, TELEGRAM_BOT_TOKEN: "t", TELEGRAM_USER_ID: "42", WEBHOOK_SECRET: "s", EDGE_KEY: "k", TELEGRAM_API_BASE: "https://tg.example",
+      PUBLIC_URL: "https://zb.example.workers.dev", FB_PAGE_ID: "1", FB_PAGE_TOKEN: "x", THREADS_USER_ID: "2", THREADS_TOKEN: "y", IG_USER_ID: "3", IG_ACCESS_TOKEN: "z",
+    };
+    const run = async (body: object) => {
+      const waits: Promise<unknown>[] = [];
+      await worker.fetch(new Request("https://zb.example.workers.dev/tg/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "s", "content-type": "application/json" }, body: JSON.stringify(body) }) as any, env, { waitUntil: (p: Promise<unknown>) => waits.push(p), passThroughOnException() {} } as any);
+      await Promise.all(waits);
+    };
+    const chat = { id: 42, type: "private" };
+    let id = 1;
+    const press = (data: string) => run({ update_id: id++, callback_query: { id: `cq${id}`, from: { id: 42 }, message: { message_id: 5, chat }, data } });
+    const said = () => tg.filter((c) => c.method === "sendMessage" || c.method === "editMessageText").map((c) => String(c.body.text)).join("\n");
+    const photo = (n: number) => ({ update_id: id++, message: { message_id: 100 + n, media_group_id: "ALB1", from: { id: 42 }, chat, date: 1, photo: [{ file_id: `P${n}`, file_size: 4, width: 9, height: 9 }] } });
+
+    for (const n of [1, 2, 3]) await run(photo(n));
+    const albumNotes = tg.filter((c) => c.method === "sendMessage" && /An album/.test(String(c.body.text)));
+    expect(albumNotes, "only the first photo of the album answers").toHaveLength(1);
+    expect(tg.filter((c) => c.method === "sendMessage" && !/Your buttons are new/.test(String(c.body.text))), "nothing else is sent for the other photos").toHaveLength(1);
+    tg.length = 0;
+    await press("t:w:p:0");
+    expect(said()).toMatch(/these photos \(one post with all of them\)/);
+    expect(said()).not.toMatch(/▫️ YouTube|▫️ TikTok/);
+    await press("t:w:cap Three photos of the Bashundhara flat.");
+    tg.length = 0;
+    await press("t:w:g:7:m:0"); // Facebook + Instagram + Threads, his text, now
+    const posts = DB.raw.prepare("SELECT id, platforms, state FROM sched_posts").all() as any[];
+    expect(posts).toEqual([expect.objectContaining({ platforms: "facebook,instagram,threads", state: "review" })]);
+    const media = DB.raw.prepare("SELECT kind FROM sched_media WHERE post_id = ?").all(posts[0].id) as any[];
+    expect(media.map((m) => m.kind)).toEqual(["image", "image", "image"]);
+    expect(said()).toMatch(/3 items|3 photos/);
+    expect((DB.raw.prepare("SELECT COUNT(*) AS n FROM sched_results").get() as any).n).toBe(0);
+    expect(downloads).toBe(3);
+    expect((DB.raw.prepare("SELECT COUNT(*) AS n FROM kv WHERE k LIKE 'album:%'").get() as any).n).toBe(0);
+    expect(outside).toEqual([]);
+
+  });
+});
+
 describe("trigger word replies (the in-house ManyChat)", () => {
   it("finds the trigger word in a script or a caption", () => {
     expect(triggerWord(["Script ... Trigger word: costs."])).toBe("COSTS");

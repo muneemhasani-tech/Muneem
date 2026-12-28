@@ -88,6 +88,9 @@ export interface SchedDeps {
   tgFile(f: { id: string; name: string; mime: string; size: number }, max: number): Promise<Uint8Array>;
   /** This Worker's public origin, for /m/<key> media links; null when unknown. */
   origin(): Promise<string | null>;
+  /** Files already stored in this request, by Telegram file id: an album posted to several platforms is
+   *  downloaded once (the free plan allows 50 outgoing requests per request). */
+  stored?: Map<string, { r2_key: string; kind: MediaKind; mime: string }>;
 }
 
 // ---------- setup lines: one per missing secret ----------
@@ -337,6 +340,13 @@ export function randomKey(): string {
 }
 /** Copied from Telegram to R2 server-side: the Telegram file link holds the bot token and never leaves the Worker. */
 async function storeTelegramMedia(d: SchedDeps, tm: NonNullable<ReturnType<typeof telegramMedia>>): Promise<{ r2_key: string; kind: MediaKind; mime: string }> {
+  const had = d.stored?.get(tm.id);
+  if (had) return had;
+  const out = await storeTelegramMediaOnce(d, tm);
+  d.stored?.set(tm.id, out);
+  return out;
+}
+async function storeTelegramMediaOnce(d: SchedDeps, tm: NonNullable<ReturnType<typeof telegramMedia>>): Promise<{ r2_key: string; kind: MediaKind; mime: string }> {
   const bytes = await d.tgFile(tm, MAX_MEDIA_BYTES);
   const key = randomKey();
   await d.env.MEDIA!.put(`sched/${key}`, bytes, { httpMetadata: { contentType: tm.mime } });
@@ -402,7 +412,8 @@ async function ytLine(DB: D1Database, p: Post): Promise<string> {
   return platformsOf(p).includes("youtube") ? `\n${await ytCardLine(DB, p.caption)}` : "";
 }
 
-export async function scheduleCommand(d: SchedDeps, arg: string, update: any, edited = false): Promise<Out> {
+/** `more`: the other photos of an album he sent before tapping (the posting buttons); they join this post. */
+export async function scheduleCommand(d: SchedDeps, arg: string, update: any, edited = false, more: any[] = []): Promise<Out> {
   await schedSchema(d.DB);
   if (edited) return { text: "Edits don't change the queue. Use /queue to move or delete a post, then schedule it again." };
   const p = parseSchedule(arg, d.now(), d.off);
@@ -415,8 +426,9 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
     if (off.length) skipped = `\n(Not connected, so left out: ${off.map((x) => NAMES[x]).join(", ")}.)`;
   }
   const tm = telegramMedia(update);
+  const extra = more.map((u) => telegramMedia(u)).filter((x): x is NonNullable<typeof x> => !!x);
   const media: Array<{ url?: string; r2_key?: string; kind: MediaKind; mime: string }> = p.urls.map((u) => ({ url: u, kind: urlKind(u), mime: "" }));
-  if (tm) media.unshift({ kind: tm.kind, mime: tm.mime });
+  if (tm) media.unshift({ kind: tm.kind, mime: tm.mime }, ...extra.map((x) => ({ kind: x.kind, mime: x.mime })));
   const errs = checkPost(p.platforms, p.caption, media, d.env);
   if (tm && !d.env.MEDIA) errs.push(R2_SETUP);
   if (tm && !(await d.origin())) errs.push("I don't know this Worker's public address yet: set the PUBLIC_URL var in zerobrain/edge/wrangler.live.toml to your workers.dev address.");
@@ -425,6 +437,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   if (tm) {
     try {
       Object.assign(media[0], await storeTelegramMedia(d, tm));
+      for (let i = 0; i < extra.length; i++) Object.assign(media[i + 1], await storeTelegramMedia(d, extra[i]));
     } catch (e) {
       return { text: `Not queued: I couldn't keep your file (${String((e as Error)?.message ?? e).slice(0, 120)}).` };
     }
@@ -1001,7 +1014,7 @@ async function reportFinished(d: SchedDeps) {
 /** Media goes 2 days after its post is finished (Meta has fetched it by then); old rows after 60 days. */
 async function housekeeping(d: SchedDeps) {
   const old = (
-    await d.DB.prepare("SELECT m.id, m.r2_key FROM sched_media m JOIN sched_posts p ON p.id = m.post_id WHERE m.r2_key IS NOT NULL AND p.state IN ('done','partial','failed','cancelled') AND p.done_at < ? LIMIT 20").bind(d.now() - 2 * DAY).all<{ id: number; r2_key: string }>()
+    await d.DB.prepare("SELECT m.id, m.r2_key FROM sched_media m JOIN sched_posts p ON p.id = m.post_id WHERE m.r2_key IS NOT NULL AND p.state IN ('done','partial','failed','cancelled') AND p.done_at < ? AND NOT EXISTS (SELECT 1 FROM sched_media m2 JOIN sched_posts p2 ON p2.id = m2.post_id WHERE m2.r2_key = m.r2_key AND p2.state NOT IN ('done','partial','failed','cancelled')) LIMIT 20").bind(d.now() - 2 * DAY).all<{ id: number; r2_key: string }>()
   ).results;
   for (const m of old) {
     try {

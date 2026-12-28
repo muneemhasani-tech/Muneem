@@ -21,7 +21,12 @@ export interface Draft {
   text: string;
   mask: number;
   at: number;
+  /** Telegram's media_group_id when he sent an album: all its photos go in one post (a carousel) */
+  album?: string;
 }
+
+/** Instagram takes at most 10 items in a carousel, so an album posts its first 10 photos. */
+export const ALBUM_MAX = 10;
 
 export const WIZ_PLATFORMS: Array<{ bit: number; p: CapPlatform; label: string; code: string; video: boolean }> = [
   { bit: 1, p: "facebook", label: "Facebook", code: "fb", video: false },
@@ -63,7 +68,7 @@ export function platformsScreen(d: Draft, mask: number): WizResult {
   for (let i = 0; i < ticks.length; i += 2) rows.push(ticks.slice(i, i + 2));
   rows.push([[m === allMask(d) ? "Clear all" : "All of them", W(`p:${m === allMask(d) ? 0 : allMask(d)}`)]]);
   rows.push(m ? [["Next ›", W(`c:${m}`)], CANCEL] : [CANCEL]);
-  const what = d.kind === "video" ? "this video" : "this photo";
+  const what = d.kind === "video" ? "this video" : d.album ? "these photos (one post with all of them)" : "this photo";
   const note = d.kind === "photo" ? "\n\nYouTube and TikTok take videos only." : "";
   return { kind: "screen", text: `📣 Where should ${what} go? Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${note}`, markup: ik(rows) };
 }

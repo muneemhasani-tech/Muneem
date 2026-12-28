@@ -220,6 +220,34 @@ describe("queueing from Telegram", () => {
     expect(await albumPart(deps({ MEDIA }), { message: { media_group_id: "G9", date: T0 / 1000, photo: [{ file_id: "c" }] } })).toBe("wait");
     expect(await albumPart(deps({ MEDIA }), { message: { photo: [{ file_id: "d" }] } })).toBeNull();
   });
+  it("photos sent before the posting buttons join the post; one album on several platforms is downloaded once", async () => {
+    let downloads = 0;
+    const d = { ...deps({ MEDIA }), tgFile: async () => (downloads++, new Uint8Array([0xff, 0xd8, 0xff, 1])), stored: new Map() };
+    const more = [{ message: { photo: [{ file_id: "b" }] } }, { message: { photo: [{ file_id: "c" }] } }];
+    await scheduleCommand(d, "tomorrow 9am ig\nCaption one", { message: { photo: [{ file_id: "a" }] } }, false, more);
+    await scheduleCommand(d, "tomorrow 9am fb\nCaption two", { message: { photo: [{ file_id: "a" }] } }, false, more);
+    const rows = DB.raw.prepare("SELECT post_id, r2_key, kind FROM sched_media ORDER BY id").all() as any[];
+    expect(rows.map((r) => r.post_id)).toEqual([1, 1, 1, 2, 2, 2]);
+    expect(rows.slice(0, 3).map((r) => r.r2_key)).toEqual(rows.slice(3).map((r) => r.r2_key));
+    expect(downloads).toBe(3);
+    // an 11-photo album on Instagram is refused before anything is kept
+    const eleven = Array.from({ length: 10 }, (_, i) => ({ message: { photo: [{ file_id: `x${i}` }] } }));
+    expect((await scheduleCommand(d, "tomorrow 9am ig\nToo many", { message: { photo: [{ file_id: "x" }] } }, false, eleven)).text).toMatch(/at most 10/);
+  });
+  it("a photo still in a later post is not cleaned up with a finished post that shares it", async () => {
+    const d = { ...deps({ MEDIA }), stored: new Map() };
+    await scheduleCommand(d, "tomorrow 9am ig\nOne", { message: { photo: [{ file_id: "a" }] } });
+    await scheduleCommand(d, "tomorrow 9am fb\nTwo", { message: { photo: [{ file_id: "a" }] } });
+    DB.raw.prepare("UPDATE sched_posts SET state = 'done', done_at = ? WHERE id = 1").run(T - 3 * 86_400_000);
+    DB.raw.prepare("UPDATE sched_posts SET state = 'queued' WHERE id = 2").run();
+    const key = (DB.raw.prepare("SELECT r2_key FROM sched_media WHERE post_id = 1").get() as any).r2_key;
+    await schedTick(deps({ MEDIA }));
+    expect((DB.raw.prepare("SELECT r2_key FROM sched_media WHERE post_id = 1").get() as any).r2_key).toBe(key);
+    // once the other post is finished too, the photo goes
+    DB.raw.prepare("UPDATE sched_posts SET state = 'done', done_at = ? WHERE id = 2").run(T - 3 * 86_400_000);
+    await schedTick(deps({ MEDIA }));
+    expect((DB.raw.prepare("SELECT r2_key FROM sched_media WHERE post_id = 1").get() as any).r2_key).toBeNull();
+  });
   it("an album photo is answered at once unless he is scheduling an album right now", async () => {
     expect(await albumPart(deps({ MEDIA }), { message: { media_group_id: "G5", date: T0 / 1000, photo: [{ file_id: "x" }] } })).toBeNull();
   });

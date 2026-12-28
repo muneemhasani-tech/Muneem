@@ -16,7 +16,7 @@ import { investCommand, visitsCommand } from "./realtor";
 import { isLandDocCaption, landDocKind, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
 import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } from "./plotfile";
 import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
-import { DRAFT_TTL_MS, allMask, mediaMessage, picked, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft, type WizResult } from "./postwiz";
+import { ALBUM_MAX, DRAFT_TTL_MS, allMask, mediaMessage, picked, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft, type WizResult } from "./postwiz";
 import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./voice";
 import { parseLearnCommand } from "./learn";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
@@ -606,6 +606,18 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
       if (part) return okm("(sent a photo for a scheduled post)", part);
     }
     const f = fileOf(body);
+    const album = cr.kind === "photo" && body?.message?.media_group_id ? String(body.message.media_group_id) : null;
+    if (album && !inc.text.trim() && !inc.edited) {
+      // an album: Telegram sends each photo as its own message. Each one is kept; only the first opens the buttons.
+      const mid = String(Number(body.message.message_id ?? 0)).padStart(12, "0");
+      await env.DB.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO NOTHING").bind(`album:${album}:${mid}`, JSON.stringify(mediaMessage(body.message))).run();
+      const first = await env.DB.prepare("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO NOTHING RETURNING k").bind(`album:${album}`, String(now())).first();
+      if (!first) return true; // the first photo of this album already showed the buttons
+      await env.DB.prepare("DELETE FROM kv WHERE k LIKE 'album:%' AND k NOT LIKE ?").bind(`album:${album}%`).run(); // older albums
+      const d: Draft = { kind: "photo", message: mediaMessage(body.message), text: "", mask: 0, at: now(), album };
+      await kvSet(env, "post_draft", JSON.stringify(d));
+      return okm("(sent an album of photos)", { text: `📷 An album. Tap Post it to put its photos in one post (a carousel, up to ${ALBUM_MAX} photos).`, markup: { inline_keyboard: [[{ text: "📣 Post it", callback_data: "t:w:p:0" }]] } });
+    }
     if (!inc.text.trim() && f && !inc.edited) {
       await kvSet(env, "tap_file", JSON.stringify({ kind: cr.kind, f }));
       const s = fileButtons(cr.kind === "photo" ? "photo" : "document");
@@ -898,13 +910,21 @@ async function wizAnswer(env: Env, data: string, inc: Incoming, body: any, updat
 async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>, inc: Incoming, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
   if (inc.callback) await tgAnswerCallback(env, inc.callback, r.mode === "a" ? "Writing the captions…" : "Making the post cards…");
   const ps = picked(r.mask);
-  const deps = schedDeps(env);
-  const upd = { message: d.message };
+  const deps: SchedDeps = { ...schedDeps(env), stored: new Map() };
+  let upd: { message: Record<string, unknown> } = { message: d.message };
+  let more: Array<{ message: Record<string, unknown> }> = [];
+  if (d.album) {
+    const parts = (await env.DB.prepare("SELECT v FROM kv WHERE k LIKE ? ORDER BY k").bind(`album:${d.album}:%`).all<{ v: string }>()).results.map((x) => JSON.parse(x.v) as Record<string, unknown>);
+    if (parts.length) {
+      upd = { message: parts[0] };
+      more = parts.slice(1, ALBUM_MAX).map((m) => ({ message: m }));
+    }
+  }
   const outs: Out[] = [];
   const missing: string[] = [];
   let caps: Partial<Record<CapPlatform, string>> = {};
   if (r.mode === "m") {
-    outs.push(await scheduleCommand(deps, scheduleArg(r.when, ps.map((x) => x.code), d.text), upd));
+    outs.push(await scheduleCommand(deps, scheduleArg(r.when, ps.map((x) => x.code), d.text), upd, false, more));
   } else {
     try {
       caps = parseCaptions(await askLLM(env, captionMessages(d.text, ps.map((x) => x.p)), start), ps.map((x) => x.p));
@@ -914,12 +934,13 @@ async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>
     for (const x of ps) {
       const c = caps[x.p];
       if (!c) missing.push(x.label);
-      else outs.push(await scheduleCommand(deps, scheduleArg(r.when, [x.code], c), upd));
+      else outs.push(await scheduleCommand(deps, scheduleArg(r.when, [x.code], c), upd, false, more));
     }
   }
   for (const o of outs) await tgSend(env, o.text, o.markup);
   const made = outs.filter((o) => !/^Not queued/.test(o.text)).length;
   if (made) await kvSet(env, "post_draft", "null");
+  if (made && d.album) await env.DB.prepare("DELETE FROM kv WHERE k LIKE ?").bind(`album:${d.album}%`).run();
   const lines = [made ? `📣 ${made} post card${made > 1 ? "s" : ""} above (${r.whenLabel.toLowerCase()}). Read each one, then tap ✅ Approve. Nothing goes out before that.` : "No post was made. The message above says why."];
   if (missing.length) lines.push(`I couldn't write the caption for ${missing.join(", ")}. Send the video again and pick "Use my text" for ${missing.length > 1 ? "those" : "that one"}.`);
   // the captions ask people to comment a word: offer the checklist reply for it, once, if none is set up
