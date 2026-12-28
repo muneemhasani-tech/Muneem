@@ -54,6 +54,14 @@ pub struct Kit {
     #[allow(dead_code)]
     sans_bold: Vec<u8>,
     logo_b64: Option<String>,
+    /// MRA's posted carousel look (Newsreader serif, its italic, Work Sans); None draws the older navy look.
+    ed: Option<EdFonts>,
+}
+
+struct EdFonts {
+    serif: Vec<u8>,
+    italic: Vec<u8>,
+    sans: Vec<u8>,
 }
 
 impl Kit {
@@ -63,12 +71,33 @@ impl Kit {
             Some(p) => std::fs::read(p).map_err(|e| anyhow!("logo file {}: {e}", p.display()))?,
             None => include_bytes!("../../assets/design/mra-logo.png").to_vec(),
         };
-        Kit::new(
+        let mut k = Kit::new(
             include_bytes!("../../assets/design/PlayfairDisplay.ttf").to_vec(),
             include_bytes!("../../assets/design/Poppins-Regular.ttf").to_vec(),
             include_bytes!("../../assets/design/Poppins-SemiBold.ttf").to_vec(),
             Some(logo),
-        )
+        )?;
+        // the look of MRA's own posted carousels is the default; ZB_DESIGN_STYLE=classic keeps the older navy pages
+        if std::env::var("ZB_DESIGN_STYLE").map(|v| v != "classic").unwrap_or(true) {
+            k.add_editorial(
+                include_bytes!("../../assets/design/Newsreader.ttf").to_vec(),
+                include_bytes!("../../assets/design/Newsreader-Italic.ttf").to_vec(),
+                include_bytes!("../../assets/design/WorkSans.ttf").to_vec(),
+            )?;
+        }
+        Ok(k)
+    }
+
+    /// Turn on the posted-carousel look with these three fonts.
+    pub fn add_editorial(&mut self, serif: Vec<u8>, italic: Vec<u8>, sans: Vec<u8>) -> Result<()> {
+        let mut db = (*self.db).clone();
+        for (n, f) in [("Newsreader", &serif), ("Newsreader Italic", &italic), ("Work Sans", &sans)] {
+            ttf_parser::Face::parse(f, 0).map_err(|_| anyhow!("the {n} font file is not a font"))?;
+            db.load_font_data(f.clone());
+        }
+        self.db = Arc::new(db);
+        self.ed = Some(EdFonts { serif, italic, sans });
+        Ok(())
     }
 
     pub fn new(serif: Vec<u8>, sans: Vec<u8>, sans_bold: Vec<u8>, logo_png: Option<Vec<u8>>) -> Result<Kit> {
@@ -79,7 +108,7 @@ impl Kit {
         db.load_font_data(serif.clone());
         db.load_font_data(sans.clone());
         db.load_font_data(sans_bold.clone());
-        Ok(Kit { db: Arc::new(db), serif, sans, sans_bold, logo_b64: logo_png.map(|b| b64(&b)) })
+        Ok(Kit { db: Arc::new(db), serif, sans, sans_bold, logo_b64: logo_png.map(|b| b64(&b)), ed: None })
     }
 }
 
@@ -178,6 +207,9 @@ const BOTTOM: f32 = H - M - 110.0; // where it must end (footer and swipe hint b
 /// One page as SVG, or an error saying which words are too long to fit. `index`/`count` are 1-based slide numbers
 /// for carousels (count 1 = a static post).
 pub fn page_svg(kit: &Kit, p: &Page, role: Role, index: usize, count: usize) -> Result<String> {
+    if let Some(ed) = &kit.ed {
+        return editorial::page(kit, ed, p, role, index, count);
+    }
     let sizes = if role == Role::Point { POINT_SIZES } else { COVER_SIZES };
     for &(h, b, l) in sizes {
         if let Some(svg) = try_layout(kit, p, role, index, count, h, b, l) {
@@ -739,6 +771,308 @@ pub fn overflowing(kit: &Kit, f: Format, c: &Copy, photos: &[Option<Arc<crate::s
     ps.iter().enumerate().filter(|(i, (p, r))| page_svg(kit, p, *r, i + 1, n).is_err()).map(|(i, _)| if n > 1 { format!("slide {} has too many words", i + 1) } else { "the post has too many words".to_string() }).collect()
 }
 
+// ---------- MRA's posted carousel look ----------
+//
+// Taken from the three carousels in the "MRA carousels" Drive folder (June 2026): a real Dhaka photo on every page,
+// darkened toward the bottom; a small row on top with "MRA Real Estate", the logo and "Real Estate Agency"; a big,
+// light serif headline low on the page with its key words in pale yellow italics; short uppercase lines under it;
+// a big italic slide number and progress dots with a long arrow; and an end page with the logo on a navy band and
+// MRA's handles.
+
+mod editorial {
+    use super::*;
+
+    const INK: &str = "#141414"; // the near-black the photos fade into
+    const BUTTER: &str = "#FFF29A"; // the pale yellow of the posted headlines and numbers
+    const DUSK: &str = "#1B1D22"; // the page when there is no photo
+    pub const HANDLES: [(&str, &str); 4] = [("ig", "@mra.realestate"), ("fb", "@mradhaka"), ("yt", "@MRARealEstate"), ("tt", "@mra.realestate")];
+    const SITE: &str = "mrarealestatebd.com";
+
+    const COVER: &[f32] = &[124.0, 112.0, 100.0, 90.0, 80.0, 72.0, 64.0];
+    const POINT: &[f32] = &[104.0, 94.0, 86.0, 78.0, 70.0, 62.0, 56.0];
+
+    /// Words of the headline with the yellow italic part marked, wrapped into lines.
+    fn head_lines(ed: &EdFonts, size: f32, max: f32, headline: &str, gold: &str) -> Vec<Vec<(String, bool)>> {
+        let lower = headline.to_lowercase();
+        let g = gold.trim().to_lowercase();
+        let (gs, ge) = match (!g.is_empty()).then(|| lower.find(&g)).flatten() {
+            Some(i) => (i, i + g.len()),
+            None => (usize::MAX, usize::MAX),
+        };
+        let mut words: Vec<(String, bool)> = Vec::new();
+        let mut at = 0;
+        for w in headline.split(' ').filter(|w| !w.is_empty()) {
+            let start = lower[at..].find(&w.to_lowercase()).map(|i| i + at).unwrap_or(at);
+            at = start + w.len();
+            words.push((w.to_string(), start >= gs && start < ge));
+        }
+        let wid = |ws: &[(String, bool)]| -> f32 {
+            ws.iter().enumerate().map(|(i, (w, it))| width_of(if *it { &ed.italic } else { &ed.serif }, None, size, &if i == 0 { w.clone() } else { format!(" {w}") })).sum()
+        };
+        let mut lines: Vec<Vec<(String, bool)>> = Vec::new();
+        let mut cur: Vec<(String, bool)> = Vec::new();
+        for w in words {
+            let mut t = cur.clone();
+            t.push(w.clone());
+            if cur.is_empty() || wid(&t) <= max {
+                cur = t;
+            } else {
+                lines.push(std::mem::take(&mut cur));
+                cur = vec![w];
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        if lines.iter().any(|l| wid(l) > max) {
+            return vec![];
+        }
+        lines
+    }
+
+    fn head_svg(x: f32, y: f32, size: f32, line: &[(String, bool)], anchor: &str) -> String {
+        let mut t = format!("<text x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor}\" font-family=\"Newsreader\" font-size=\"{size}\" fill=\"{WHITE}\">");
+        for (i, (w, it)) in line.iter().enumerate() {
+            let w = if i == 0 { esc(w) } else { format!(" {}", esc(w)) };
+            if *it {
+                t.push_str(&format!("<tspan font-style=\"italic\" fill=\"{BUTTER}\">{w}</tspan>"));
+            } else {
+                t.push_str(&format!("<tspan>{w}</tspan>"));
+            }
+        }
+        t.push_str("</text>");
+        t
+    }
+
+    /// Uppercase, tracked lines (Work Sans), as on the posted slides.
+    fn caps_lines(ed: &EdFonts, size: f32, track: f32, max: f32, text: &str) -> Vec<String> {
+        let up = text.trim().to_uppercase();
+        let w = |s: &str| width_of(&ed.sans, Some(450.0), size, s) + track * s.chars().count() as f32;
+        let mut lines = Vec::new();
+        let mut cur = String::new();
+        for word in up.split_whitespace() {
+            let t = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if cur.is_empty() || w(&t) <= max {
+                cur = t;
+            } else {
+                lines.push(std::mem::take(&mut cur));
+                cur = word.to_string();
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        if lines.iter().any(|l| w(l) > max) {
+            return vec![];
+        }
+        lines
+    }
+
+    fn caps_svg(x: f32, y: f32, size: f32, track: f32, fill: &str, opacity: f32, anchor: &str, text: &str) -> String {
+        format!("<text x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor}\" font-family=\"Work Sans\" font-size=\"{size}\" letter-spacing=\"{track}\" fill=\"{fill}\" fill-opacity=\"{opacity}\">{}</text>", esc(&text.to_uppercase()))
+    }
+
+    fn logo(kit: &Kit, cx: f32, y: f32, w: f32) -> String {
+        match &kit.logo_b64 {
+            Some(b) => format!(
+                "<mask id=\"lm{y}\"><image x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{w}\" filter=\"url(#cut)\" xlink:href=\"data:image/png;base64,{b}\"/></mask>\
+<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{w}\" fill=\"{WHITE}\" mask=\"url(#lm{y})\"/>",
+                x = cx - w / 2.0
+            ),
+            None => format!("<text x=\"{cx}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Newsreader\" font-size=\"{}\" fill=\"{WHITE}\">MRA</text>", y + w * 0.6, w * 0.4),
+        }
+    }
+
+    fn background(p: &Page, end: bool) -> String {
+        let mut s = format!(
+            "<defs><filter id=\"cut\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feColorMatrix type=\"matrix\" values=\"0.3827 1.2874 0.1300 0 -0.3 0.3827 1.2874 0.1300 0 -0.3 0.3827 1.2874 0.1300 0 -0.3 0 0 0 0 1\"/></filter>\
+<filter id=\"dim\"><feColorMatrix type=\"matrix\" values=\"0.92 0.03 0 0 0 0.02 0.92 0 0 0 0 0.02 0.9 0 0 0 0 0 1 0\"/></filter>\
+<linearGradient id=\"fade\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"{INK}\" stop-opacity=\"0.5\"/><stop offset=\"0.16\" stop-color=\"{INK}\" stop-opacity=\"0.12\"/><stop offset=\"0.38\" stop-color=\"{INK}\" stop-opacity=\"0.22\"/><stop offset=\"0.64\" stop-color=\"{INK}\" stop-opacity=\"0.62\"/><stop offset=\"0.84\" stop-color=\"{INK}\" stop-opacity=\"0.9\"/><stop offset=\"1\" stop-color=\"{INK}\" stop-opacity=\"0.97\"/></linearGradient>\
+<linearGradient id=\"plain\" x1=\"0\" y1=\"0\" x2=\"0.3\" y2=\"1\"><stop offset=\"0\" stop-color=\"#2A2E38\"/><stop offset=\"1\" stop-color=\"{DUSK}\"/></linearGradient>\
+<pattern id=\"twill\" width=\"7\" height=\"7\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(-35)\"><rect width=\"7\" height=\"2.2\" fill=\"{WHITE}\" fill-opacity=\"0.03\"/></pattern></defs>"
+        );
+        match &p.photo {
+            Some(img) => {
+                let full = img.crop_to(W as u32, H as u32).resize(W as u32, H as u32);
+                if let Ok(j) = full.jpeg(86) {
+                    s.push_str(&format!("<image x=\"0\" y=\"0\" width=\"{W}\" height=\"{H}\" preserveAspectRatio=\"xMidYMid slice\" filter=\"url(#dim)\" xlink:href=\"data:image/jpeg;base64,{}\"/>", b64(&j)));
+                }
+                s.push_str(&format!("<rect width=\"{W}\" height=\"{H}\" fill=\"url(#fade)\"/>"));
+                if end {
+                    s.push_str(&format!("<rect width=\"{W}\" height=\"{H}\" fill=\"{INK}\" fill-opacity=\"0.35\"/>"));
+                }
+            }
+            None => s.push_str(&format!("<rect width=\"{W}\" height=\"{H}\" fill=\"url(#plain)\"/><rect width=\"{W}\" height=\"{H}\" fill=\"url(#twill)\"/>")),
+        }
+        s
+    }
+
+    fn top_row(kit: &Kit) -> String {
+        let y = 152.0;
+        format!(
+            "{}{}{}",
+            caps_svg(M, y, 22.0, 1.5, WHITE, 0.92, "start", "MRA Real Estate"),
+            logo(kit, W / 2.0, 82.0, 112.0),
+            caps_svg(W - M, y, 22.0, 1.5, WHITE, 0.92, "end", "Real Estate Agency")
+        )
+    }
+
+    fn arrow(x: f32, y: f32, len: f32) -> String {
+        format!("<path d=\"M{} {y} H{x} M{} {} L{x} {y} L{} {}\" stroke=\"{WHITE}\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", x - len, x - 18.0, y - 14.0, x - 18.0, y + 14.0)
+    }
+
+    fn icon(kind: &str, x: f32, y: f32) -> String {
+        // simple drawn marks (no brand artwork): a camera outline, an f in a circle, a play button, a note
+        match kind {
+            "ig" => format!("<rect x=\"{x}\" y=\"{}\" width=\"46\" height=\"46\" rx=\"13\" fill=\"none\" stroke=\"{WHITE}\" stroke-width=\"4\"/><circle cx=\"{}\" cy=\"{}\" r=\"10\" fill=\"none\" stroke=\"{WHITE}\" stroke-width=\"4\"/><circle cx=\"{}\" cy=\"{}\" r=\"3\" fill=\"{WHITE}\"/>", y - 36.0, x + 23.0, y - 13.0, x + 36.0, y - 26.0),
+            "fb" => format!("<circle cx=\"{}\" cy=\"{}\" r=\"24\" fill=\"{WHITE}\"/><text x=\"{}\" y=\"{}\" text-anchor=\"middle\" font-family=\"Work Sans\" font-weight=\"700\" font-size=\"36\" fill=\"{NAVY}\">f</text>", x + 23.0, y - 13.0, x + 25.0, y),
+            "yt" => format!("<rect x=\"{x}\" y=\"{}\" width=\"50\" height=\"36\" rx=\"10\" fill=\"{WHITE}\"/><path d=\"M{} {} L{} {} L{} {} Z\" fill=\"{NAVY}\"/>", y - 31.0, x + 19.0, y - 23.0, x + 34.0, y - 13.0, x + 19.0, y - 3.0),
+            _ => format!("<path d=\"M{} {} V{} a10 10 0 1 1 -8 -9.8 M{} {} q4 10 16 12\" stroke=\"{WHITE}\" stroke-width=\"7\" fill=\"none\" stroke-linecap=\"round\"/>", x + 26.0, y - 40.0, y - 10.0, x + 26.0, y - 40.0),
+        }
+    }
+
+    fn end_page(kit: &Kit, ed: &EdFonts, p: &Page) -> Option<String> {
+        let mut s = background(p, true);
+        let (band_top, band_bot) = (330.0, 900.0);
+        s.push_str(&format!("<rect x=\"0\" y=\"{band_top}\" width=\"{W}\" height=\"{}\" fill=\"{NAVY}\" fill-opacity=\"0.9\"/>", band_bot - band_top));
+        s.push_str(&logo(kit, W / 2.0, band_top + 20.0, 360.0));
+        let tag = caps_lines(ed, 32.0, 1.5, W - 2.0 * M - 40.0, &p.headline);
+        if tag.is_empty() || tag.len() > 3 {
+            return None;
+        }
+        let mut y = band_bot - 40.0 - (tag.len() as f32 - 1.0) * 44.0;
+        for l in &tag {
+            s.push_str(&format!("<text x=\"{}\" y=\"{y}\" text-anchor=\"middle\" font-family=\"Newsreader\" font-size=\"34\" letter-spacing=\"1.5\" fill=\"{WHITE}\">{}</text>", W / 2.0, esc(l)));
+            y += 44.0;
+        }
+        for (i, (k, h)) in HANDLES.iter().enumerate() {
+            let x = if i % 2 == 0 { 160.0 } else { 600.0 };
+            let yy = 1000.0 + (i / 2) as f32 * 100.0;
+            s.push_str(&icon(k, x, yy));
+            s.push_str(&format!("<text x=\"{}\" y=\"{}\" font-family=\"Newsreader\" font-size=\"32\" fill=\"{WHITE}\">{}</text>", x + 72.0, yy - 4.0, esc(h)));
+        }
+        let mut by = H - 150.0;
+        if !p.body.trim().is_empty() {
+            let bl = wrap(&ed.sans, Some(450.0), 30.0, W - 2.0 * M, p.body.trim());
+            if bl.len() > 3 {
+                return None;
+            }
+            by = H - 70.0 - bl.len() as f32 * 40.0;
+            for l in &bl {
+                s.push_str(&format!("<text x=\"{}\" y=\"{by}\" text-anchor=\"middle\" font-family=\"Work Sans\" font-size=\"30\" fill=\"{BUTTER}\">{}</text>", W / 2.0, esc(l)));
+                by += 40.0;
+            }
+        } else {
+            s.push_str(&caps_svg(W / 2.0, by + 60.0, 24.0, 2.0, WHITE, 0.7, "middle", SITE));
+        }
+        if !p.note.trim().is_empty() {
+            s.push_str(&caps_svg(W / 2.0, H - 40.0, 18.0, 1.0, WHITE, 0.55, "middle", p.note.trim()));
+        }
+        Some(s)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn body_page(kit: &Kit, ed: &EdFonts, p: &Page, role: Role, index: usize, count: usize, size: f32) -> Option<String> {
+        let max = W - 2.0 * M;
+        let carousel = count > 1;
+        // the block ends above the bottom row (number and dots, or the swipe hint)
+        let block_end = if carousel { H - 250.0 } else { H - 170.0 };
+        let mut parts: Vec<(f32, String)> = Vec::new(); // (height, svg drawn at y = 0 baseline offsets)
+        let mut h = 0.0f32;
+        if !p.eyebrow.trim().is_empty() {
+            let e = caps_lines(ed, 24.0, 4.0, max, &p.eyebrow);
+            if e.len() != 1 {
+                return None;
+            }
+            parts.push((h + 24.0, caps_svg(M, 0.0, 24.0, 4.0, BUTTER, 1.0, "start", &e[0])));
+            h += 24.0 + 34.0;
+        }
+        let hl = head_lines(ed, size, max, &p.headline, &p.gold);
+        if hl.is_empty() || hl.len() > 4 {
+            return None;
+        }
+        let lh = size * 1.0;
+        for (i, l) in hl.iter().enumerate() {
+            let base = h + size * 0.82 + i as f32 * lh;
+            parts.push((base, head_svg(M, 0.0, size, l, "start")));
+        }
+        h += size * 0.82 + (hl.len() as f32 - 1.0) * lh + size * 0.42;
+        if !p.body.trim().is_empty() {
+            let bl = caps_lines(ed, 27.0, 2.0, max, &p.body);
+            if bl.is_empty() || bl.len() > 5 {
+                return None;
+            }
+            for (i, l) in bl.iter().enumerate() {
+                parts.push((h + 27.0 + i as f32 * 36.0, caps_svg(M, 0.0, 27.0, 2.0, WHITE, 0.95, "start", l)));
+            }
+            h += 27.0 + (bl.len() as f32 - 1.0) * 36.0 + 26.0;
+        }
+        for pt in &p.points {
+            let pl = caps_lines(ed, 28.0, 2.0, max - 64.0, pt);
+            if pl.is_empty() || pl.len() > 2 {
+                return None;
+            }
+            h += 22.0;
+            parts.push((h + 28.0, format!("<circle cx=\"{}\" cy=\"-10\" r=\"17\" fill=\"{INK}\" fill-opacity=\"0.6\" stroke=\"{WHITE}\" stroke-width=\"4\"/>", M + 18.0)));
+            for (i, l) in pl.iter().enumerate() {
+                parts.push((h + 28.0 + i as f32 * 38.0, caps_svg(M + 64.0, 0.0, 28.0, 2.0, WHITE, 0.95, "start", l)));
+            }
+            h += 28.0 + (pl.len() as f32 - 1.0) * 38.0 + 10.0;
+        }
+        if !p.note.trim().is_empty() {
+            let nl = wrap(&ed.sans, Some(400.0), 22.0, max, p.note.trim());
+            for (i, l) in nl.iter().enumerate() {
+                parts.push((h + 40.0 + i as f32 * 30.0, format!("<text x=\"{M}\" y=\"0\" font-family=\"Work Sans\" font-size=\"22\" fill=\"{WHITE}\" fill-opacity=\"0.62\">{}</text>", esc(l))));
+            }
+            h += 40.0 + (nl.len() as f32 - 1.0) * 30.0;
+        }
+        let top = block_end - h;
+        if top < 230.0 {
+            return None;
+        }
+        let mut s = background(p, false);
+        s.push_str(&top_row(kit));
+        for (y, part) in parts {
+            s.push_str(&format!("<g transform=\"translate(0 {})\">{part}</g>", top + y));
+        }
+        let row = H - 165.0;
+        if carousel && role == Role::Cover {
+            s.push_str(&caps_svg(M, row + 10.0, 26.0, 2.0, WHITE, 0.95, "start", "Scroll to find out more!"));
+            s.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"152\" height=\"72\" rx=\"36\" fill=\"none\" stroke=\"{WHITE}\" stroke-width=\"2.5\"/>", W - M - 152.0, row - 36.0));
+            s.push_str(&arrow(W - M - 46.0, row, 62.0));
+        } else if carousel {
+            // the slide number in yellow italics, and a dot for each point with this one filled
+            let points = count.saturating_sub(2).max(1);
+            let n = index.saturating_sub(1);
+            s.push_str(&format!("<text x=\"{M}\" y=\"{}\" font-family=\"Newsreader\" font-style=\"italic\" font-size=\"110\" fill=\"{BUTTER}\">{n:02}</text>", row + 30.0));
+            let dots = points.min(8);
+            let x0 = W - M - 92.0 - dots as f32 * 36.0;
+            for d in 0..dots {
+                let on = d < n;
+                s.push_str(&format!("<circle cx=\"{}\" cy=\"{row}\" r=\"13\" fill=\"{}\" stroke=\"{WHITE}\" stroke-width=\"3\"/>", x0 + d as f32 * 36.0 + 13.0, if on { WHITE } else { "none" }));
+            }
+            s.push_str(&arrow(W - M, row, 64.0));
+        } else {
+            s.push_str(&format!("<rect x=\"{M}\" y=\"{}\" width=\"{}\" height=\"1.5\" fill=\"{WHITE}\" fill-opacity=\"0.25\"/>", H - 110.0, W - 2.0 * M));
+            s.push_str(&format!("<text x=\"{M}\" y=\"{}\" font-family=\"Work Sans\" font-size=\"24\" letter-spacing=\"0.5\" fill=\"{WHITE}\" fill-opacity=\"0.75\">{}</text>", H - 66.0, esc(FOOTER)));
+        }
+        Some(s)
+    }
+
+    pub fn page(kit: &Kit, ed: &EdFonts, p: &Page, role: Role, index: usize, count: usize) -> Result<String> {
+        let open = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{W}\" height=\"{H}\" viewBox=\"0 0 {W} {H}\">");
+        if role == Role::End {
+            return end_page(kit, ed, p).map(|b| format!("{open}{b}</svg>")).ok_or_else(|| anyhow!("too many words for the last slide: keep it to one short line and one short ask"));
+        }
+        for &size in if role == Role::Point { POINT } else { COVER } {
+            if let Some(b) = body_page(kit, ed, p, role, index, count, size) {
+                return Ok(format!("{open}{b}</svg>"));
+            }
+        }
+        Err(anyhow!("too many words for one {}: shorten the headline, the text or the list", if count > 1 { "slide" } else { "post" }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,7 +1097,7 @@ mod tests {
         let sof = j.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
         assert_eq!(u16::from_be_bytes([j[sof + 5], j[sof + 6]]), 1350);
         assert_eq!(u16::from_be_bytes([j[sof + 7], j[sof + 8]]), 1080);
-        assert!(svg.contains("#0B163E") && svg.contains(FOOTER.split(' ').next().unwrap()));
+        assert!(svg.contains(FOOTER.split(' ').next().unwrap()) && svg.contains("MRA REAL ESTATE"), "the site line and the top row");
     }
 
     #[test]
@@ -797,7 +1131,9 @@ mod tests {
         let roles: Vec<Role> = pages(Format::Carousel, &c).into_iter().map(|(_, r)| r).collect();
         assert_eq!(roles, vec![Role::Cover, Role::Point, Role::Point, Role::End]);
         let svg = page_svg(&kit(), &pages(Format::Carousel, &c)[1].0, Role::Point, 2, 4).unwrap();
-        assert!(svg.contains(">01</text>") && svg.contains(">02</text>") && svg.contains("NEXT"));
+        assert!(svg.contains(">01</text>") && svg.contains("<circle"), "the slide number and its dots");
+        let end = page_svg(&kit(), &pages(Format::Carousel, &c)[3].0, Role::End, 4, 4).unwrap();
+        assert!(end.contains("@mra.realestate") && end.contains("@mradhaka") && end.contains("ASK US"), "the end page has MRA's handles");
     }
 
     #[test]
