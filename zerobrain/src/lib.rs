@@ -26,6 +26,7 @@ pub mod syllabus;
 pub mod knowledge;
 pub mod kumo;
 pub mod landlook;
+pub mod plotfind;
 pub mod teach;
 pub mod telegram;
 pub mod tgformat;

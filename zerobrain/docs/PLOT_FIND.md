@@ -1,0 +1,29 @@
+# Find a plot (/plotfind)
+
+Which dag(s) a private-project plot most likely sits on, from the least information, with free sources only.
+Taught from MRA's plot-search playbook (United City run, 28 Dec 2026).
+
+What it asks first, in one message: the project (or district and upazila), the plot size in katha, the mouza and
+one dag from a deed in the same block, which end (far from a block that isn't it, named by an owner or its dags,
+or a corner), and a map pin if he has one.
+
+What it does:
+1. Reads DLRMS's free mutation dag search for the deed's dags +/- 6 (at most 30 searches a run) and finds where
+   the run of records ends (a dag with no record).
+2. Reads ownership: dags only the developer holds (unsold, or kept for a road), and names that repeat on
+   neighbouring dags (one family's block, name match only).
+3. Crosses out the blocks he says are not the target. For "far from", the far end of the run from those blocks;
+   the corner sits on the last 2 or 3 recorded dags there. A block near the middle gives both ends, not a guess.
+4. Checks the candidates' survey (BRS) records: the original holding, its total area, and government land.
+5. Can run the Monte Carlo dag fit (plot_hunt) when the deeds give plot sizes and a plot-to-dag anchor.
+6. Answers with the most likely dags, how sure, why, free map links at the pin (Google satellite, Esri Wayback,
+   OpenStreetMap), the one free fact that would settle it, and the proof needed (developer's layout with dags,
+   the mouza map, or the Tk 120 copy, which he orders himself).
+
+Rules it keeps (from the run's mistakes): deeds and sketches before maps; never name a road from a pin; ask which
+end and which neighbours to exclude up front; a developer-only dag may be road land; owner names are "name match
+only"; a check counts only if it uses a number not taken from the answer.
+
+Guardrails: read only, through landlookup.py's browser (cart, payment, sign-in and application pages blocked);
+one lookup at a time, 30 searches an hour; nothing signed in to, sent, ordered or paid; owner names go only into
+his reply and are not saved.

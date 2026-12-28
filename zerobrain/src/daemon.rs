@@ -502,6 +502,16 @@ impl Daemon {
                 let t = crate::landlook::run(arg).await;
                 return self.reply(&t).await;
             }
+            "/plotfind" => {
+                if arg.trim().is_empty() {
+                    return self.reply(crate::plotfind::USAGE).await;
+                }
+                if crate::plotfind::missing(&crate::plotfind::parse(arg)).is_empty() {
+                    self.reply("🔎 Searching the free DLRMS records around your dag. This takes a few minutes.").await;
+                }
+                let t = crate::plotfind::run(arg).await;
+                return self.reply(&t).await;
+            }
             "/recording" => return self.reply(&crate::meetings::recording_text()).await,
             "/approve" => return self.approve(arg).await,
             "/deny" => return self.deny(arg).await,

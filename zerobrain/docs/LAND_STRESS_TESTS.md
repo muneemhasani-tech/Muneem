@@ -39,3 +39,29 @@ What this cannot test here: the real site's buttons in a real headless browser (
 Chromium or reach DLRMS by script). The clicks were checked by hand on the live site on 28 Dec 2026: mutation tab,
 Dhaka, Dhaka, Gulshan circle, mouza 7, "অধিকতর অনুসন্ধান", dag box "দাগ নংঃ", search, double-click preview. The
 first run on the laptop is the live check.
+
+## Part 2: Find a plot (/plotfind)
+
+The fake records follow the 28 Dec United City run (roads 109 and 113, deed dag 19066 for plot 34): a family
+block that is not the target on 19061, 19062, 19065 and 19066, the developer on 19064 and 19068 to 19070, no
+record on 19059 or 19071, and a government khatian on 19069's survey (BRS) record. Owner names are made up.
+
+Run them: `cd zerobrain/desktop && python3 -m pytest tests/test_plotfind.py` and `cd zerobrain && cargo test --lib plotfind`.
+
+| # | What he sends | What must happen | Where |
+|---|---|---|---|
+| P1 | United City, 10 katha, dag 19066, far from the family | Run 19060-19070; most likely 19070, 19069, 19068; never 19064 | pytest p01, cargo f05 |
+| P2 | The family name as Karim, karim, Kareem, করিম, KARIM | The same 4 dags crossed out | pytest p02 |
+| P3 | The block given by its dags | Same answer; a block near the middle lists both ends and says why | pytest p03, p03b |
+| P4 | The family at the high end | The far end is the low end | pytest p04 |
+| P5 | No known block | Both ends, low confidence | pytest p05 |
+| P6 | Mouza, dag, size or the known block missing | Asked for all at once; nothing searched | pytest p06, cargo f02 |
+| P7 | Deed dags far apart | At most 30 searches in a run | pytest p07 |
+| P8 | Site down | Clear stop | pytest p08 |
+| P9 | Titles like মোঃ | Never read as a family name | pytest p09 |
+| P10 | A pin | Free map links: Google satellite, Esri Wayback, OpenStreetMap | pytest p10 |
+| P11 | Government land on a candidate | Moved to the bottom; survey (BRS) government land is named | pytest p01, p11 |
+| P12 | The dag fit (plot_hunt) | Reproduces the plot thread's run 4: 19066 touched 80-93%, 19064 main 12% at most | pytest p12 |
+| P13 | His whole message | ZeroBrain runs the real program on the fake records | pytest p13, cargo f05 |
+| P14 | Name matching | Spelling slips match (Rahman, রহমান); different names never do (Rahman/Rahima, Rahim/Rahima) | pytest p14 |
+| P15 | Other ways he says it | "10 katha" without "size", "dags 19060-19070", "not 19065 19066", "corner" | cargo f03 |

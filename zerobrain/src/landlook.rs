@@ -36,7 +36,7 @@ pub const USAGE: &str = "To look up land records, send the place and a khatian o
 const SURVEYS: [&str; 9] = ["cs", "sa", "rs", "bs", "brs", "bds", "peti", "diara", "city"];
 
 /// Private townships: (words as typed, district, revenue circle). The mouza still comes from the deed.
-const TOWNSHIPS: [(&str, &str, &str); 4] = [
+pub(crate) const TOWNSHIPS: [(&str, &str, &str); 4] = [
     ("united city", "Dhaka", "Gulshan"),
     ("bashundhara r/a", "Dhaka", "Gulshan"),
     ("bashundhara", "Dhaka", "Gulshan"),
@@ -46,7 +46,7 @@ const TOWNSHIPS: [(&str, &str, &str); 4] = [
 const DEED_HELP: &str = "From the deed, I need what its schedule (তফসিল) lists: the district, upazila (thana), mouza with its JL number, and a dag or khatian number with its survey (RS, BS, BRS, or mutation). Send those like this:\n/landlook United City mutation mouza Boro Kathaldia dag 19064\nOr send the deed's schedule page as a photo with the caption khatian and I'll read it.";
 
 /// A dropped map pin like "23.802784, 90.455269" (Bangladesh's box).
-fn pin(arg: &str) -> Option<(f64, f64)> {
+pub(crate) fn pin(arg: &str) -> Option<(f64, f64)> {
     let nums: Vec<f64> = arg.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).filter_map(|w| w.parse::<f64>().ok()).collect();
     nums.windows(2).find(|w| (20.0..27.0).contains(&w[0]) && (88.0..93.0).contains(&w[1]) && arg.contains('.')).map(|w| (w[0], w[1]))
 }
@@ -322,11 +322,14 @@ pub fn command_line(a: &Ask) -> Vec<String> {
 
 /// At most this many site lookups an hour, one at a time, so ZeroBrain is a polite visitor to a government site.
 pub const PER_HOUR: usize = 30;
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static RECENT: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+/// Tests that run lookups take turns, since the one-at-a-time lock and the command settings are shared.
+#[cfg(test)]
+pub(crate) static TEST_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static RECENT: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
 
 /// Room for one more lookup this hour? Counts it if so.
-fn take_slot(now: std::time::Instant, recent: &mut Vec<std::time::Instant>) -> bool {
+pub(crate) fn take_slot(now: std::time::Instant, recent: &mut Vec<std::time::Instant>) -> bool {
     recent.retain(|t| now.duration_since(*t) < std::time::Duration::from_secs(3600));
     if recent.len() >= PER_HOUR {
         return false;
@@ -367,8 +370,7 @@ pub async fn run(arg: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The tests that set LAND_LOOKUP_CMD take turns, since the setting is shared by the whole test run.
-    static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use super::TEST_TURN as ENV;
 
     #[test]
     fn the_short_form_and_the_keyword_form_mean_the_same() {
