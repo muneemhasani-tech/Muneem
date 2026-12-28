@@ -772,6 +772,127 @@ async fn finish(ctx: &Ctx<'_>, brand: &Brand, f: design::Format, id: String, top
     Ok(Out::Designs { files, text, keyboard })
 }
 
+/// A design asked for in plain words ("Make a carousel on why plot buyers should check the khatian") as the `make`
+/// arguments it stands for ("carousel why plot buyers should check the khatian"), or None to leave it as chat.
+/// Narrow on purpose: an asking verb, then a carousel, static or picture post, then what it is about. Questions
+/// ("what is a carousel?"), changes ("make the carousel shorter") and website work ("design a carousel component
+/// for the site") stay where they went before. It only draws a draft; posting still waits for his Approve.
+pub fn plain_request(text: &str) -> Option<String> {
+    let t = text.trim();
+    if t.is_empty() || t.starts_with('/') || t.chars().count() > 1500 {
+        return None;
+    }
+    // words with where each starts in `t`, so the topic keeps his own spelling and line breaks
+    let mut toks: Vec<(usize, &str)> = Vec::new();
+    let mut start = None;
+    for (i, c) in t.char_indices() {
+        match (c.is_whitespace(), start) {
+            (true, Some(s)) => {
+                toks.push((s, &t[s..i]));
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        toks.push((s, &t[s..]));
+    }
+    let word = |i: usize| -> String { toks.get(i).map(|(_, w)| w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()).unwrap_or_default() };
+    // a word that ends in ':' or '-' (or is one) already starts the topic: "a carousel: why ..."
+    let ends_clause = |i: usize| toks.get(i).is_some_and(|(_, w)| w.ends_with([':', '-', '—', '–']));
+    let mut i = 0;
+    while ["please", "pls", "plz", "hey", "hi", "ok", "okay", "kindly", "can", "could", "would", "will", "you"].contains(&word(i).as_str()) {
+        i += 1;
+    }
+    match (word(i).as_str(), word(i + 1).as_str()) {
+        ("make" | "create" | "design" | "draw" | "prepare" | "generate" | "do", _) => i += 1,
+        ("give" | "send", "me" | "us") | ("i" | "we", "need" | "want") => i += 2,
+        _ => return None,
+    }
+    if ["me", "us"].contains(&word(i).as_str()) {
+        i += 1;
+    }
+    let mut count: Option<usize> = None;
+    let mut count_end = usize::MAX; // where a "5 slides" before the kind word ended
+    let slides_word = |w: &str| w == "slide" || w == "slides";
+    // "a", "one", "new", "mra", "instagram", "5 slide", "5-slide" ...
+    loop {
+        let w = word(i);
+        if ["a", "an", "one", "another", "new", "quick", "short", "simple", "nice", "mra", "mra's", "instagram", "insta", "ig", "facebook", "fb"].contains(&w.as_str()) {
+            i += 1;
+        } else if let Some(n) = w.split('-').next().and_then(|n| n.parse::<usize>().ok()).filter(|_| w.contains('-') && slides_word(w.split('-').nth(1).unwrap_or(""))) {
+            count = Some(n);
+            i += 1;
+            count_end = i;
+        } else if let (Ok(n), true) = (w.parse::<usize>(), slides_word(&word(i + 1))) {
+            count = Some(n);
+            i += 2;
+            count_end = i;
+        } else {
+            break;
+        }
+    }
+    let kind = match (word(i).as_str(), word(i + 1).as_str()) {
+        ("carousel" | "carousels", _) => {
+            i += 1;
+            "carousel"
+        }
+        // "make 5 slides on ...": the slides were the kind word
+        _ if count_end == i && toks[i - 1].1.to_lowercase().contains("slides") => "carousel",
+        ("swipe", "post" | "posts") => {
+            i += 2;
+            "carousel"
+        }
+        ("static" | "statics", _) => {
+            i += 1;
+            "static"
+        }
+        ("picture" | "image" | "photo", "post") => {
+            i += 2;
+            "static"
+        }
+        _ => return None,
+    };
+    let mut open = ends_clause(i - 1);
+    if !open && ["post", "posts", "design"].contains(&word(i).as_str()) {
+        open = ends_clause(i);
+        i += 1;
+    }
+    // "of 5 slides", "with 5 slides", ", 5 slides"
+    if !open {
+        let j = if ["of", "with"].contains(&word(i).as_str()) { i + 1 } else { i };
+        if let (Ok(n), true) = (word(j).parse::<usize>(), slides_word(&word(j + 1))) {
+            count = Some(n);
+            open = ends_clause(j + 1);
+            i = j + 2;
+        }
+    }
+    // "for mra", "for instagram": who it is for, not what it is about
+    if !open && word(i) == "for" && ["mra", "instagram", "insta", "ig", "facebook", "fb", "our"].contains(&word(i + 1).as_str()) {
+        i += if word(i + 1) == "our" { 3 } else { 2 };
+        open = ends_clause(i - 1);
+    }
+    if !open {
+        match word(i).as_str() {
+            "on" | "about" | "explaining" | "showing" | "covering" | "regarding" => i += 1,
+            "that" if ["explains", "shows", "says"].contains(&word(i + 1).as_str()) => i += 2,
+            "to" if word(i + 1) == "explain" => i += 2,
+            // the topic itself: "a carousel why buyers ...", "a static how to ..."
+            "why" | "how" | "what" | "which" | "when" | "where" => {}
+            _ => return None,
+        }
+    }
+    let (at, _) = *toks.get(i)?;
+    let topic = t[at..].trim_start_matches(|c: char| c.is_whitespace() || [':', '-', '—', '–'].contains(&c)).trim();
+    if !topic.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    // the slide count goes where `make` reads it ("5 slides: ...")
+    let n = count.filter(|_| kind == "carousel").map(|n| format!("{n} slides: ")).unwrap_or_default();
+    Some(format!("{kind} {n}{topic}"))
+}
+
 pub async fn run(ctx: &Ctx<'_>, args: &str) -> Result<Out> {
     let mut brand = Brand::from_params(&ctx.skill.meta.params);
     brand.skill = ctx.skill.meta.name.clone();
