@@ -447,6 +447,11 @@ impl Agent {
                                 "denied by policy: {why}{}",
                                 if tainted { " (this turn already read untrusted web/email content; ask the owner to send a fresh message for that action)" } else { "" }
                             ),
+                            Verdict::NeedsApproval { id, .. } if t.precheck(&args).is_err() => {
+                                let why = t.precheck(&args).err().map(|e| e.to_string()).unwrap_or_default();
+                                self.broker.deny(&id); // un-park it: he never sees a card for it
+                                format!("refused before asking the owner: {why}. Nothing was queued and nothing ran. Tell the owner this, in plain words.")
+                            }
                             Verdict::NeedsApproval { id, summary } => {
                                 if call.name == "computer_run" {
                                     program_asked.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -707,6 +712,27 @@ pub mod tests {
         a.respond("run python", "").await.unwrap();
         assert!(a.run_approved("CAP-2").await.is_err());
         assert_eq!(a.broker().pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_refused_program_never_gets_an_approve_card() {
+        use crate::tools::computer::ComputerRunTool;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let (ws, bin) = (root.join("ws"), root.join("bin"));
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("cli-anything-mermaid"), "").unwrap();
+        let tool = || -> Vec<Arc<dyn Tool>> { vec![Arc::new(ComputerRunTool::new(vec![ws.clone()], ws.clone(), root.join("data"), vec![], false, 10).only(Some(bin.clone())))] };
+        let llm = ScriptedLlm::new(vec![tool_call("computer_run", r#"{"argv":["python3","--version"]}"#), Message::new("assistant", "I can't run python3 here.")]);
+        let a = Agent::new(llm.clone(), tool(), vec![]);
+        let out = a.respond("run python3 --version on my computer", "").await.unwrap();
+        assert!(!out.contains("/approve"), "{out}");
+        assert_eq!(a.broker().pending_count(), 0);
+        // an installed CLI-Anything program still asks first
+        let a = Agent::new(ScriptedLlm::new(vec![tool_call("computer_run", r#"{"argv":["cli-anything-mermaid","--help"]}"#), Message::new("assistant", "Waiting.")]), tool(), vec![]);
+        assert!(a.respond("run cli-anything-mermaid --help", "").await.unwrap().contains("/approve CAP-1"));
+        assert_eq!(a.broker().pending_count(), 1);
     }
 
     #[tokio::test]

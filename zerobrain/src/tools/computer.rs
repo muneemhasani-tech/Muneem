@@ -208,6 +208,9 @@ impl Tool for ComputerRunTool {
     fn returns_untrusted(&self) -> bool {
         true // program output can contain anything (file contents, web responses)
     }
+    fn precheck(&self, args: &Value) -> Result<()> {
+        self.plan(args).map(|_| ())
+    }
     async fn call(&self, args: Value) -> Result<String> {
         let plan = self.plan(&args)?;
         let _guard = self.busy.try_lock().map_err(|_| anyhow!("another computer_run is still in progress"))?;

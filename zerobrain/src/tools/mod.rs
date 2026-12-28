@@ -33,6 +33,11 @@ pub trait Tool: Send + Sync {
     fn read_only(&self) -> bool {
         false
     }
+    /// Checks a call would be refused anyway, before it is parked for the owner's approval, so he is never shown an
+    /// Approve button for something that cannot run. It changes nothing; `call` checks again when it runs.
+    fn precheck(&self, _args: &Value) -> Result<()> {
+        Ok(())
+    }
 }
 
 pub const MAX_OUTPUT: usize = 8 * 1024;
