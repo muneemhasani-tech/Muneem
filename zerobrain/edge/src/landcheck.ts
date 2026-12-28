@@ -51,6 +51,8 @@ export function landcheckCommand(arg: string, acquired: AcqList | null = null): 
       `Then send me the khatian photo with the caption "khatian" and the deed details, like: khatian owner Abdul Karim, dag 3381, 8.25 decimal. For the DAP report, use the caption "dap". I'll read it and tell you what doesn't match.`,
       "",
       "A khatian copy with a QR code costs Tk 120 on the same site. The search is free.",
+      "",
+      "Or let your laptop do step 1: /landlook Narayanganj Araihazar RS mouza 9 khatian 5 (district, upazila, survey, mouza, khatian).",
     ].join("\n"),
   };
 }

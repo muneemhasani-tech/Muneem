@@ -494,6 +494,14 @@ impl Daemon {
             "/usage" => return self.reply(&self.usage_report()).await,
             "/meetings" => return self.meetings_command(arg).await,
             "/notes" => return self.reply(crate::meetings::NOTES_USAGE).await,
+            "/landlook" => {
+                if arg.trim().is_empty() {
+                    return self.reply(crate::landlook::USAGE).await;
+                }
+                self.reply("🔎 Looking it up on DLRMS's free search. This takes up to a minute.").await;
+                let t = crate::landlook::run(arg).await;
+                return self.reply(&t).await;
+            }
             "/recording" => return self.reply(&crate::meetings::recording_text()).await,
             "/approve" => return self.approve(arg).await,
             "/deny" => return self.deny(arg).await,

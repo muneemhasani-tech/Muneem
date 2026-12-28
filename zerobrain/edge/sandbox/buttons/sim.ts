@@ -5,7 +5,7 @@ import { isPostsAsk } from "../../src/offline";
 import { AFTER_FILE, AREAS_HOME, BACK, HOME, HOME_ROWS, JOBS, OTHER, type Area, type Job } from "./map";
 
 /** Commands the laptop understands (its /help), for jobs that run there. */
-export const LAPTOP_COMMANDS = ["/remember", "/forget", "/memory", "/tidy", "/stop", "/resume", "/syllabus", "/ventures", "/venture", "/wrong", "/usage", "/engines", "/skills", "/skill", "/notes", "/meetings", "/recording", "/code", "/status", "/tasks", "/jobs", "/cancel", "/approve", "/deny", "/here", "/claude"];
+export const LAPTOP_COMMANDS = ["/remember", "/forget", "/memory", "/tidy", "/stop", "/resume", "/syllabus", "/ventures", "/venture", "/wrong", "/usage", "/engines", "/skills", "/skill", "/notes", "/meetings", "/recording", "/code", "/status", "/tasks", "/jobs", "/cancel", "/approve", "/deny", "/here", "/claude", "/landlook"];
 
 export type Button = { text: string; data: string };
 export interface Screen { text: string; buttons: Button[][]; kind: "home" | "area" | "step" | "run" | "everything" | "file" }
