@@ -31,7 +31,7 @@ PAGE = """<!doctype html><html><body>
   <div><div><label for="dag">দাগ নংঃ</label><input id="dag"></div><button class="go" data-k="dag">খুজুন</button></div>
 </div>
 <script>
-const DAGS = {dags}; const FULL = {full};
+const DAGS = {dags}; const FULL = {full}; const NOT_FOUND = {nf};
 let loading = false; window.presses = 0; window.lost = 0;
 function show(rows) {{ const ul = document.getElementById("list"); ul.innerHTML = "";
   rows.forEach(t => {{ const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); }}); }}
@@ -41,7 +41,7 @@ document.getElementById("more").onclick = () => {{ window.presses++;
   const f = document.getElementById("form"); f.style.display = f.style.display == "none" ? "block" : "none"; }};
 document.querySelectorAll(".go").forEach(b => b.onclick = () => {{
   const v = document.getElementById(b.dataset.k).value.trim();
-  setTimeout(() => {{ show(DAGS[v] || []); document.getElementById("form").style.display = "none";
+  setTimeout(() => {{ show(DAGS[v] || [NOT_FOUND]); document.getElementById("form").style.display = "none";
     document.getElementById("more").style.display = "none"; document.getElementById("clear").style.display = ""; }}, 300); }});
 document.getElementById("clear").onclick = () => {{ loading = true; show([]);
   document.getElementById("clear").style.display = "none"; document.getElementById("more").style.display = "";
@@ -54,7 +54,8 @@ class OfflineBrowser(L.Browser):
         import json
         self.page.goto("about:blank")
         self.page.set_content(PAGE.format(khatians=ONE(L.KHATIANS), dags=json.dumps(DAGS, ensure_ascii=False),
-                                          full=json.dumps(FULL, ensure_ascii=False)))
+                                          full=json.dumps(FULL, ensure_ascii=False),
+                                          nf=json.dumps(L.site_text("খতিয়ান খুঁজে পাওয়া যায়নি"), ensure_ascii=False)))
         self._column(L.KHATIANS).locator("li").first.wait_for(timeout=10000)
 
 
@@ -85,6 +86,13 @@ def test_owner_search_after_a_dag_search(browser):
     browser.search_dag("১৯০৬৪")
     browser.page.evaluate("DAGS['করিম'] = ['১২৩৪৫ - করিম']")
     assert browser.search_owner("করিম") == ["১২৩৪৫ - করিম"]
+
+
+def test_a_search_that_finds_nothing_gives_no_rows_not_the_sites_message(browser):
+    """29 Dec 2026: an owner search with no match left "খতিয়ান খুঁজে পাওয়া যায়নি" as the list's only line; /plotfind took
+    it for a khatian, tried to open its preview and timed out (live test 9)."""
+    assert browser.search_owner("কেউ নেই") == []
+    assert browser.search_dag("১৯০৬৪") == DAGS["১৯০৬৪"]  # and the next search still works
 
 
 def test_form_that_never_opens_stops_with_a_clear_message(browser):

@@ -89,6 +89,10 @@ def same_text(s: str) -> str:
     return s
 
 
+# What DLRMS puts in the khatian list when a search finds nothing ("খতিয়ান খুঁজে পাওয়া যায়নি", seen 29 Dec 2026).
+NOT_FOUND = same_text("খুঁজে পাওয়া যায়নি")
+
+
 def site_text(s: str) -> str:
     """The same words in DLRMS's spelling: য় ড় ঢ় as one character."""
     s = same_text(s)
@@ -508,6 +512,8 @@ class Browser:
         rows = []
         while time.time() < end:
             rows = [t.strip() for t in col.locator("li").all_inner_texts() if t.strip()]
+            if rows and all(NOT_FOUND in same_text(r) for r in rows):
+                return []  # the site's "khatian not found" line, not a khatian
             if rows:
                 break
             time.sleep(0.5)
