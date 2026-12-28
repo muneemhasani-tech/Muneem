@@ -56,6 +56,8 @@ pub struct Kit {
     logo_b64: Option<String>,
     /// MRA's posted carousel look (Newsreader serif, its italic, Work Sans); None draws the older navy look.
     ed: Option<EdFonts>,
+    /// The clear look (light page, big bold words, one drawing that carries the point); needs `ed` for Work Sans.
+    clear: bool,
 }
 
 struct EdFonts {
@@ -78,14 +80,24 @@ impl Kit {
             Some(logo),
         )?;
         // the look of MRA's own posted carousels is the default; ZB_DESIGN_STYLE=classic keeps the older navy pages
-        if std::env::var("ZB_DESIGN_STYLE").map(|v| v != "classic").unwrap_or(true) {
+        // and ZB_DESIGN_STYLE=clear draws the clear look
+        let style = std::env::var("ZB_DESIGN_STYLE").unwrap_or_default();
+        if style.trim() != "classic" {
             k.add_editorial(
                 include_bytes!("../../assets/design/Newsreader.ttf").to_vec(),
                 include_bytes!("../../assets/design/Newsreader-Italic.ttf").to_vec(),
                 include_bytes!("../../assets/design/WorkSans.ttf").to_vec(),
             )?;
         }
+        if style.trim() == "clear" {
+            k.clear = true;
+        }
         Ok(k)
+    }
+
+    /// Draw the clear look (only once the posted-look fonts are in).
+    pub fn use_clear(&mut self) {
+        self.clear = self.ed.is_some();
     }
 
     /// Turn on the posted-carousel look with these three fonts.
@@ -108,7 +120,7 @@ impl Kit {
         db.load_font_data(serif.clone());
         db.load_font_data(sans.clone());
         db.load_font_data(sans_bold.clone());
-        Ok(Kit { db: Arc::new(db), serif, sans, sans_bold, logo_b64: logo_png.map(|b| b64(&b)), ed: None })
+        Ok(Kit { db: Arc::new(db), serif, sans, sans_bold, logo_b64: logo_png.map(|b| b64(&b)), ed: None, clear: false })
     }
 }
 
@@ -208,6 +220,9 @@ const BOTTOM: f32 = H - M - 110.0; // where it must end (footer and swipe hint b
 /// for carousels (count 1 = a static post).
 pub fn page_svg(kit: &Kit, p: &Page, role: Role, index: usize, count: usize) -> Result<String> {
     if let Some(ed) = &kit.ed {
+        if kit.clear {
+            return clear::page(kit, ed, p, role, index, count);
+        }
         return editorial::page(kit, ed, p, role, index, count);
     }
     let sizes = if role == Role::Point { POINT_SIZES } else { COVER_SIZES };
@@ -921,7 +936,7 @@ mod editorial {
         format!("<path d=\"M{} {y} H{x} M{} {} L{x} {y} L{} {}\" stroke=\"{WHITE}\" stroke-width=\"4\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", x - len, x - 18.0, y - 14.0, x - 18.0, y + 14.0)
     }
 
-    fn icon(kind: &str, x: f32, y: f32) -> String {
+    pub(super) fn icon(kind: &str, x: f32, y: f32) -> String {
         // simple drawn marks (no brand artwork): a camera outline, an f in a circle, a play button, a note
         match kind {
             "ig" => format!("<rect x=\"{x}\" y=\"{}\" width=\"46\" height=\"46\" rx=\"13\" fill=\"none\" stroke=\"{WHITE}\" stroke-width=\"4\"/><circle cx=\"{}\" cy=\"{}\" r=\"10\" fill=\"none\" stroke=\"{WHITE}\" stroke-width=\"4\"/><circle cx=\"{}\" cy=\"{}\" r=\"3\" fill=\"{WHITE}\"/>", y - 36.0, x + 23.0, y - 13.0, x + 36.0, y - 26.0),
@@ -1073,6 +1088,410 @@ mod editorial {
     }
 }
 
+// ---------- the clear look ----------
+//
+// Learned from Corp Nine's carousels (its Behance page, Dec 2026) and made calmer for MRA: a light page, one big
+// bold headline with its key words in MRA gold, a short line under it, lots of air, and one drawing that carries
+// the point (a staircase that shows how far into the list you are, a house, or a photo framed like a site plan).
+// What it adds that Corp Nine's slides lack: a slide counter, a progress bar, a readable body size, and MRA's own
+// three colours only (navy #0B163E, gold #C8922A, white), as in the Q4 content calendar.
+
+mod clear {
+    use super::*;
+
+    const PAPER: &str = "#F6F4EF"; // warm off-white page
+    const CM: f32 = 88.0; // margin
+    const TAGLINE: &str = "Every deed checked. Every deal defensible.";
+    const SITE: &str = "mrarealestatebd.com";
+    const HEAD_W: f32 = 720.0; // headline weight (Work Sans is a variable font)
+
+    const COVER: &[f32] = &[118.0, 106.0, 96.0, 88.0, 80.0, 72.0, 64.0];
+    const POINT: &[f32] = &[96.0, 88.0, 80.0, 72.0, 64.0, 58.0];
+    const ENDS: &[f32] = &[112.0, 100.0, 92.0, 84.0, 76.0, 68.0, 60.0];
+
+    fn track(size: f32) -> f32 {
+        -0.03 * size
+    }
+
+    fn sans_w(ed: &EdFonts, weight: f32, size: f32, tr: f32, s: &str) -> f32 {
+        width_of(&ed.sans, Some(weight), size, s) + tr * s.chars().count() as f32
+    }
+
+    /// The headline's words, each marked true when it is part of the gold phrase.
+    fn marked(headline: &str, gold: &str) -> Vec<(String, bool)> {
+        let lower = headline.to_lowercase();
+        let g = gold.trim().to_lowercase();
+        let (gs, ge) = match (!g.is_empty()).then(|| lower.find(&g)).flatten() {
+            Some(i) => (i, i + g.len()),
+            None => (usize::MAX, usize::MAX),
+        };
+        let mut out = Vec::new();
+        let mut at = 0;
+        for w in headline.split(' ').filter(|w| !w.is_empty()) {
+            let start = lower[at..].find(&w.to_lowercase()).map(|i| i + at).unwrap_or(at);
+            at = start + w.len();
+            out.push((w.to_string(), start >= gs && start < ge));
+        }
+        out
+    }
+
+    /// Wrap the headline, avoiding a last line of one word when narrower lines give the same number of lines.
+    fn head_lines(ed: &EdFonts, size: f32, max: f32, headline: &str, gold: &str) -> Vec<Vec<(String, bool)>> {
+        let l = head_wrap(ed, size, max, headline, gold);
+        if l.len() > 1 && l.last().map(|x| x.len() == 1).unwrap_or(false) {
+            for k in 1..=10 {
+                let t = head_wrap(ed, size, max * (1.0 - 0.03 * k as f32), headline, gold);
+                if t.len() == l.len() && t.last().map(|x| x.len() > 1).unwrap_or(false) {
+                    return t;
+                }
+            }
+        }
+        l
+    }
+
+    /// Wrap the headline; empty when a single word is wider than the line.
+    fn head_wrap(ed: &EdFonts, size: f32, max: f32, headline: &str, gold: &str) -> Vec<Vec<(String, bool)>> {
+        let wid = |ws: &[(String, bool)]| sans_w(ed, HEAD_W, size, track(size), &ws.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" "));
+        let mut lines: Vec<Vec<(String, bool)>> = Vec::new();
+        let mut cur: Vec<(String, bool)> = Vec::new();
+        for w in marked(headline, gold) {
+            let mut t = cur.clone();
+            t.push(w.clone());
+            if cur.is_empty() || wid(&t) <= max {
+                cur = t;
+            } else {
+                lines.push(std::mem::take(&mut cur));
+                cur = vec![w];
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        if lines.iter().any(|l| wid(l) > max) {
+            return vec![];
+        }
+        lines
+    }
+
+    fn head_svg(y: f32, size: f32, line: &[(String, bool)], ink: &str) -> String {
+        let mut t = format!("<text x=\"{CM}\" y=\"{y}\" font-family=\"Work Sans\" font-weight=\"{HEAD_W}\" font-size=\"{size}\" letter-spacing=\"{}\" fill=\"{ink}\">", track(size));
+        for (i, (w, g)) in line.iter().enumerate() {
+            let w = if i == 0 { esc(w) } else { format!(" {}", esc(w)) };
+            if *g {
+                t.push_str(&format!("<tspan fill=\"{GOLD}\">{w}</tspan>"));
+            } else {
+                t.push_str(&format!("<tspan>{w}</tspan>"));
+            }
+        }
+        t.push_str("</text>");
+        t
+    }
+
+    /// Wrap body text, and avoid a last line of one word by trying slightly narrower lines (no more lines).
+    fn lines(ed: &EdFonts, weight: f32, size: f32, max: f32, text: &str) -> Vec<String> {
+        let l = wrap(&ed.sans, Some(weight), size, max, text.trim());
+        if l.iter().any(|x| width_of(&ed.sans, Some(weight), size, x) > max) {
+            return vec![];
+        }
+        let lone = |v: &[String]| v.len() > 1 && v.last().map(|x| !x.contains(' ')).unwrap_or(false);
+        if lone(&l) {
+            for k in 1..=8 {
+                let t = wrap(&ed.sans, Some(weight), size, max * (1.0 - 0.03 * k as f32), text.trim());
+                if t.len() == l.len() && !lone(&t) {
+                    return t;
+                }
+            }
+        }
+        l
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text(x: f32, y: f32, weight: f32, size: f32, fill: &str, opacity: f32, anchor: &str, tr: f32, s: &str) -> String {
+        format!("<text x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor}\" font-family=\"Work Sans\" font-weight=\"{weight}\" font-size=\"{size}\" letter-spacing=\"{tr}\" fill=\"{fill}\" fill-opacity=\"{opacity}\">{}</text>", esc(s))
+    }
+
+    fn defs() -> String {
+        "<defs><filter id=\"cut\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feColorMatrix type=\"matrix\" values=\"0.3827 1.2874 0.1300 0 -0.3 0.3827 1.2874 0.1300 0 -0.3 0.3827 1.2874 0.1300 0 -0.3 0 0 0 0 1\"/></filter>\
+<filter id=\"mono\"><feColorMatrix type=\"saturate\" values=\"0\"/><feComponentTransfer><feFuncR type=\"linear\" slope=\"1.12\" intercept=\"-0.05\"/><feFuncG type=\"linear\" slope=\"1.12\" intercept=\"-0.05\"/><feFuncB type=\"linear\" slope=\"1.12\" intercept=\"-0.03\"/></feComponentTransfer></filter></defs>"
+            .to_string()
+    }
+
+    fn logo(kit: &Kit, x: f32, y: f32, w: f32, fill: &str) -> String {
+        match &kit.logo_b64 {
+            Some(b) => format!(
+                "<mask id=\"cl{y}\"><image x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{w}\" filter=\"url(#cut)\" xlink:href=\"data:image/png;base64,{b}\"/></mask><rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{w}\" fill=\"{fill}\" mask=\"url(#cl{y})\"/>"
+            ),
+            None => text(x + w, y + w * 0.6, 700.0, w * 0.4, fill, 1.0, "end", 0.0, "MRA"),
+        }
+    }
+
+    /// Counter on the left ("02 / 06", or the brand name on a single post) and the logo on the right.
+    fn top_row(kit: &Kit, index: usize, count: usize, ink: &str) -> String {
+        let left = if count > 1 { format!("{index:02} / {count:02}") } else { "MRA REAL ESTATE".to_string() };
+        format!("{}{}", text(CM, 118.0, 560.0, 24.0, ink, 0.6, "start", 3.0, &left), logo(kit, W - CM - 104.0, 52.0, 104.0, ink))
+    }
+
+    fn arrow(x: f32, y: f32, len: f32, color: &str, width: f32) -> String {
+        format!("<path d=\"M{} {y} H{x} M{} {} L{x} {y} L{} {}\" stroke=\"{color}\" stroke-width=\"{width}\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>", x - len, x - 16.0, y - 14.0, x - 16.0, y + 14.0)
+    }
+
+    /// Corner marks like the corners of a site plan, around a box.
+    fn corners(x: f32, y: f32, w: f32, h: f32, len: f32) -> String {
+        let p = |d: String| format!("<path d=\"{d}\" stroke=\"{GOLD}\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"square\"/>");
+        [
+            p(format!("M{x} {} V{y} H{}", y + len, x + len)),
+            p(format!("M{} {y} H{} V{}", x + w - len, x + w, y + len)),
+            p(format!("M{x} {} V{} H{}", y + h - len, y + h, x + len)),
+            p(format!("M{} {} H{} V{}", x + w - len, y + h, x + w, y + h - len)),
+        ]
+        .concat()
+    }
+
+    /// The drawing at the foot of the page, inside top..bottom. None when there is no room for one.
+    fn picture(p: &Page, role: Role, index: usize, count: usize, top: f32, bottom: f32) -> Option<String> {
+        let mut h = bottom - top;
+        if h < 240.0 {
+            return None;
+        }
+        // keep air above a drawing: it carries the point, it should not fill the page
+        let top = if p.photo.is_none() && h > 470.0 { h = 470.0; bottom - h } else { top };
+        let (x, w) = (CM, W - 2.0 * CM);
+        if let Some(img) = &p.photo {
+            // the photo in black and white, framed by gold plan corners
+            let (bx, bw, by, bh) = (x + 18.0, w - 36.0, top + 18.0, h - 36.0);
+            let cut = img.crop_to(bw as u32, bh as u32).resize(bw as u32, bh as u32);
+            let j = cut.jpeg(86).ok()?;
+            return Some(format!(
+                "<clipPath id=\"ph\"><rect x=\"{bx}\" y=\"{by}\" width=\"{bw}\" height=\"{bh}\" rx=\"6\"/></clipPath><image x=\"{bx}\" y=\"{by}\" width=\"{bw}\" height=\"{bh}\" preserveAspectRatio=\"xMidYMid slice\" clip-path=\"url(#ph)\" filter=\"url(#mono)\" xlink:href=\"data:image/jpeg;base64,{}\"/>{}",
+                b64(&j),
+                corners(x, top, w, h, 56.0)
+            ));
+        }
+        match role {
+            Role::Point => {
+                // a staircase: one step for each point, the ones done and this one in gold
+                let points = count.saturating_sub(2).clamp(1, 8);
+                let n = index.saturating_sub(1).min(points);
+                let gap = 10.0;
+                let sw = (w - gap * (points as f32 - 1.0)) / points as f32;
+                let mut s = String::new();
+                for i in 0..points {
+                    let sh = h * (0.22 + 0.78 * (i as f32 + 1.0) / points as f32);
+                    let sx = x + i as f32 * (sw + gap);
+                    let sy = bottom - sh;
+                    let on = i < n;
+                    let (fill, op) = if on { (GOLD, 1.0) } else { (NAVY, 0.07) };
+                    s.push_str(&format!("<rect x=\"{sx}\" y=\"{sy}\" width=\"{sw}\" height=\"{sh}\" rx=\"4\" fill=\"{fill}\" fill-opacity=\"{op}\"/>"));
+                    let (ink, iop) = if on { (WHITE, 1.0) } else { (NAVY, 0.45) };
+                    let wt = if i + 1 == n { 700.0 } else { 500.0 };
+                    s.push_str(&text(sx + 18.0, sy + 44.0, wt, 28.0, ink, iop, "start", 1.0, &format!("{:02}", i + 1)));
+                }
+                Some(s)
+            }
+            _ => {
+                // a house on a ground line, in gold, with a door that is an up arrow
+                let gh = h.min(560.0);
+                let hw = gh * 0.92;
+                let hx = W - CM - hw;
+                let base = bottom;
+                let roof = base - gh;
+                let wall = base - gh * 0.55;
+                let door_w = hw * 0.2;
+                let dx = hx + hw / 2.0 - door_w / 2.0;
+                let (shoulder, tip) = (base - gh * 0.32, base - gh * 0.5);
+                let (al, ar, mid, dr) = (dx - door_w * 0.35, dx + door_w * 1.35, dx + door_w / 2.0, dx + door_w);
+                let (peak, right) = (hx + hw / 2.0, hx + hw);
+                Some(format!(
+                    "<rect x=\"{CM}\" y=\"{base}\" width=\"{w}\" height=\"3\" fill=\"{NAVY}\" fill-opacity=\"0.85\"/>\
+<path d=\"M{hx} {wall} L{peak} {roof} L{right} {wall} V{base} H{hx} Z\" fill=\"{GOLD}\"/>\
+<path d=\"M{dx} {base} V{shoulder} H{al} L{mid} {tip} L{ar} {shoulder} H{dr} V{base} Z\" fill=\"{PAPER}\"/>"
+                ))
+            }
+        }
+    }
+
+    fn bottom_row(role: Role, index: usize, count: usize) -> String {
+        let y = H - 88.0;
+        if count == 1 {
+            return format!(
+                "<rect x=\"{CM}\" y=\"{}\" width=\"{}\" height=\"1.5\" fill=\"{NAVY}\" fill-opacity=\"0.18\"/>{}",
+                y - 46.0,
+                W - 2.0 * CM,
+                text(CM, y, 450.0, 24.0, NAVY, 0.7, "start", 0.3, FOOTER)
+            );
+        }
+        if role == Role::Cover {
+            return format!(
+                "{}<rect x=\"{}\" y=\"{}\" width=\"148\" height=\"68\" rx=\"34\" fill=\"{NAVY}\"/>{}",
+                text(CM, y + 8.0, 600.0, 24.0, NAVY, 0.75, "start", 3.0, "SWIPE TO READ"),
+                W - CM - 148.0,
+                y - 34.0,
+                arrow(W - CM - 44.0, y, 60.0, WHITE, 4.0)
+            );
+        }
+        // a progress bar: one segment per point, done ones in gold
+        let points = count.saturating_sub(2).clamp(1, 8);
+        let n = index.saturating_sub(1);
+        let seg = 44.0;
+        let mut s = String::new();
+        for i in 0..points {
+            let on = i < n;
+            s.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"{seg}\" height=\"8\" rx=\"4\" fill=\"{}\" fill-opacity=\"{}\"/>", CM + i as f32 * (seg + 10.0), y - 4.0, if on { GOLD } else { NAVY }, if on { 1.0 } else { 0.15 }));
+        }
+        s.push_str(&arrow(W - CM, y, 56.0, NAVY, 4.0));
+        s
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn body_page(kit: &Kit, ed: &EdFonts, p: &Page, role: Role, index: usize, count: usize, size: f32) -> Option<String> {
+        let max = W - 2.0 * CM;
+        let mut parts: Vec<(f32, String)> = Vec::new();
+        let mut h = 0.0f32;
+        if !p.eyebrow.trim().is_empty() {
+            let e = p.eyebrow.trim().to_uppercase();
+            if sans_w(ed, 600.0, 24.0, 4.0, &e) > max - 34.0 {
+                return None;
+            }
+            parts.push((h, format!("<rect x=\"{CM}\" y=\"-18\" width=\"16\" height=\"16\" fill=\"{GOLD}\"/>{}", text(CM + 32.0, 0.0, 600.0, 24.0, NAVY, 0.85, "start", 4.0, &e))));
+            h += 72.0;
+        }
+        let hl = head_lines(ed, size, max, &p.headline, &p.gold);
+        if hl.is_empty() || hl.len() > 4 {
+            return None;
+        }
+        let lh = size * 1.02;
+        for (i, l) in hl.iter().enumerate() {
+            parts.push((h + size * 0.78 + i as f32 * lh, head_svg(0.0, size, l, NAVY)));
+        }
+        h += size * 0.78 + (hl.len() as f32 - 1.0) * lh;
+        if !p.body.trim().is_empty() || !p.points.is_empty() {
+            h += 44.0;
+            parts.push((h, format!("<rect x=\"{CM}\" y=\"0\" width=\"72\" height=\"6\" fill=\"{GOLD}\"/>")));
+            h += 6.0;
+        }
+        if !p.body.trim().is_empty() {
+            let bl = lines(ed, 420.0, 36.0, max.min(860.0), &p.body);
+            if bl.is_empty() || bl.len() > 5 {
+                return None;
+            }
+            for (i, l) in bl.iter().enumerate() {
+                parts.push((h + 36.0 + 12.0 + i as f32 * 48.0, text(CM, 0.0, 420.0, 36.0, NAVY, 0.82, "start", 0.0, l)));
+            }
+            h += 48.0 + (bl.len() as f32 - 1.0) * 48.0 + 6.0;
+        }
+        for (k, pt) in p.points.iter().enumerate() {
+            let pl = lines(ed, 500.0, 33.0, max - 72.0, pt);
+            if pl.is_empty() || pl.len() > 2 {
+                return None;
+            }
+            h += 30.0;
+            parts.push((h + 33.0, text(CM, 0.0, 700.0, 28.0, GOLD, 1.0, "start", 1.0, &format!("{:02}", k + 1))));
+            for (i, l) in pl.iter().enumerate() {
+                parts.push((h + 33.0 + i as f32 * 42.0, text(CM + 72.0, 0.0, 500.0, 33.0, NAVY, 0.9, "start", 0.0, l)));
+            }
+            h += 33.0 + (pl.len() as f32 - 1.0) * 42.0;
+        }
+        if !p.note.trim().is_empty() {
+            let nl = lines(ed, 400.0, 22.0, max, &p.note);
+            if nl.is_empty() || nl.len() > 2 {
+                return None;
+            }
+            for (i, l) in nl.iter().enumerate() {
+                parts.push((h + 46.0 + i as f32 * 30.0, text(CM, 0.0, 400.0, 22.0, NAVY, 0.55, "start", 0.0, l)));
+            }
+            h += 46.0 + (nl.len() as f32 - 1.0) * 30.0;
+        }
+        let top = 210.0;
+        let end = top + h;
+        let foot = H - 160.0;
+        if end > foot {
+            return None;
+        }
+        // a cover with a photo needs room for it: the photo is the point of that page
+        let pic = picture(p, role, index, count, end + 64.0, foot);
+        if p.photo.is_some() && pic.is_none() {
+            return None;
+        }
+        let mut s = format!("<rect width=\"{W}\" height=\"{H}\" fill=\"{PAPER}\"/>{}", defs());
+        s.push_str(&top_row(kit, index, count, NAVY));
+        for (y, part) in parts {
+            s.push_str(&format!("<g transform=\"translate(0 {})\">{part}</g>", top + y));
+        }
+        if let Some(d) = pic {
+            s.push_str(&d);
+        }
+        s.push_str(&bottom_row(role, index, count));
+        Some(s)
+    }
+
+    /// The last slide: navy page, the ask in big white words, the site in a pill, MRA's tagline and handles.
+    fn end_page(kit: &Kit, ed: &EdFonts, p: &Page, index: usize, count: usize, size: f32) -> Option<String> {
+        let max = W - 2.0 * CM;
+        let hl = head_lines(ed, size, max, &p.headline, &p.gold);
+        if hl.is_empty() || hl.len() > 3 {
+            return None;
+        }
+        let mut s = format!("<rect width=\"{W}\" height=\"{H}\" fill=\"{NAVY}\"/>{}", defs());
+        s.push_str(&top_row(kit, index, count, WHITE));
+        let mut y = 230.0 + size * 0.78;
+        for l in &hl {
+            s.push_str(&head_svg(y, size, l, WHITE));
+            y += size * 1.02;
+        }
+        y += 10.0;
+        if !p.body.trim().is_empty() {
+            let bl = lines(ed, 420.0, 36.0, max.min(860.0), &p.body);
+            if bl.is_empty() || bl.len() > 3 {
+                return None;
+            }
+            for l in &bl {
+                s.push_str(&text(CM, y + 12.0, 420.0, 36.0, WHITE, 0.82, "start", 0.0, l));
+                y += 48.0;
+            }
+        }
+        // the site in an outlined pill with an arrow
+        let py = y + 44.0;
+        let pw = sans_w(ed, 500.0, 32.0, 0.0, SITE) + 140.0;
+        s.push_str(&format!("<rect x=\"{CM}\" y=\"{py}\" width=\"{pw}\" height=\"84\" rx=\"42\" fill=\"none\" stroke=\"{GOLD}\" stroke-width=\"3\"/>"));
+        s.push_str(&text(CM + 40.0, py + 53.0, 500.0, 32.0, WHITE, 1.0, "start", 0.0, SITE));
+        s.push_str(&arrow(CM + pw - 36.0, py + 42.0, 44.0, GOLD, 4.0));
+        let hy = H - 330.0;
+        if py + 84.0 > hy - 70.0 {
+            return None;
+        }
+        s.push_str(&text(CM, hy - 30.0, 600.0, 24.0, GOLD, 1.0, "start", 2.5, &TAGLINE.to_uppercase()));
+        s.push_str(&format!("<rect x=\"{CM}\" y=\"{}\" width=\"{max}\" height=\"1.5\" fill=\"{WHITE}\" fill-opacity=\"0.2\"/>", hy));
+        for (i, (k, h)) in editorial::HANDLES.iter().enumerate() {
+            let x = if i % 2 == 0 { CM } else { CM + max / 2.0 };
+            let yy = hy + 100.0 + (i / 2) as f32 * 92.0;
+            s.push_str(&editorial::icon(k, x, yy));
+            s.push_str(&text(x + 72.0, yy - 4.0, 450.0, 30.0, WHITE, 0.92, "start", 0.0, h));
+        }
+        if !p.note.trim().is_empty() {
+            s.push_str(&text(CM, H - 40.0, 400.0, 20.0, WHITE, 0.55, "start", 0.0, p.note.trim()));
+        }
+        Some(s)
+    }
+
+    pub fn page(kit: &Kit, ed: &EdFonts, p: &Page, role: Role, index: usize, count: usize) -> Result<String> {
+        let open = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{W}\" height=\"{H}\" viewBox=\"0 0 {W} {H}\">");
+        if role == Role::End {
+            for &size in ENDS {
+                if let Some(b) = end_page(kit, ed, p, index, count, size) {
+                    return Ok(format!("{open}{b}</svg>"));
+                }
+            }
+            return Err(anyhow!("too many words for the last slide: keep it to one short line and one short ask"));
+        }
+        for &size in if role == Role::Point { POINT } else { COVER } {
+            if let Some(b) = body_page(kit, ed, p, role, index, count, size) {
+                return Ok(format!("{open}{b}</svg>"));
+            }
+        }
+        Err(anyhow!("too many words for one {}: shorten the headline, the text or the list", if count > 1 { "slide" } else { "post" }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1180,4 +1599,68 @@ mod tests {
             std::fs::write(out.join(format!("carousel-{}.jpg", i + 1)), render_jpeg(&k, &page_svg(&k, p, *r, i + 1, n).unwrap()).unwrap()).unwrap();
         }
     }
+
+    fn clear_kit() -> Kit {
+        let mut k = Kit::bundled(None).unwrap();
+        k.use_clear();
+        k
+    }
+
+    fn clear_carousel() -> Copy {
+        tidy(Format::Carousel, Copy {
+            eyebrow: "Buyer guide".into(),
+            headline: "4 checks before you pay for a flat".into(),
+            gold: "4 checks".into(),
+            body: "Save this for your next site visit.".into(),
+            slides: vec![
+                SlideCopy { headline: "Visit the building at night".into(), gold: "at night".into(), body: "See the lights, the guard and who comes and goes.".into(), ..Default::default() },
+                SlideCopy { headline: "Walk the street around it".into(), gold: "street".into(), body: "Check the road width, the traffic and the shops nearby.".into(), ..Default::default() },
+                SlideCopy { headline: "Match the papers to the plot".into(), gold: "papers".into(), body: "The khatian and dag number should match the deed.".into(), ..Default::default() },
+                SlideCopy { headline: "Get the handover date in writing".into(), gold: "in writing".into(), body: "Ask what happens if the date slips.".into(), ..Default::default() },
+            ],
+            end: Some(SlideCopy { headline: "Want us to check one for you?".into(), gold: "check one".into(), body: "Send us the project name. We reply the same day.".into(), ..Default::default() }),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_clear_look_draws_every_page() {
+        let k = clear_kit();
+        let c = clear_carousel();
+        let ps = pages(Format::Carousel, &c);
+        let n = ps.len();
+        let svgs: Vec<String> = ps.iter().enumerate().map(|(i, (p, r))| page_svg(&k, p, *r, i + 1, n).unwrap()).collect();
+        assert!(svgs[0].contains("#F6F4EF") && svgs[0].contains("SWIPE TO READ") && svgs[0].contains("01 / 06"), "light page, swipe cue, counter");
+        assert!(svgs[2].contains("03 / 06") && svgs[2].matches("<rect").count() > 8, "a point slide has its counter, staircase and progress bar");
+        assert!(svgs[n - 1].contains("EVERY DEED CHECKED") && svgs[n - 1].contains("@mradhaka") && svgs[n - 1].contains("mrarealestatebd.com"), "end slide: tagline, handles, site");
+        for s in &svgs {
+            let j = render_jpeg(&k, s).unwrap();
+            assert_eq!(&j[..2], &[0xff, 0xd8]);
+        }
+        let st = tidy(Format::Static, Copy { eyebrow: "Buyer tip".into(), headline: "Check the khatian before you pay".into(), gold: "khatian".into(), body: "It shows who owns the land.".into(), ..Default::default() });
+        let svg = page_svg(&k, &pages(Format::Static, &st)[0].0, Role::Cover, 1, 1).unwrap();
+        assert!(svg.contains("MRA REAL ESTATE") && svg.contains(FOOTER.split(' ').next().unwrap()));
+        assert!(page_svg(&k, &Page { headline: "A headline".into(), body: "word ".repeat(200), ..Default::default() }, Role::Cover, 1, 1).is_err(), "too many words is an error, not a cut");
+    }
+
+    #[test]
+    fn clear_samples_for_a_person_to_look_at() {
+        let Ok(dir) = std::env::var("ZB_DESIGN_OUT") else { return };
+        let k = clear_kit();
+        let out = std::path::Path::new(&dir);
+        let imgs: Vec<Arc<crate::skills::library::Img>> = std::env::var("ZB_SAMPLE_PHOTOS").map(|p| p.split(',').map(|p| Arc::new(crate::skills::library::decode(&std::fs::read(p).unwrap()).unwrap().fit(1350))).collect()).unwrap_or_default();
+        let st = tidy(Format::Static, Copy { eyebrow: "Buyer tip".into(), headline: "Check the khatian before you pay any advance".into(), gold: "khatian".into(), body: "A khatian shows who owns the land on government record.".into(), points: vec!["Ask for the latest khatian copy".into(), "Match the name with the seller's NID".into(), "Check the dag number on the deed".into()], ..Default::default() });
+        std::fs::write(out.join("clear-static.jpg"), render_jpeg(&k, &page_svg(&k, &pages(Format::Static, &st)[0].0, Role::Cover, 1, 1).unwrap()).unwrap()).unwrap();
+        let st2 = tidy(Format::Static, Copy { eyebrow: "Land size".into(), headline: "1 katha is 720 square feet".into(), gold: "720".into(), body: "Ask for the size in square feet too, so two offers are easy to compare.".into(), ..Default::default() });
+        let ps = with_photos(pages(Format::Static, &st2), &[imgs.get(1).cloned()]);
+        std::fs::write(out.join("clear-static-photo.jpg"), render_jpeg(&k, &page_svg(&k, &ps[0].0, ps[0].1, 1, 1).unwrap()).unwrap()).unwrap();
+        let c = clear_carousel();
+        let pick = [imgs.first().cloned(), None, None, None, None, None];
+        let ps = with_photos(pages(Format::Carousel, &c), &pick);
+        let n = ps.len();
+        for (i, (p, r)) in ps.iter().enumerate() {
+            std::fs::write(out.join(format!("clear-{}.jpg", i + 1)), render_jpeg(&k, &page_svg(&k, p, *r, i + 1, n).unwrap()).unwrap()).unwrap();
+        }
+    }
+
 }
