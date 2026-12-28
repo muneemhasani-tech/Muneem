@@ -1,0 +1,23 @@
+{
+  "id": "youtube-short-link",
+  "title": "Add an article link to the top of a YouTube Short's description",
+  "from": "Claude did this in your Chrome on 28 Dec for 22 Shorts",
+  "site": "studio.youtube.com",
+  "kind": "change",
+  "needs_signin": true,
+  "needs_js": true,
+  "confirmed": false,
+  "inputs": [
+    {"name": "video", "ask": "the Short's video id (the 11 letters after shorts/ in its link)", "kind": "id"},
+    {"name": "line", "ask": "the line to add, for example Read the full guide: https://mrarealestatebd.com/...", "kind": "text"}
+  ],
+  "steps": [
+    {"do": "open", "url": "https://studio.youtube.com/video/{video}/edit"},
+    {"do": "read", "look_for": ["Description"], "say": "The Short's details page is open."},
+    {"do": "type", "expect": "Tell viewers about your video", "text": "{line}", "mode": "start"},
+    {"do": "save", "expect": "Save"},
+    {"do": "read", "look_for": ["{line}"], "say": "The new line is in the description."}
+  ],
+  "saves": ["Save"],
+  "stays_yours": ["Signing in to YouTube", "The made-for-kids answer on each video"]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "instagram-bio-check",
+  "title": "Check that the Instagram bio links to the MRA site",
+  "from": "Claude checked this in your Chrome on 28 Dec",
+  "site": "instagram.com",
+  "kind": "read",
+  "needs_signin": true,
+  "needs_js": true,
+  "confirmed": false,
+  "inputs": [{"name": "handle", "ask": "the Instagram handle, for example mra.realestate", "kind": "handle"}],
+  "steps": [
+    {"do": "open", "url": "https://www.instagram.com/{handle}/"},
+    {"do": "read", "look_for": ["mrarealestatebd.com"], "say": "The bio links to mrarealestatebd.com."}
+  ],
+  "saves": [],
+  "stays_yours": ["Signing in to Instagram", "Changing the bio"]
+}

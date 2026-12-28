@@ -1,0 +1,18 @@
+{
+  "id": "bing-places-signup",
+  "title": "Open Bing Places at its sign-up step",
+  "from": "Claude did this in your Chrome on 28 Dec",
+  "site": "www.bingplaces.com",
+  "kind": "read",
+  "needs_signin": false,
+  "needs_js": true,
+  "confirmed": false,
+  "inputs": [],
+  "steps": [
+    {"do": "open", "url": "https://www.bingplaces.com/"},
+    {"do": "read", "look_for": ["Sign"], "say": "Bing Places is open at its sign-in step."},
+    {"do": "stop", "why": "Opening a Bing Places account is yours. Send /browser signin www.bingplaces.com and sign up in the window."}
+  ],
+  "saves": [],
+  "stays_yours": ["Opening the account and signing in"]
+}

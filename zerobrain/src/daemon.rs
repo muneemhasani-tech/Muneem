@@ -59,6 +59,8 @@ pub struct Daemon {
     pub router: std::sync::OnceLock<Arc<crate::engines::RoutedLlm>>,
     /// Web watches in flight (one pass at a time).
     watching: Arc<std::sync::atomic::AtomicBool>,
+    /// Browser jobs (src/recipes.rs): the recipes, ZeroBrain's own browser once main sets it, the run in progress.
+    pub browser_jobs: crate::recipes::BrowserJobs,
     /// Meeting notes in flight (one at a time; see src/meetings.rs).
     pub meetings: crate::meetings::Runtime,
 }
@@ -68,7 +70,7 @@ pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/engines – each free engine today: calls, tokens, failures, right and wrong\n/skills – list skills; /skill <name> [args]\n/notes – send a recording with the caption notes: summary, decisions, action items\n/meetings – recent meeting notes (recordings from the laptop recorder are picked up by themselves)\n/recording – the line to tell people you are recording, in English and Bangla\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/engines – each free engine today: calls, tokens, failures, right and wrong\n/skills – list skills; /skill <name> [args]\n/notes – send a recording with the caption notes: summary, decisions, action items\n/meetings – recent meeting notes (recordings from the laptop recorder are picked up by themselves)\n/recording – the line to tell people you are recording, in English and Bangla\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/browser – browser jobs in ZeroBrain's own browser (jobs, show, run, signin, signout)\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
 const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/good TASK-… or /bad TASK-… – rate a finished job (or tap 👍/👎 under it)\n/fairprice <area> <sqft> [asking price] – a fair price from past flats (when NVIDIA Kumo is on)\n/sold <area> <sqft> <price> – add a real price so the next fair price learns from it\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
@@ -112,7 +114,7 @@ impl Daemon {
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
         let engine_ledger = Arc::new(crate::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default() })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default(), browser_jobs: Default::default() })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -278,7 +280,7 @@ impl Daemon {
         self.queued_msg(id).await
     }
 
-    async fn reply(&self, text: &str) {
+    pub(crate) async fn reply(&self, text: &str) {
         let text = redact(text, &self.cfg.secrets());
         if let Err(e) = self.notifier.send(&text).await {
             eprintln!("notify failed: {}", redact(&e.to_string(), &self.cfg.secrets()));
@@ -495,6 +497,14 @@ impl Daemon {
             "/meetings" => return self.meetings_command(arg).await,
             "/notes" => return self.reply(crate::meetings::NOTES_USAGE).await,
             "/recording" => return self.reply(&crate::meetings::recording_text()).await,
+            "/browser" => return self.browser_command(arg).await,
+            "/approve" if crate::recipes::BrowserJobs::is_ours(arg.trim()) => {
+                self.store.log("approved", MemOrigin::Owner, arg.trim(), true);
+                let pager = self.browser_jobs.browser.get().cloned();
+                let out = self.browser_jobs.approve(arg.trim(), pager.as_deref().map(|b| b as &dyn crate::recipes::Pager)).await;
+                return self.reply(&out).await;
+            }
+            "/deny" if crate::recipes::BrowserJobs::is_ours(arg.trim()) => return self.reply(&self.browser_jobs.deny(arg.trim())).await,
             "/approve" => return self.approve(arg).await,
             "/deny" => return self.deny(arg).await,
             "/here" | "/claude" => {

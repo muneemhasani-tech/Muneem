@@ -1,0 +1,16 @@
+{
+  "id": "dlrms-khatian",
+  "title": "Look up a khatian or dag on DLRMS",
+  "from": "Claude did this in your Chrome for the United City plots; ZeroBrain has its own command for it",
+  "site": "dlrms.land.gov.bd",
+  "kind": "read",
+  "route": "command",
+  "command": "/landlook {query}",
+  "needs_signin": false,
+  "needs_js": false,
+  "confirmed": true,
+  "inputs": [{"name": "query", "ask": "the area, mouza and dag or khatian, for example United City mouza Boro Kathaldia dag 19064", "kind": "text"}],
+  "steps": [],
+  "saves": [],
+  "stays_yours": ["Certified copies, which cost a fee"]
+}

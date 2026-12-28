@@ -1,0 +1,16 @@
+{
+  "id": "rajuk-owner",
+  "title": "Look up a RAJUK plot's owner",
+  "from": "Claude did this in your Chrome for the Nikunja plots; ZeroBrain has its own command for it",
+  "site": "epms.rajuk.gov.bd",
+  "kind": "read",
+  "route": "command",
+  "command": "/landlook {query}",
+  "needs_signin": false,
+  "needs_js": false,
+  "confirmed": true,
+  "inputs": [{"name": "query", "ask": "the RAJUK area, road and plot, for example Nikunja 1 road 7 plot 15", "kind": "text"}],
+  "steps": [],
+  "saves": [],
+  "stays_yours": ["The details page with ID numbers is never opened"]
+}

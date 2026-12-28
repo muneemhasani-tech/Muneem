@@ -1,0 +1,17 @@
+{
+  "id": "facebook-bio-check",
+  "title": "Check that the Facebook page links to the MRA site",
+  "from": "Claude checked this in your Chrome on 28 Dec",
+  "site": "facebook.com",
+  "kind": "read",
+  "needs_signin": true,
+  "needs_js": true,
+  "confirmed": false,
+  "inputs": [{"name": "page", "ask": "the Facebook page's name in its link, for example mrarealestatebd", "kind": "handle"}],
+  "steps": [
+    {"do": "open", "url": "https://www.facebook.com/{page}"},
+    {"do": "read", "look_for": ["mrarealestatebd.com"], "say": "The page links to mrarealestatebd.com."}
+  ],
+  "saves": [],
+  "stays_yours": ["Signing in to Facebook", "Changing the page"]
+}

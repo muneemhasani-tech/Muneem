@@ -11,6 +11,7 @@ applications in my particular computer, like using the Instagram edits tool".
 | Run a CLI-Anything program (`computer_run`) | live since 34c197b | only `cli-anything-*` in `~/cli-anything/bin`, refused before any card (0dd6e64), each run waits for /approve |
 | Open and read pages in ZeroBrain's own browser (`browser_open`) | live since 2026-12-28 | allowlisted sites only; text marked untrusted |
 | Click or type in that browser (`browser_act`) | live since 2026-12-28 | every action waits for /approve |
+| Run the owner's browser jobs (`/browser`, docs/BROWSER_LESSONS.md) | built 28 Dec, off until `BROWSER_ACT_DOMAINS` is set | recipes only; every click, typed word or save waits for /approve |
 | Control a Windows desktop app | not possible | the bot runs headless in WSL; computer_run refuses every Windows launcher |
 
 ## Facts that shape the plan

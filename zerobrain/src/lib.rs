@@ -17,6 +17,7 @@ pub mod opencode;
 pub mod memory;
 pub mod notify;
 pub mod outbox;
+pub mod recipes;
 pub mod scheduler;
 pub mod skillrun;
 pub mod skills;
