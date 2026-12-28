@@ -1,0 +1,93 @@
+"""Several dag searches in a row on one page, against an offline copy of DLRMS's owner/dag form (29 Dec 2026).
+
+Live tests 2, 9, 11 and 12 failed with a TimeoutError on every search that covered more than one dag. What the site
+does, as measured on 29 Dec: "অধিকতর অনুসন্ধান" opens a form with a "মালিকের নামঃ" box and a "দাগ নংঃ" box, each with its
+own "খুজুন" button. After a search the khatian list shows only the matches, the form closes, the "অধিকতর অনুসন্ধান"
+button disappears, and a small ✕ under the list clears the filter. The full list then reloads, and a press on
+"অধিকতর অনুসন্ধান" before it has finished is lost. The old code pressed "অধিকতর অনুসন্ধান" straight away and waited 30 s
+for a button that was not there. No network: the page is set in place.
+"""
+import tempfile
+
+import pytest
+
+import landlookup as L
+
+pytest.importorskip("playwright.sync_api")
+
+ONE = lambda s: L.site_text(s)
+
+# dag -> khatian rows, as DLRMS answered on 29 Dec for Boro Kathaldia (namjari)
+DAGS = {"১৯০৬৩": ["১৯৩৪৫ - ক"], "১৯০৬৪": ["১১২২৩ - খ", "১৫৯৩৩ - গ"], "১৯০৬৫": ["১৭৬৭৪ - ঘ", "১৮৩৫৮ - ঙ"]}
+FULL = [f"{n} - মালিক" for n in ("১০০০১", "১০০০২", "১০০০৩")]
+
+PAGE = """<!doctype html><html><body>
+<div id="col"><div class="tableHeading">{khatians}</div><ul id="list"></ul>
+  <button id="clear" style="display:none"><svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"></path></svg></button>
+</div>
+<div id="stack"><button id="more" type="button">অধিকতর অনুসন্ধান</button></div>
+<div id="form" style="display:none">
+  <div><div><label for="owner">মালিকের নামঃ</label><input id="owner"></div><button class="go" data-k="owner">খুজুন</button></div>
+  <div><div><label for="dag">দাগ নংঃ</label><input id="dag"></div><button class="go" data-k="dag">খুজুন</button></div>
+</div>
+<script>
+const DAGS = {dags}; const FULL = {full};
+let loading = false; window.presses = 0; window.lost = 0;
+function show(rows) {{ const ul = document.getElementById("list"); ul.innerHTML = "";
+  rows.forEach(t => {{ const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); }}); }}
+show(FULL);
+document.getElementById("more").onclick = () => {{ window.presses++;
+  if (loading) {{ window.lost++; return; }}
+  const f = document.getElementById("form"); f.style.display = f.style.display == "none" ? "block" : "none"; }};
+document.querySelectorAll(".go").forEach(b => b.onclick = () => {{
+  const v = document.getElementById(b.dataset.k).value.trim();
+  setTimeout(() => {{ show(DAGS[v] || []); document.getElementById("form").style.display = "none";
+    document.getElementById("more").style.display = "none"; document.getElementById("clear").style.display = ""; }}, 300); }});
+document.getElementById("clear").onclick = () => {{ loading = true; show([]);
+  document.getElementById("clear").style.display = "none"; document.getElementById("more").style.display = "";
+  setTimeout(() => {{ show(FULL); loading = false; }}, 1200); }};
+</script></body></html>"""
+
+
+class OfflineBrowser(L.Browser):
+    def open(self):
+        import json
+        self.page.goto("about:blank")
+        self.page.set_content(PAGE.format(khatians=ONE(L.KHATIANS), dags=json.dumps(DAGS, ensure_ascii=False),
+                                          full=json.dumps(FULL, ensure_ascii=False)))
+        self._column(L.KHATIANS).locator("li").first.wait_for(timeout=10000)
+
+
+@pytest.fixture()
+def browser(monkeypatch):
+    monkeypatch.setattr(L, "PAUSE_SECONDS", 0)
+    try:
+        b = OfflineBrowser(tempfile.mkdtemp(prefix="zb-land-dag-"))
+    except Exception as e:  # no Chromium on this machine
+        pytest.skip(f"Chromium not available: {type(e).__name__}")
+    b.open()
+    yield b
+    b.close()
+
+
+def test_one_dag_search(browser):
+    assert browser.search_dag("১৯০৬৩") == DAGS["১৯০৬৩"]
+
+
+def test_dag_searches_back_to_back_each_get_their_own_rows(browser):
+    for dag in ("১৯০৬৩", "১৯০৬৪", "১৯০৬৫", "১৯০৬৪"):
+        assert browser.search_dag(dag) == DAGS[dag], dag
+    # the ✕ was used between searches, and no press was made while the list was still reloading
+    assert browser.page.evaluate("window.lost") == 0
+
+
+def test_owner_search_after_a_dag_search(browser):
+    browser.search_dag("১৯০৬৪")
+    browser.page.evaluate("DAGS['করিম'] = ['১২৩৪৫ - করিম']")
+    assert browser.search_owner("করিম") == ["১২৩৪৫ - করিম"]
+
+
+def test_form_that_never_opens_stops_with_a_clear_message(browser):
+    browser.page.evaluate("document.getElementById('more').onclick = () => {}")
+    with pytest.raises(L.Stop):
+        browser.search_dag("১৯০৬৩")
