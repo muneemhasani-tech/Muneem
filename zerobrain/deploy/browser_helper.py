@@ -128,6 +128,26 @@ def describe(page):
     }
 
 
+LABEL_JS = "(e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || e.value || '').replace(/\\s+/g,' ').trim()"
+
+
+def goto(page, url):
+    """Open an address; one retry on a network error (opening a page is safe to repeat)."""
+    try:
+        page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT_MS)
+    except Exception as e:
+        if "net::" not in str(e):
+            raise
+        page.wait_for_timeout(1500)
+        page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT_MS)
+
+
+def same_page(a, b):
+    """The same page, ignoring a trailing slash and the #anchor."""
+    norm = lambda u: (u or "").split("#")[0].rstrip("/")
+    return norm(a) == norm(b)
+
+
 def check_step(page, step):
     n = step.get("el")
     expect = (step.get("expect") or "").strip().lower()
@@ -136,8 +156,20 @@ def check_step(page, step):
     if not expect:
         fail("each step needs expect (words on that element), so a changed page is caught")
     loc = page.locator(f'[data-zb-el="{n}"]')
-    if loc.count() != 1:
-        fail(f"element {n} is not on the page any more; look again")
+    if loc.count() != 1 or expect not in loc.evaluate("e => " + LABEL_JS).lower():
+        # the number is wrong or stale: use the ONE element whose words are exactly the approved words, else refuse
+        same = page.evaluate(
+            "x => [...document.querySelectorAll('[data-zb-el]')].filter(e => (" + LABEL_JS + ").toLowerCase() === x).map(e => e.getAttribute('data-zb-el'))",
+            expect,
+        )
+        if len(same) > 1:
+            hrefs = {page.locator(f'[data-zb-el="{x}"]').evaluate("e => e.tagName === 'A' ? e.href : ''") for x in same}
+            if len(hrefs) == 1 and "" not in hrefs:
+                same = same[:1]  # the same link shown twice (menu and footer): one action
+        if len(same) != 1:
+            fail(f"element {n} doesn't say '{expect}', and {'no' if not same else 'more than one'} element says exactly that; look again")
+        loc = page.locator(f'[data-zb-el="{same[0]}"]')
+        n = int(same[0])
     info = loc.evaluate(
         "e => ({label: (e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || e.value || '').replace(/\\s+/g,' ').trim(),"
         " meta: [e.type || '', e.getAttribute('autocomplete') || '', e.getAttribute('name') || '', e.id || ''].join(' '), tag: e.tagName})"
@@ -182,7 +214,7 @@ def main():
         if not url:
             fail("no page is open; open one first")
         if op == "act":
-            if req.get("url") != url:
+            if not same_page(req.get("url"), url):
                 fail(f"the open page is {url}, not {req.get('url')}; look again")
             steps = req.get("steps")
             if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
@@ -216,7 +248,7 @@ def main():
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.on("dialog", lambda d: d.dismiss())
             stage("launched")
-            page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT_MS)
+            goto(page, url)
             stage("commit")
             try:
                 page.wait_for_load_state("domcontentloaded", timeout=20000)
@@ -242,13 +274,13 @@ def main():
                                 # a plain link: open its address (same site checks), as reliable as a click
                                 if not allowed(href, domains):
                                     fail(f"step {i} links to {href[:120]}, which is not an allowed site; nothing more was done")
-                                page.goto(href, wait_until="commit", timeout=NAV_TIMEOUT_MS)
+                                goto(page, href)
                             else:
                                 loc.click(timeout=5000, no_wait_after=True)
                             page.wait_for_timeout(2000)
                     except Exception as e:
                         done = f"steps 1-{i - 1} were done; " if i > 1 else "nothing was done; "
-                        fail(f"step {i} failed ({type(e).__name__}); {done}look again")
+                        fail(f"step {i} failed ({type(e).__name__}: {str(e).splitlines()[0][:100] if str(e) else ''}); {done}look again")
                     if blocked:
                         fail(f"step {i} tried to open {blocked[0][:120]}, which is not an allowed site; it was blocked and nothing more was done")
                 try:
