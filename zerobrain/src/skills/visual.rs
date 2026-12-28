@@ -600,6 +600,55 @@ fn save(skill: &Skill, date: NaiveDate, kind: Kind, st: &Stored) -> Result<()> {
     Ok(())
 }
 
+/// A plain-words ask for a design, like "Make a carousel on why plot buyers should check the khatian" or "design a
+/// static about stamp duty": the `/skill <name> make ...` arguments it stands for. On 29 Dec live test 7 sent exactly
+/// that sentence and got a text outline from the chat, because only the bare phrases "mra carousel" or "carousel
+/// brief" reached this skill. Asks for plain posts ("write 3 posts") are left alone; they go to the posts skill.
+pub fn design_ask(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let low: Vec<String> = words.iter().map(|w| w.trim_matches(|c: char| c == ',' || c == '!' || c == '?' || c == ':').to_lowercase()).collect();
+    let mut i = 0;
+    let skip = |i: &mut usize, set: &[&str]| {
+        while *i < low.len() && set.contains(&low[*i].as_str()) {
+            *i += 1;
+        }
+    };
+    skip(&mut i, &["hey", "hi", "please", "pls", "can", "could", "would", "you", "zerobrain", "zb"]);
+    if !matches!(low.get(i).map(String::as_str), Some("make" | "design" | "create" | "draw")) {
+        return None;
+    }
+    i += 1;
+    skip(&mut i, &["me", "us", "a", "an", "one", "new", "mra", "mra's", "instagram", "insta", "ig"]);
+    let kind = match low.get(i).map(String::as_str) {
+        Some("carousel" | "carousels" | "slides") => "carousel",
+        Some("static" | "statics") => "static",
+        Some("picture") if low.get(i + 1).map(String::as_str) == Some("post") => {
+            i += 1;
+            "static"
+        }
+        Some("post") if low.get(i + 1).map(String::as_str) == Some("design") => {
+            i += 1;
+            "auto"
+        }
+        _ => return None,
+    };
+    i += 1;
+    skip(&mut i, &["post", "posts", "design", "image"]);
+    let colon = i > 0 && words.get(i - 1).is_some_and(|w| w.ends_with(':'));
+    let said = matches!(low.get(i).map(String::as_str), Some("on" | "about" | "for" | "of" | "explaining" | "showing" | "-" | ""));
+    if said {
+        i += 1;
+    }
+    let connector = colon || said;
+    let topic = words[i.min(words.len())..].join(" ");
+    let topic = topic.trim_start_matches(':').trim();
+    // a real subject: at least two words, and after "on/about/for" unless the topic plainly starts there
+    if topic.split_whitespace().count() < 2 || !connector {
+        return None;
+    }
+    Some(format!("make {kind} {topic}"))
+}
+
 pub fn usage(brand: &Brand) -> String {
     let s = &brand.skill;
     format!("{} statics & carousels:\n/skill {s} make static|carousel|auto <what it is about>   (ZeroBrain writes and draws it)\n/skill {s} edit <design|last> <one change>\n/skill {s} again <design>   (new words)\n/skill {s} use <design>   (open the post buttons)\n/skill {s} brief static|carousel <date|today> [calendar text]\n/skill {s} approve <date> <kind>\n/skill {s} prompt <date> <kind> [own|client] [reference notes]\n/skill {s} revise <what is wrong>\n/skill {s} check <folder> <kind> [date]\n/skill {s} review <folder> <kind> [date]   (Claude Code looks at the images)", brand.name)
@@ -921,5 +970,26 @@ pub async fn run(ctx: &Ctx<'_>, args: &str) -> Result<Out> {
             Ok(Out::Messages(vec![format!("{} {}\n\n{}", if rep.ok { "✅ automatic checks passed" } else { "⛔ automatic checks failed" }, "(size, count, naming)", rep.lines.join("\n")), manual_checklist(kind, &brand)]))
         }
         o => bail!("unknown subcommand '{o}'.\n{}", usage(&brand)),
+    }
+}
+
+#[cfg(test)]
+mod design_ask_tests {
+    use super::design_ask;
+
+    #[test]
+    fn plain_words_reach_the_design_skill() {
+        assert_eq!(design_ask("Make a carousel on why plot buyers should check the khatian").as_deref(), Some("make carousel why plot buyers should check the khatian"));
+        assert_eq!(design_ask("please design an MRA static about stamp duty on flats").as_deref(), Some("make static stamp duty on flats"));
+        assert_eq!(design_ask("Can you make me a picture post about the Bashundhara handover").as_deref(), Some("make static the Bashundhara handover"));
+        assert_eq!(design_ask("create a post design for site visit tips").as_deref(), Some("make auto site visit tips"));
+        assert_eq!(design_ask("make a carousel post: 5 papers every buyer needs").as_deref(), Some("make carousel 5 papers every buyer needs"));
+    }
+
+    #[test]
+    fn other_messages_are_left_alone() {
+        for t in ["write 3 posts", "make a post about the flat", "the carousel looked bad", "make a carousel", "make carousel khatian", "/skill mra-visual-posts make carousel x y", "what's a carousel on instagram?"] {
+            assert_eq!(design_ask(t), None, "{t}");
+        }
     }
 }

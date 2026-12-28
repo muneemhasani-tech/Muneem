@@ -534,6 +534,13 @@ impl Daemon {
             _ => {}
         }
         self.store.log("owner_msg", MemOrigin::Owner, text, false);
+        // "Make a carousel on ..." in plain words: straight to the design skill (live test 7, 29 Dec)
+        if let Some(args) = crate::skills::visual::design_ask(text) {
+            let design = self.skills.lock().unwrap().skills.iter().find(|s| s.meta.kind == "native:visual").map(|s| s.meta.name.clone());
+            if let Some(name) = design {
+                return self.run_skill_and_reply(&name, &args, false).await;
+            }
+        }
         let hit = self.skills.lock().unwrap().match_phrase(text).map(|s| s.meta.name.clone());
         if let Some(name) = hit {
             return self.run_skill_and_reply(&name, text, true).await;

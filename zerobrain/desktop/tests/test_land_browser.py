@@ -28,6 +28,10 @@ PAGE = """<!doctype html><html><body>
 const T = {titles};
 const COLS = {cols};
 const DATA = {data};
+const KH = {kh};
+const MORE = {more};
+const FULL = {full};
+const BY_DAG = {by_dag};
 let mode = "survey";
 function col(label, items, onpick) {{
   const box = document.createElement("div");
@@ -38,10 +42,39 @@ function col(label, items, onpick) {{
   return box;
 }}
 let picked = [];
+// The khatian list, as on the site: a khatian box, and "অধিকতর অনুসন্ধান", which opens the owner/dag form inside
+// the list. After a result that button reads "অধিকতর অনুসন্ধান রিসেট"; pressing it reloads the full list and the
+// plain button comes back. Answers come a little late, like the site's.
+function rows(ul, items) {{ ul.innerHTML = ""; items.forEach(t => {{ const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); }}); }}
+function khatianCol(label, ready) {{
+  const box = document.createElement("div");
+  const head = document.createElement("div"); head.textContent = label; box.appendChild(head);
+  const search = document.createElement("div");
+  search.innerHTML = '<input placeholder="খতিয়ান নং"><button>খুজুন</button>'; box.appendChild(search);
+  const more = document.createElement("button"); more.textContent = MORE; box.appendChild(more);
+  const ul = document.createElement("ul"); box.appendChild(ul);
+  if (ready) rows(ul, FULL);
+  more.onclick = () => {{
+    if (more.dataset.result) {{
+      delete more.dataset.result; more.style.display = "none"; ul.innerHTML = "";
+      setTimeout(() => {{ rows(ul, FULL); more.textContent = MORE; more.style.display = ""; }}, 400);
+      return;
+    }}
+    ul.innerHTML = '<div class="form"><div class="f">মালিকের নামঃ <input aria-label="মালিকের নামঃ"></div>' +
+      '<div class="f">দাগ নংঃ <input aria-label="দাগ নংঃ"></div><button>খুজুন</button></div>';
+    ul.querySelector(".form button").onclick = () => {{
+      const dag = ul.querySelectorAll("input")[1].value.trim();
+      ul.innerHTML = ""; more.style.display = "none";
+      setTimeout(() => {{ rows(ul, BY_DAG[dag] || []); more.textContent = MORE + " রিসেট"; more.dataset.result = "1"; more.style.display = ""; }}, 500);
+    }};
+  }};
+  return box;
+}}
 function draw() {{
   const table = document.getElementById("table"); table.innerHTML = "";
   const cols = COLS[mode];
   cols.forEach((label, i) => {{
+    if (label === KH) {{ table.appendChild(khatianCol(label, picked.length >= i)); return; }}
     const items = i == 0 ? DATA.division : (picked.length >= i ? DATA[cols[i]] : []);
     table.appendChild(col(label, items, t => {{ picked = picked.slice(0, i); picked.push(t); draw(); }}));
   }});
@@ -66,7 +99,15 @@ def build():
         stat_label=L.same_text(L.TABS["mutation"]),  # the decoy card, in the other spelling, as on the site
         titles=json.dumps({m: ONE(L.TABS[m] + "ের তথ্য") for m in L.TABS}, ensure_ascii=False),
         cols=json.dumps({"survey": survey_cols, "mutation": mutation_cols}, ensure_ascii=False),
-        data=json.dumps(data, ensure_ascii=False))
+        data=json.dumps(data, ensure_ascii=False), kh=json.dumps(ONE(L.KHATIANS), ensure_ascii=False),
+        more=json.dumps(L.MORE, ensure_ascii=False), full=json.dumps(FULL, ensure_ascii=False),
+        by_dag=json.dumps(BY_DAG, ensure_ascii=False))
+
+
+# Made-up rows (never real names): the full list, and what a dag search answers for three dags side by side.
+FULL = ["১০০০১ - করিম উদ্দিন", "১০০০২ - রহিমা খাতুন", "১০০০৩ - নমুনা ডেভেলপমেন্ট লিমিটেড"]
+BY_DAG = {"১৯০৬৩": ["১১১১১ - নমুনা হাউজিং লিমিটেড"], "১৯০৬৪": ["২২২২২ - নমুনা হাউজিং লিমিটেড", "২২২২৩ - সালমা বেগম"],
+          "১৯০৬৫": ["৩৩৩৩৩ - আবুল হোসেন"]}
 
 
 class OfflineBrowser(L.Browser):
@@ -124,3 +165,17 @@ def test_cart_button_check_holds_in_the_site_spelling():
     # the preview's safety check reads the row's text; DLRMS writes ঝুড়িতে with one-character ড়
     row = "১১২২৩ - নেপচুন " + ONE(L.NEVER_PRESS[0])
     assert any(L.same_text(w) in L.same_text(row) for w in L.NEVER_PRESS)
+
+
+def test_a_search_over_three_dags_reads_each_dag_and_never_the_full_list(browser):
+    """Live tests 2, 9, 11 and 12 on 29 Dec: the second search waited for the plain button, which after a result
+    reads "অধিকতর অনুসন্ধান রিসেট", and timed out."""
+    out = L.by_dag(browser, "Dhaka", "Gulshan", "", "Boro Kathaldia", "19064", record="mutation", around=1, tries=1)
+    got = {d["dag"]: [k["khatian"] for k in d["khatians"]] for d in out["dags"]}
+    assert got == {"19063": ["11111"], "19064": ["22222", "22223"], "19065": ["33333"]}
+
+
+def test_an_owner_search_after_a_dag_search_opens_the_form_again(browser):
+    L.place(browser, "Dhaka", "Gulshan", "", "Boro Kathaldia", record="mutation", tries=1)
+    assert browser.search_dag("১৯০৬৫") == ["৩৩৩৩৩ - আবুল হোসেন"]
+    assert browser.search_owner("নমুনা") == []  # the copy answers nothing for owners; what counts is no timeout

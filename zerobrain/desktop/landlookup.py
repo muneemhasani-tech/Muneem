@@ -253,6 +253,7 @@ BLOCKED_WORDS = ("cart", "checkout", "payment", "pay/", "ekpay", "sslcommerz", "
                  "signup", "otp", "application/apply", "apply", "order")
 # A pause between two searches on the site, so a dag ladder doesn't hammer a government server
 PAUSE_SECONDS = 1.5
+MORE = "অধিকতর অনুসন্ধান"  # the button that opens the owner/dag form
 
 
 def blocked_url(url: str) -> bool:
@@ -508,28 +509,47 @@ class Browser:
                 pass
         return rows
 
+    # The free owner/dag form opens from "অধিকতর অনুসন্ধান". After a result the same button reads
+    # "অধিকতর অনুসন্ধান রিসেট": pressing it clears the result and reloads the full list, and the plain button
+    # comes back. Seen on the live site, 29 Dec 2026. Before this, every second search waited for a button that
+    # wasn't there and timed out (live tests 2, 9, 11 and 12).
+    def _more_button(self):
+        return self.page.get_by_role("button", name=MORE, exact=True)
+
+    def _reset_button(self):
+        return self.page.get_by_role("button", name=re.compile("^" + MORE + r"\s*রিসেট\s*$"))
+
+    def _open_more(self):
+        reset = self._reset_button()
+        if reset.count():
+            reset.first.click()
+            self._more_button().first.wait_for(timeout=30000)
+        self._more_button().first.click()
+        self.page.get_by_role("textbox", name="দাগ নংঃ").wait_for(timeout=15000)
+
+    def _result_rows(self):
+        """Rows of the search just sent: the reset button shows once the site has answered, so the full list
+        that was there before is never read as the answer."""
+        self._reset_button().first.wait_for(timeout=45000)
+        return self._rows(wait=8.0)
+
     def search_dag(self, number):
         time.sleep(PAUSE_SECONDS)
-        # "অধিকতর অনুসন্ধান" opens the owner/dag form; after a result the same button reopens it
-        self.page.get_by_role("button", name="অধিকতর অনুসন্ধান", exact=True).first.click()
-        time.sleep(0.6)
+        self._open_more()
         box = self.page.get_by_role("textbox", name="দাগ নংঃ")
         box.fill(number)
         box.locator("xpath=ancestor::*[2]").get_by_role("button", name="খুজুন").first.click()
-        time.sleep(1.0)
-        return self._rows()
+        return self._result_rows()
 
     def search_owner(self, name):
         """The same free form as search_dag, with the owner box filled instead of the dag box."""
         time.sleep(PAUSE_SECONDS)
-        self.page.get_by_role("button", name="অধিকতর অনুসন্ধান", exact=True).first.click()
-        time.sleep(0.6)
+        self._open_more()
         self.page.get_by_role("textbox", name="দাগ নংঃ").fill("")
         box = self.page.get_by_role("textbox", name="মালিকের নামঃ")
         box.fill(name)
         box.locator("xpath=ancestor::*[2]").get_by_role("button", name="খুজুন").first.click()
-        time.sleep(1.0)
-        return self._rows()
+        return self._result_rows()
 
     def preview(self, row):
         """Double-click opens the free preview. Read its label: value lines, then close it with its back arrow.
