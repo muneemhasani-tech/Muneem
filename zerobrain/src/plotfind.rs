@@ -33,6 +33,12 @@ pub struct Ask {
     pub block: String,
     /// dags he read off the developer's layout plan, where the plan draws dag lines ("plan dag 19058")
     pub plan_dags: Vec<String>,
+    /// the project name found in the message ("united city")
+    pub project: String,
+    /// the mouzas the plot may be in, when he doesn't know which ("mouza unknown", "mouza Joar Shahara or Boro Kathaldia")
+    pub mouzas: Vec<String>,
+    /// he said the plot's own mouza is unknown
+    pub mouza_unknown: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,11 +47,17 @@ pub struct Known {
     pub dags: Vec<String>,
     pub face: String,
     pub road: String,
+    /// the mouza on that deed's schedule, when he gives it ("in Boro Kathaldia"): neighbouring plots can sit in
+    /// different mouzas, and each mouza numbers its dags on its own
+    pub mouza: String,
 }
+
+/// Mouzas a project is known to span (from his deeds, 28 Dec; Joar Sahara is spelt as DLRMS lists it). Used only when he says the plot's mouza is unknown.
+pub const PROJECT_MOUZAS: [(&str, &[&str]); 1] = [("united city", &["Boro Kathaldia", "Joar Sahara"])];
 
 const DIRS: [&str; 4] = ["north", "south", "east", "west"];
 
-pub const USAGE: &str = "To find a plot, send these in one message (I ask for anything missing):\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east\n\n• the project (or district and upazila), the plot size in katha and the mouza\n• the plot number, its road, and which side faces it (two sides for a corner)\n• one deed plot in the same sector: its number, its dags, and the side its road is on\n• which way plot numbers rise (from that deed's neighbours)\n• the block or sector, if the project has them (block K, sector 1)\n• the developer's layout plan as a full PDF, if you have one: where it draws dag lines, read the dag off it and add plan dag 19058. The plan beats every estimate; only what it draws counts, not its summary text\n• a map pin inside the project, if you have one\n\nNo plot number? Send one deed dag and which end instead: dag 19066 far from Karim\n\nI read the free DLRMS records only. Proof of a dag still needs the developer's layout, the mouza map or the Tk 120 copy.";
+pub const USAGE: &str = "To find a plot, send these in one message (I ask for anything missing):\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east\n\n• the project (or district and upazila), the plot size in katha, and the plot's own mouza from its own deed or allotment papers (not sure? send mouza unknown)\n• the plot number, its road, and which side faces it (two sides for a corner)\n• one deed plot in the same sector: its number, its dags, the side its road is on, and its deed's mouza if it differs (in Boro Kathaldia). Each mouza numbers its dags on its own, so a neighbour's dags only help in its own mouza\n• which way plot numbers rise (from that deed's neighbours)\n• the block or sector, if the project has them (block K, sector 1)\n• the developer's layout plan as a full PDF, if you have one: where it draws dag lines, read the dag off it and add plan dag 19058. The plan beats every estimate; only what it draws counts, not its summary text\n• a map pin inside the project, if you have one\n\nNo plot number? Send one deed dag and which end instead: dag 19066 far from Karim\n\nI read the free DLRMS records only. Proof of a dag still needs the developer's layout, the mouza map or the Tk 120 copy.";
 
 fn is_num(w: &str) -> bool {
     !w.is_empty() && w.chars().all(|c| c.is_ascii_digit() || ('০'..='৯').contains(&c))
@@ -70,6 +82,7 @@ pub fn parse(arg: &str) -> Ask {
             text.replace_range(i..i + name.len() + 2, " ");
             a.district = d.into();
             a.upazila = c.into();
+            a.project = name.to_string();
             break;
         }
     }
@@ -98,7 +111,19 @@ pub fn parse(arg: &str) -> Ask {
             "district" => a.district = take(false).join(" "),
             "upazila" | "thana" => a.upazila = take(false).join(" "),
             // a JL number ("mouza 7") or a name that runs until the next number or key word
-            "mouza" | "mauza" => a.mouza = take(true).join(" "),
+            // "mouza unknown" or "mouza Joar Shahara or Boro Kathaldia" when he isn't sure which
+            "mouza" | "mauza" => {
+                let m = take(true).join(" ");
+                let low = m.to_lowercase();
+                if ["unknown", "not sure", "?", "dont know", "don't know", "either"].contains(&low.trim()) {
+                    a.mouza_unknown = true;
+                } else if low.contains(" or ") {
+                    a.mouza_unknown = true;
+                    a.mouzas = m.split_whitespace().collect::<Vec<_>>().split(|w| w.eq_ignore_ascii_case("or")).map(|p| p.join(" ")).filter(|x| !x.is_empty()).collect();
+                } else {
+                    a.mouza = m;
+                }
+            }
             "dag" | "dags" => {
                 let v = take(false);
                 let (nums, rest): (Vec<String>, Vec<String>) = v.into_iter().partition(|x| is_num(x) || x.contains('-'));
@@ -233,6 +258,19 @@ pub fn parse(arg: &str) -> Ask {
                         }
                     } else if lw == "road" {
                         j += 1;
+                    } else if lw == "in" {
+                        // the deed's own mouza: "in Boro Kathaldia", up to the next key word, number or direction
+                        j += 1;
+                        let mut name = Vec::new();
+                        while let Some(x) = words.get(j) {
+                            let l = x.to_lowercase();
+                            if keys.contains(&l.as_str()) || is_num(x) || DIRS.contains(&l.as_str()) || l == "in" {
+                                break;
+                            }
+                            name.push(x.trim_end_matches(',').to_string());
+                            j += 1;
+                        }
+                        k.mouza = name.join(" ");
                     } else {
                         break;
                     }
@@ -285,8 +323,15 @@ pub fn missing(a: &Ask) -> Vec<&'static str> {
     if a.size_katha.is_none() && a.plan_dags.is_empty() {
         m.push("the plot size in katha (size 10 katha)");
     }
-    if a.mouza.trim().is_empty() {
-        m.push("the mouza from the deed's schedule (mouza Boro Kathaldia)");
+    if a.mouza.trim().is_empty() && !(a.mouza_unknown && !candidate_mouzas(a).is_empty()) {
+        m.push(if a.mouza_unknown {
+            "the mouzas the plot may be in (mouza Joar Shahara or Boro Kathaldia)"
+        } else {
+            "the plot's own mouza, from its own deed or allotment papers (mouza Joar Shahara). A neighbour's deed can be in another mouza, so I don't borrow it. Not sure? Send mouza unknown"
+        });
+    }
+    if a.mouza.trim().is_empty() && a.mouza_unknown && a.known.iter().any(|k| k.mouza.is_empty()) && !a.known.is_empty() {
+        m.push("the mouza on each deed you sent (known 04 dags 19056 north 113 in Boro Kathaldia)");
     }
     if !a.plan_dags.is_empty() {
         return m; // the plan's dags settle it: only the place and the mouza are needed
@@ -314,6 +359,28 @@ pub fn missing(a: &Ask) -> Vec<&'static str> {
     m
 }
 
+/// The mouzas to search when he doesn't know the plot's own: the ones he listed, else the deeds' mouzas and the
+/// project's known mouzas.
+pub fn candidate_mouzas(a: &Ask) -> Vec<String> {
+    if !a.mouza.trim().is_empty() {
+        return vec![a.mouza.clone()];
+    }
+    let mut v: Vec<String> = a.mouzas.clone();
+    if v.is_empty() {
+        v.extend(a.known.iter().map(|k| k.mouza.clone()).filter(|m| !m.is_empty()));
+        if let Some((_, ms)) = PROJECT_MOUZAS.iter().find(|(p, _)| *p == a.project) {
+            v.extend(ms.iter().map(|m| m.to_string()));
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for m in v {
+        if !out.iter().any(|o| o.to_lowercase() == m.to_lowercase()) {
+            out.push(m);
+        }
+    }
+    out
+}
+
 pub fn to_json(a: &Ask) -> Value {
     let mut v = json!({"district": a.district, "upazila": a.upazila, "mouza": a.mouza, "dags": a.dags, "size_katha": a.size_katha,
                        "end": a.end, "not_owners": a.not_owners, "not_dags": a.not_dags});
@@ -323,6 +390,9 @@ pub fn to_json(a: &Ask) -> Value {
     if !a.plan_dags.is_empty() {
         v["plan_dags"] = json!(a.plan_dags);
     }
+    if a.mouza.trim().is_empty() && a.mouza_unknown {
+        v["mouzas"] = json!(candidate_mouzas(a));
+    }
     if !a.block.is_empty() {
         v["block"] = json!(a.block);
     }
@@ -331,7 +401,7 @@ pub fn to_json(a: &Ask) -> Value {
         v["road"] = json!(a.road);
         v["faces"] = json!(a.faces);
         v["rise"] = json!(a.rise);
-        v["known"] = Value::Array(a.known.iter().map(|k| json!({"plot": k.plot, "dags": k.dags, "face": k.face, "road": k.road})).collect());
+        v["known"] = Value::Array(a.known.iter().map(|k| json!({"plot": k.plot, "dags": k.dags, "face": k.face, "road": k.road, "mouza": k.mouza})).collect());
     }
     v
 }
@@ -357,6 +427,9 @@ pub fn answer(a: &Ask, v: &Value) -> String {
         format!("plot {}{}, {size}, road {}, facing {}", a.plot, if a.block.is_empty() { String::new() } else { format!(" ({})", a.block) }, a.road, a.faces.join(" and "))
     } else if a.end == "far" { format!("{size}, far end from {}", if a.not_owners.is_empty() { format!("dags {}", a.not_dags.join(", ")) } else { a.not_owners.join(" ") }) } else { format!("{size} corner") };
     let mut t = format!("🧭 Find a plot: {what}\nMouza {}, {}, {}\n", s("mouza"), s("upazila"), s("district"));
+    if !s("mouza_note").is_empty() {
+        t.push_str(&format!("{}\n", s("mouza_note")));
+    }
     if cands.is_empty() {
         t.push_str("\nNo dag fits yet: the free records around the deed's dag didn't show a run I could read. Send another dag from a deed in the block.");
     } else {
@@ -365,6 +438,15 @@ pub fn answer(a: &Ask, v: &Value) -> String {
     }
     for r in list("reasons") {
         t.push_str(&format!("\n• {r}"));
+    }
+    for o in v.get("also").and_then(Value::as_array).into_iter().flatten() {
+        let ds: Vec<String> = o.get("candidates").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("dag").and_then(Value::as_str).map(String::from)).collect();
+        let m = o.get("mouza").and_then(Value::as_str).unwrap_or("");
+        if ds.is_empty() {
+            t.push_str(&format!("\n• In mouza {m}: no dag fits yet near the deeds you sent there."));
+        } else {
+            t.push_str(&format!("\n• In mouza {m}, dags to check first: {}", ds.join(", ")));
+        }
     }
     let dev: Vec<String> = v.get("candidates").and_then(Value::as_array).into_iter().flatten().filter(|c| c.get("developer").and_then(Value::as_bool) == Some(true)).filter_map(|c| c.get("dag").and_then(Value::as_str).map(String::from)).collect();
     if !dev.is_empty() {
@@ -500,7 +582,7 @@ mod tests {
         let a = parse("United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north/east corner known 04 dags 19056 19061 19062 north 113 known 34 dag 19066 south 113 rise east pin 23.802784, 90.455269");
         assert_eq!((a.plot.as_str(), a.road.as_str(), a.faces.clone(), a.rise.as_str()), ("12", "113", vec!["north".to_string(), "east".to_string()], "east"));
         assert_eq!(a.known.len(), 2);
-        assert_eq!(a.known[0], Known { plot: "04".into(), dags: vec!["19056".into(), "19061".into(), "19062".into()], face: "north".into(), road: "113".into() });
+        assert_eq!(a.known[0], Known { plot: "04".into(), dags: vec!["19056".into(), "19061".into(), "19062".into()], face: "north".into(), road: "113".into(), ..Default::default() });
         assert_eq!((a.known[1].face.as_str(), a.known[1].dags.clone()), ("south", vec!["19066".to_string()]));
         assert!(a.dags.is_empty() && a.pin.is_some() && missing(&a).is_empty(), "{:?}", missing(&a));
         let v = to_json(&a);
@@ -513,6 +595,48 @@ mod tests {
         let a = parse("United City size 10 katha mouza 7 plot 12 road 113 Face: North Face/East cornar plot. known 04 dags 19056 north 113");
         assert_eq!(a.faces, vec!["north".to_string(), "east".to_string()]);
         assert_eq!(a.known.len(), 1);
+    }
+
+    #[test]
+    fn f11_the_plots_own_mouza_and_each_deeds_mouza() {
+        // 28 Dec: plot 12 is in Joar Shahara; plots 04 and 34 next to it are in Boro Kathaldia
+        let a = parse("United City sector 1 size 10 katha mouza Joar Shahara plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 in Boro Kathaldia known 34 dag 19066 south 113 in Boro Kathaldia rise east");
+        assert_eq!(a.mouza, "Joar Shahara");
+        assert_eq!(a.known.iter().map(|k| k.mouza.as_str()).collect::<Vec<_>>(), vec!["Boro Kathaldia", "Boro Kathaldia"]);
+        assert_eq!(a.known[0].dags, vec!["19056", "19061", "19062"]);
+        assert_eq!(a.rise, "east");
+        assert!(missing(&a).is_empty(), "{:?}", missing(&a));
+        let v = to_json(&a);
+        assert_eq!(v["known"][0]["mouza"], "Boro Kathaldia");
+        assert!(v.get("mouzas").is_none(), "a known mouza is sent alone");
+    }
+
+    #[test]
+    fn f12_mouza_unknown_searches_the_projects_mouzas() {
+        let a = parse("United City size 10 katha mouza unknown plot 12 road 113 face north east known 04 dags 19056 north 113 in Boro Kathaldia rise east");
+        assert!(a.mouza.is_empty() && a.mouza_unknown);
+        assert_eq!(candidate_mouzas(&a), vec!["Boro Kathaldia", "Joar Sahara"]);
+        assert!(missing(&a).is_empty(), "{:?}", missing(&a));
+        assert_eq!(to_json(&a)["mouzas"], json!(["Boro Kathaldia", "Joar Sahara"]));
+        let b = parse("United City size 10 katha mouza Joar Shahara or Boro Kathaldia plot 12 road 113 face north known 04 dags 19056 north 113 in Boro Kathaldia");
+        assert_eq!(b.mouzas, vec!["Joar Shahara", "Boro Kathaldia"]);
+        // no mouza at all: asked for first, and the ask says not to borrow a neighbour's
+        let c = parse("United City size 10 katha plot 12 road 113 face north known 04 dags 19056 north 113");
+        assert!(missing(&c)[0].contains("own mouza") && missing(&c)[0].contains("neighbour"));
+        // unknown, with deeds whose mouza isn't named and no project list: ask for both
+        let d = parse("Dhaka Gulshan size 10 katha mouza unknown plot 12 road 113 face north known 04 dags 19056 north 113");
+        let m = missing(&d);
+        assert!(m.iter().any(|x| x.contains("mouzas the plot may be in")) && m.iter().any(|x| x.contains("mouza on each deed")), "{m:?}");
+    }
+
+    #[test]
+    fn f13_answer_shows_the_mouza_note_and_the_other_mouza() {
+        let a = parse("United City size 10 katha mouza unknown plot 12 road 113 face north east known 04 dags 19056 north 113 in Boro Kathaldia");
+        let v = json!({"ok": true, "mode": "plotfind", "mouza": "৭ - বড় কাঠালদিয়া", "upazila": "গুলশান রাজস্ব সার্কেল", "district": "ঢাকা",
+            "mouza_note": "I don't know plot 12's own mouza, so I looked at Boro Kathaldia and Joar Shahara.", "candidates": [{"dag": "19055"}],
+            "also": [{"mouza": "৯৯ - জোয়ার সাহারা", "candidates": [{"dag": "301"}]}], "reasons": [], "confidence": "low", "settle": "x", "proof": "y"});
+        let t = answer(&a, &v);
+        assert!(t.contains("I don't know plot 12's own mouza") && t.contains("In mouza ৯৯ - জোয়ার সাহারা, dags to check first: 301"), "{t}");
     }
 
     #[test]
@@ -576,6 +700,9 @@ mod tests {
         let t = run("United City size 10 katha mouza Boro Kathaldia dag 19066 far from Karim pin 23.802784, 90.455269").await;
         let p12 = run("United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 known 34 dag 19066 south 113 rise east not Karim pin 23.802784, 90.455269").await;
         let missing = run("United City size 10 end far").await;
+        // test 9 of the go-live paste: plot 12's own mouza is Joar Shahara, the neighbours' deeds are in Boro Kathaldia
+        let js = run("United City sector 1 size 10 katha mouza Joar Shahara plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 in Boro Kathaldia known 34 dag 19066 south 113 in Boro Kathaldia rise east not Karim pin 23.802784, 90.455269").await;
+        let unk = run("United City sector 1 size 10 katha mouza unknown plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 in Boro Kathaldia known 34 dag 19066 south 113 in Boro Kathaldia rise east not Karim").await;
         std::env::remove_var("PLOT_FIND_CMD");
         assert!(t.contains("Most likely dags: 19070, 19069, 19068"), "{t}");
         assert!(t.contains("At your pin (Google Open Buildings, free, up to mid-2023):\n• no building at the pin in any year 2016-2023"), "{t}");
@@ -585,6 +712,13 @@ mod tests {
         assert!(p12.contains("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04"), "{p12}");
         assert!(p12.contains("Dags to check first: 19055, 19057"), "{p12}");
         assert!(!p12.contains("19068,") && !p12.contains("19069,") && p12.contains("leaving out 19063-19070 across the road"), "{p12}");
-        assert!(missing.starts_with("To find the plot I still need: the mouza"), "{missing}");
+        assert!(missing.starts_with("To find the plot I still need: the plot's own mouza"), "{missing}");
+        assert!(js.contains("Mouza ৯৯ - জোয়ার সাহারা, ক্যান্টনমেন্ট রাজস্ব সার্কেল"), "Joar Sahara is under Cantonment: {js}");
+        assert!(js.contains("Dags to check first: 40627") && js.contains("very low (an owner name match across the mouza line)"), "{js}");
+        assert!(js.contains("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04"), "{js}");
+        assert!(js.contains("each mouza numbers its dags on its own") && js.contains("name match only") && !js.contains("19055"), "{js}");
+        assert!(unk.contains("I don't know plot 12's own mouza, so I looked at Boro Kathaldia and Joar Sahara") && unk.contains("In Joar Sahara I searched by an owner name"), "{unk}");
+        assert!(unk.contains("Dags to check first: 19055, 19057") && unk.contains("right only if plot 12 is in Boro Kathaldia too"), "{unk}");
+        assert!(unk.contains("In mouza ৯৯ - জোয়ার সাহারা, dags to check first: 40627"), "{unk}");
     }
 }

@@ -43,9 +43,18 @@ UC = {
     19071: [],
     19072: ["২০২৬-১০১১০১ - পরীক্ষা কামাল"],
 }
-MOUZAS = ["৬ - ডুমনী", "৭ - বড় কাঠালদিয়া", "১৫ - ভাটারা"]
+MOUZAS = ["৬ - ডুমনী", "৭ - বড় কাঠালদিয়া", "১৫ - ভাটারা", "৯৯ - জোয়ার সাহারা"]  # 99 is a made-up JL number for the fake
 CIRCLES = ["গুলশান রাজস্ব সার্কেল", "ক্যান্টনমেন্ট রাজস্ব সার্কেল", "কেরানীগঞ্জ"]
 
+
+# The plot's own mouza across the line (28 Dec: Joar Sahara, its own dag series around 406xx). Made-up owners; one
+# full name from plot 04's records ("পরীক্ষা সুমন") is on one record here, and a common one is on many.
+JS = {n: [f"২০২৬-{n} - পরীক্ষা জেএস{n % 7}"] for n in range(40618, 40640)}
+JS[40627] = ["৫৪৯৬৭ - পরীক্ষা সুমন ও অন্যান্য", "২৫-৭০৮৯১ - পরীক্ষা সরজুল"]
+JS[40628] = ["২৩৬৬৯ - পরীক্ষা আহসান"]
+for n in range(40100, 40120):
+    JS[n] = [f"৬{n} - মোঃ আব্দুল করিম"]  # a common name: twenty records, so it can't point to one place
+JS_PV = {"৫৪৯৬৭": {"খতিয়ান নং": "৫৪৯৬৭", "মালিকের নাম": "পরীক্ষা সুমন ও অন্যান্য", "দাগ নং": "৪০৬২৭,...", "জমির পরিমাণ": "0.0323 একর"}}
 
 # BRS (survey) records, from the 28 Dec run 8: dag 19069 holds a government khatian and a big multi-dag holding
 BRS = {19068: ["২৩৬০ - পরীক্ষা হোল্ডিং"], 19069: ["১ - বাংলাদেশ সরকার", "২৩৬৪ - পরীক্ষা হোল্ডিং"], 19070: ["২৩৬৪ - পরীক্ষা হোল্ডিং"]}
@@ -57,6 +66,7 @@ class Site:
     def __init__(self, data=UC, down=0):
         self.data, self.down, self.searched, self.opens, self.chosen = data, down, [], 0, {}
         self.tab_name, self.brs_searched, self.previews, self.tabs = None, [], [], []
+        self.js_searched, self.owner_searched = [], []
 
     def open(self):
         self.opens += 1
@@ -79,11 +89,19 @@ class Site:
             self.brs_searched.append(n)
             return list(BRS.get(n, []))
         self.searched.append(n)
+        if "জোয়ার" in self.chosen.get(L.MOUZA, ""):
+            self.js_searched.append(n)
+            return list(JS.get(n, []))
         return list(self.data.get(n, []))
+
+    def search_owner(self, name):
+        self.owner_searched.append(name)
+        assert "জোয়ার" in self.chosen.get(L.MOUZA, ""), "owner names are only searched in the plot's own mouza"
+        return sorted({r for rows in JS.values() for r in rows if name in r})
 
     def preview(self, row):
         self.previews.append(row)
-        return dict(PV.get(row.split(" - ")[0], {}))
+        return dict(PV.get(row.split(" - ")[0], JS_PV.get(row.split(" - ")[0], {})))
 
     def close(self):
         pass
@@ -387,3 +405,128 @@ def test_p34_dags_read_off_the_plan_skip_every_estimate():
 def test_p35_plan_dags_still_need_the_mouza():
     with pytest.raises(L.Stop):
         P.find(Site(), ask(mouza="", plan_dags=["19055"]))
+
+
+# P36-P42. The plot's own mouza (28 Dec: plot 12 is in Joar Shahara, though plots 04 and 34 next to it are in
+# Boro Kathaldia). Each mouza numbers its dags on its own, so a neighbour's mouza and dags never carry over.
+def bk(k):
+    return dict(k, mouza="Boro Kathaldia")
+
+
+def jask(**kw):
+    a = pask(mouza="Joar Shahara")
+    a["known"] = [bk(k) for k in a["known"]]
+    a.update(kw)
+    return a
+
+
+def test_p36_plot_12_in_joar_sahara_is_found_across_the_mouza_line_by_a_rare_owner_name():
+    s = Site()
+    out = P.find(s, jask())
+    pl = out["placed"]
+    assert pl["text"].startswith("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04")
+    assert "জোয়ার" in out["mouza"] and out["confidence"].startswith("very low")
+    assert s.chosen[L.UPAZILA].startswith("ক্যান্টনমেন্ট"), "Joar Sahara is listed under Cantonment, not Gulshan"
+    assert "পরীক্ষা সুমন" in s.owner_searched and len(s.owner_searched) <= P.NAME_TRIES
+    assert not any(" " not in n for n in s.owner_searched), "only full names are searched, never one word"
+    cands = [int(c["dag"]) for c in out["candidates"]]
+    assert cands[0] == 40627 and all(40621 <= d <= 40633 for d in cands), cands
+    assert not set(range(19044, 19071)) & set(s.js_searched), "Boro Kathaldia dag numbers are never searched in Joar Sahara"
+    assert any("each mouza numbers its dags on its own" in r for r in out["reasons"])
+    assert any("name match only" in r for r in out["reasons"])
+    assert "mouza_note" not in out, "the reasons already say it once"
+    assert s.searched.__len__() + len(s.owner_searched) <= P.MAX_SEARCHES + 3
+
+
+def test_p37_a_deed_from_the_plots_own_mouza_is_used_and_the_neighbours_are_left_out():
+    s = Site()
+    a = jask()
+    a["known"].append({"plot": "06", "dags": ["19056"], "road": "113", "face": "north", "mouza": "Joar Shahara"})
+    out = P.find(s, a)
+    assert out["placed"]["known_plot"] == "06" and out["placed"]["steps"] == 3
+    assert "own mouza is Joar Shahara" in out["mouza_note"] and "Boro Kathaldia" in out["mouza_note"]
+    assert s.chosen[L.MOUZA] != "" and "also" not in out
+
+
+def test_p38_mouza_unknown_searches_both_mouzas_and_says_so():
+    s = Site()
+    a = pask(mouza="", mouzas=["Boro Kathaldia", "Joar Sahara"])
+    a["known"] = [bk(k) for k in a["known"]]
+    out = P.find(s, a)
+    assert "don't know plot 12's own mouza" in out["mouza_note"] and "Boro Kathaldia and Joar Sahara" in out["mouza_note"]
+    assert "In Joar Sahara I searched by an owner name" in out["mouza_note"]
+    assert any("right only if plot 12 is in Boro Kathaldia" in r for r in out["reasons"])
+    cands = [int(c["dag"]) for c in out["candidates"]]
+    assert cands and not {19056, 19061, 19062} & set(cands)
+    also = out["also"][0]
+    assert "জোয়ার" in also["mouza"] and also["candidates"][0]["dag"] == "40627"
+    assert out["searched"] <= P.MAX_SEARCHES + 6, "both mouzas share one search budget"
+
+
+def test_p39_mouza_unknown_with_deeds_in_both_searches_both():
+    s = Site()
+    a = pask(mouza="", mouzas=["Boro Kathaldia", "Joar Shahara"])
+    a["known"] = [bk(a["known"][0]), {"plot": "06", "dags": ["19057"], "road": "113", "face": "north", "mouza": "Joar Shahara"}]
+    out = P.find(s, a)
+    assert out["also"] and out["also"][0]["mouza"]
+    assert out["searched"] <= P.MAX_SEARCHES + 6, "two mouzas share the search budget"
+
+
+def test_p40_no_mouza_at_all_is_asked_for_first():
+    with pytest.raises(L.Stop) as e:
+        P.find(Site(), pask(mouza=""))
+    assert "own mouza" in str(e.value) and "not a neighbour's" in str(e.value)
+    assert any("own mouza" in n for n in P.check(dict(pask(mouza=""), plot=None)))
+
+
+def test_p41_a_deed_with_no_mouza_named_is_taken_as_the_plots_own():
+    out = P.find(Site(), pask())  # mouza Boro Kathaldia, deeds without a mouza: the old behaviour
+    assert out["placed"]["known_plot"] == "04" and "mouza_note" not in out
+
+
+@pytest.mark.parametrize("a,b,same", [("Boro Kathaldia", "boro  kathaldia", True), ("Joar Shahara", "Boro Kathaldia", False),
+                                      ("", "Boro Kathaldia", False)])
+def test_p42_mouza_names_compare_loosely_but_never_across_mouzas(a, b, same):
+    assert P._same_mouza(a, b) is same
+
+
+# P43-P47. Rule 0b: a rare full owner name from the neighbouring deeds, searched in the plot's own mouza
+def test_p43_full_names_drop_titles_and_others_and_skip_single_words_and_companies():
+    assert P.full_name("মোঃ আব্দুল করিম গং") == "আব্দুল করিম"
+    assert P.full_name("পরীক্ষা সুমন ও অন্যান্য") == "পরীক্ষা সুমন"
+    assert P.full_name("মান্নান") == "" and P.full_name(NEP) == "" and P.full_name("বাংলাদেশ সরকার") == ""
+
+
+def test_p44_the_rarest_name_comes_first():
+    rows = {1: ["১ - মোছাঃ রহিমা করিম", "২ - পরীক্ষা সুমন"], 2: ["৩ - মোছাঃ রহিমা করিম"], 3: [f"৪ - {NEP}"]}
+    assert P.rare_names(rows) == ["পরীক্ষা সুমন", "রহিমা করিম"]
+
+
+def test_p45_a_common_name_is_skipped_for_the_next_one(monkeypatch):
+    monkeypatch.setattr(P, "rare_names", lambda rows: ["আব্দুল করিম", "পরীক্ষা সুমন"])
+    s = Site()
+    out = P.find(s, jask())
+    assert s.owner_searched == ["আব্দুল করিম", "পরীক্ষা সুমন"] and out["candidates"][0]["dag"] == "40627"
+
+
+def test_p46_no_name_hit_says_what_to_send_and_lists_no_dags(monkeypatch):
+    monkeypatch.setattr(P, "rare_names", lambda rows: ["পরীক্ষা অচেনা নাম"])
+    s = Site()
+    with pytest.raises(L.Stop) as e:
+        P.find(s, jask())
+    msg = str(e.value)
+    assert "numbers its dags on its own" in msg and "rare owner name" in msg and "found none I could use" in msg
+    assert "in Joar Shahara" in msg and s.js_searched == []
+
+
+def test_p47_no_owner_search_on_a_site_without_it_falls_back_to_asking(monkeypatch):
+    monkeypatch.delattr(Site, "search_owner")
+    with pytest.raises(L.Stop) as e:
+        P.find(Site(), jask())
+    assert "numbers its dags on its own" in str(e.value)
+
+
+@pytest.mark.parametrize("m,circle", [("Joar Sahara", "Cantonment"), ("Joar Shahara", "Cantonment"), ("জোয়ার সাহারা", "Cantonment"),
+                                      ("৩ - জোয়ার সাহারা", "Cantonment"), ("Boro Kathaldia", "Gulshan"), ("Vatara", "Gulshan")])
+def test_p48_each_mouza_is_picked_under_its_own_revenue_circle(m, circle):
+    assert P.circle_for({"upazila": "Gulshan"}, m) == circle
