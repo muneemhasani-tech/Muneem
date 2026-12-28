@@ -27,6 +27,7 @@ pub mod knowledge;
 pub mod kumo;
 pub mod landlook;
 pub mod plotfind;
+pub mod rajuk;
 pub mod teach;
 pub mod telegram;
 pub mod tgformat;

@@ -101,3 +101,25 @@ an empty frontier area; a pin in the sea at 20.8, 89.0 read "doesn't cover this 
 | P46 | No name hit | Says what it searched and what to send; lists no dags | pytest p46 |
 | P47 | A site without the owner search | Falls back to asking for a deed from that mouza | pytest p47 |
 | P48 | Each mouza's revenue circle | Joar Sahara under Cantonment, Boro Kathaldia under Gulshan, any spelling | pytest p48 |
+
+
+## Part 3: RAJUK areas (RAJUK's free owner search, epms.rajuk.gov.bd)
+
+For a plot in a RAJUK area the owner is RAJUK's lessee, so /landlook and /plotfind check RAJUK first. Read only, no
+sign-in; the owner's name only (never parents' names, ID numbers or home addresses from the details page, which is
+never opened). Owner names in the fake site are made up.
+
+| # | Case | Expected | Test |
+|---|------|----------|------|
+| R1 | Nikunja 1, road 7, plot 33 | The owner's name only, and the plots RAJUK lists on that road | pytest r01, cargo j05 |
+| R2 | Area names as people type them | Nikunja-1, Purbachal New Town, Uttara 3rd phase, Jhilmil all found | pytest r02 |
+| R3 | "Uttara" with no phase | Finds the phase from the sector | pytest r03, cargo j05 |
+| R4 | Roads with letters (7B, Lake Drive) | Read as the site writes them | pytest r04 |
+| R5 | A plot not on the road | Says so and lists the plots there | pytest r05, cargo j05 |
+| R6 | Several sectors, none sent | Asks which, with the list | pytest r06 |
+| R7 | Missing road or plot | Asked for; nothing opened | pytest r07, cargo j03 |
+| R8 | Not a RAJUK area (Bashundhara) | Says which areas RAJUK covers | pytest r08 |
+| R9 | No record | Said plainly | pytest r09 |
+| R10 | Details page, sign-in, other RAJUK portals | Blocked in the browser | pytest r10 |
+| R11 | Whole program, and the site down | JSON; a plain error | pytest r11 |
+| J1 | Which lookup runs | RAJUK area words and no mouza, dag or khatian go to RAJUK; "Dhaka Gulshan mutation mouza 7 dag 19064" stays DLRMS | cargo j01 |

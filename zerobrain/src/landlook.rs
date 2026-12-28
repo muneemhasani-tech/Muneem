@@ -31,7 +31,7 @@ pub struct Ask {
     pub preview: bool,
 }
 
-pub const USAGE: &str = "To look up land records, send the place and a khatian or dag number:\n/landlook Narayanganj Araihazar RS mouza 9 khatian 5\n/landlook United City mutation mouza Boro Kathaldia dag 19064\n\nPlace: district and upazila (or a project like United City or Bashundhara). Records: a survey (CS, SA, RS, BS, BRS) or mutation for today's owners. Add \"around 3\" to a dag for the dags on each side, and \"preview\" for the site's free preview. The mouza name or JL number comes from the deed's schedule.";
+pub const USAGE: &str = "To look up land records, send the place and a khatian or dag number:\n/landlook Narayanganj Araihazar RS mouza 9 khatian 5\n/landlook United City mutation mouza Boro Kathaldia dag 19064\n\nPlace: district and upazila (or a project like United City or Bashundhara). Records: a survey (CS, SA, RS, BS, BRS) or mutation for today's owners. Add \"around 3\" to a dag for the dags on each side, and \"preview\" for the site's free preview. The mouza name or JL number comes from the deed's schedule.\n\nFor a plot in a RAJUK area (Nikunja, Uttara, Purbachal, Jhilmil, Gulshan, Banani, Baridhara), send the area, road and plot instead (/landlook Nikunja 1 road 7 plot 33): I check RAJUK's free owner search and reply with the owner's name only.";
 
 const SURVEYS: [&str; 9] = ["cs", "sa", "rs", "bs", "brs", "bds", "peti", "diara", "city"];
 
