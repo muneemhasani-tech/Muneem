@@ -38,6 +38,8 @@ TABS = {"survey": "সার্ভে খতিয়ান", "mutation": "ন�
 MORE_SEARCH = re.compile(r"^\s*অধিকতর অনুসন্ধান")
 # The ✕ icon (Material "Close") on the button that clears a filtered khatian list.
 CLEAR_ICON = "M19 6.41 17.59 5 12 10.59"
+# The preview's back arrow icon (Material "ArrowUpward" path, which the site turns to point left).
+BACK_ICON = "m4 12 1.41 1.41L11 7.83"
 NEVER_PRESS = ("ঝুড়িতে রাখুন", "সংশোধন প্রয়োজন")
 # Dhaka's upazila list names revenue circles ("গুলশান রাজস্ব সার্কেল"); people type just "Gulshan"
 CIRCLE = ("রাজস্ব সার্কেল", "সার্কেল")
@@ -592,14 +594,17 @@ class Browser:
         return fields
 
     def _close_preview(self, head):
-        """Press the preview's back arrow: the icon just before the preview card. DLRMS moves it between layouts (on
-        29 Dec 2026 it sat one level higher than before), so take the nearest ancestor's previous sibling that holds an
-        icon and no text. A text button (the cart or correction buttons) is never pressed here."""
-        arrow = head.locator("xpath=ancestor::*[preceding-sibling::*[1][.//*[local-name()='svg'] and "
-                             "normalize-space(string(.))='']][1]/preceding-sibling::*[1]").first
-        if not arrow.count():
+        """Press the preview's back arrow: the arrow icon just before the preview card. DLRMS moves it between
+        layouts (on 29 Dec 2026 it sat one level higher than before, and in the survey view it shares its row with a
+        "হালসাবেক দেখুন" link), so look in the nearest earlier sibling, at any level, for the arrow-shaped icon
+        (Material "ArrowUpward", turned to point back). The cart and correction buttons are never pressed here."""
+        path = f".//*[local-name()='path'][starts-with(@d,'{BACK_ICON}')]"
+        icon = head.locator(f"xpath=ancestor::*[preceding-sibling::*[1][{path}]][1]/preceding-sibling::*[1]"
+                            f"{path[1:]}/ancestor::*[local-name()='svg'][1]/..").first
+        if not icon.count():
             raise Stop("Could not find the preview's back arrow on DLRMS.")
-        icon = arrow.locator("xpath=.//*[local-name()='svg']/..").first  # the round icon, not the wide row around it
+        if any(same_text(w) in same_text(icon.inner_text() or "") for w in NEVER_PRESS):
+            raise Stop("DLRMS's back arrow sits with a button this tool never presses; stopped.")
         self._press(icon)
         try:
             head.wait_for(state="hidden", timeout=5000)

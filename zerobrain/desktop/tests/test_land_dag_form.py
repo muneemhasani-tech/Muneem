@@ -98,7 +98,7 @@ PREVIEW = """<!doctype html><html><body style="margin:0">
 <div style="height:2000px">
 <div id="col" style="margin-top:120px"><div class="tableHeading">{khatians}</div><ul><li>১৯৩৪৫ - ক</li></ul></div>
 <div id="card" style="display:none">
-  <div class="row"><div class="arrow" style="display:inline-block;margin-top:40px"><svg viewBox="0 0 24 24" width="24" height="24"><path d="m4 12 1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8z"></path></svg></div></div>
+  <div class="row">{extra}<div class="arrow" style="display:inline-block;margin-top:40px"><svg viewBox="0 0 24 24" width="24" height="24"><path d="m4 12 1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8z"></path></svg></div></div>
   <div class="paper"><div class="box">
     <div>খতিয়ান নং - ১৯৩৪৫</div>
     <div><p>মৌজা</p><p>:</p><p>৭ - বড় কাঠালদিয়া</p></div>
@@ -116,9 +116,11 @@ document.querySelectorAll("button").forEach(b => b.onclick = () => window.presse
 </script></body></html>"""
 
 
-def test_preview_closes_when_the_back_arrow_sits_a_level_higher_under_the_header(browser):
-    """29 Dec 2026: the back arrow moved one level up and sits under the sticky header; the old code found nothing."""
-    browser.page.set_content(PREVIEW.format(khatians=ONE(L.KHATIANS), cart=L.NEVER_PRESS[0], fix=L.NEVER_PRESS[1]))
+@pytest.mark.parametrize("extra", ["", '<a href="#" onclick="return false">হালসাবেক দেখুন</a>'], ids=["mutation", "survey"])
+def test_preview_closes_when_the_back_arrow_sits_a_level_higher_under_the_header(browser, extra):
+    """29 Dec 2026: the back arrow moved one level up and sits under the sticky header; the old code found nothing.
+    In the survey view its row also holds a "হালসাবেক দেখুন" link."""
+    browser.page.set_content(PREVIEW.format(khatians=ONE(L.KHATIANS), cart=L.NEVER_PRESS[0], fix=L.NEVER_PRESS[1], extra=extra))
     fields = browser.preview("১৯৩৪৫")
     assert fields["খতিয়ান নং"] == "১৯৩৪৫" and fields["দাগ নং"] == "১৯০৬৩"
     assert browser.page.locator("#col").is_visible()          # back on the khatian list
