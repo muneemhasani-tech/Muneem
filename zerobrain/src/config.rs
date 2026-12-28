@@ -246,9 +246,18 @@ impl Config {
                 if domains.iter().any(|d| !d.contains('.') || d.contains('/') || d.contains('*')) {
                     return Err(anyhow!("BROWSER_ACT_DOMAINS takes site names like example.com (no wildcards, paths or bare suffixes)"));
                 }
+                let js_domains: Vec<String> = opt("BROWSER_JS_DOMAINS", "")
+                    .split(',')
+                    .map(|d| d.trim().trim_start_matches('.').trim_end_matches('.').to_lowercase())
+                    .filter(|d| !d.is_empty())
+                    .collect();
+                if let Some(d) = js_domains.iter().find(|d| !domains.contains(d)) {
+                    return Err(anyhow!("BROWSER_JS_DOMAINS lists {d}, which is not in BROWSER_ACT_DOMAINS"));
+                }
                 let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
                 Some(crate::tools::browser_act::BrowserConfig {
                     domains,
+                    js_domains,
                     python: PathBuf::from(opt("BROWSER_ACT_PYTHON", &format!("{home}/zb-browser/bin/python"))),
                     helper: PathBuf::from(opt("BROWSER_ACT_HELPER", concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/browser_helper.py"))),
                     dir: PathBuf::new(), // set below, under the data dir
@@ -725,6 +734,12 @@ mod tests {
             m.insert("BROWSER_ACT_DOMAINS".into(), bad.into());
             assert!(Config::from_map(&m).is_err(), "{bad}");
         }
+        m.insert("BROWSER_ACT_DOMAINS".into(), "studio.youtube.com,example.com".into());
+        m.insert("BROWSER_JS_DOMAINS".into(), "studio.youtube.com".into());
+        assert_eq!(Config::from_map(&m).unwrap().browser_act.unwrap().js_domains, vec!["studio.youtube.com"]);
+        m.insert("BROWSER_JS_DOMAINS".into(), "facebook.com".into());
+        assert!(Config::from_map(&m).is_err(), "scripts only on sites the browser may open");
+        m.remove("BROWSER_JS_DOMAINS");
         m.remove("BROWSER_ACT_DOMAINS");
         assert!(c.secrets().contains(&"app-password-123".to_string()));
         assert!(c.imap.is_none());

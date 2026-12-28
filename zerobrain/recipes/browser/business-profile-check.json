@@ -1,0 +1,18 @@
+{
+  "id": "business-profile-check",
+  "title": "Check the Google Business Profile's website and whether it is verified",
+  "from": "Claude checked this in your Chrome on 28 Dec",
+  "site": "business.google.com",
+  "kind": "read",
+  "needs_signin": true,
+  "needs_js": true,
+  "confirmed": false,
+  "inputs": [],
+  "steps": [
+    {"do": "open", "url": "https://business.google.com/locations"},
+    {"do": "read", "look_for": ["mrarealestatebd.com"], "say": "The profile lists mrarealestatebd.com."},
+    {"do": "read", "look_for": ["Get verified"], "say": "Google still asks you to verify the profile.", "optional": true}
+  ],
+  "saves": [],
+  "stays_yours": ["Signing in to Google", "Verifying the profile (Google checks you, not ZeroBrain)"]
+}

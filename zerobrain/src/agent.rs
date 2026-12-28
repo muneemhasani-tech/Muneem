@@ -761,6 +761,7 @@ pub mod tests {
             dir: d.path().join("browser"),
             browsers: None,
             max_per_hour: 20,
+            js_domains: vec![],
         };
         let b = Browser::new(cfg, vec![]);
         let tools = || -> Vec<Arc<dyn Tool>> { vec![Arc::new(BrowserOpenTool(b.clone())), Arc::new(BrowserActTool(b.clone()))] };

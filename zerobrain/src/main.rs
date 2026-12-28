@@ -104,11 +104,13 @@ async fn main() -> Result<()> {
         let source = Arc::new(zerobrain::tools::email_read::ImapSource::new(i.clone()));
         tools.push(Arc::new(zerobrain::tools::email_read::EmailReadTool { source }));
     }
+    let mut own_browser = None;
     if let Some(b) = &cfg.browser_act {
         let b = zerobrain::tools::browser_act::BrowserConfig { dir: cfg.data_dir.join("browser"), ..b.clone() };
         let browser = zerobrain::tools::browser_act::Browser::new(b, cfg.secrets());
         tools.push(Arc::new(zerobrain::tools::browser_act::BrowserOpenTool(browser.clone())));
-        tools.push(Arc::new(zerobrain::tools::browser_act::BrowserActTool(browser)));
+        tools.push(Arc::new(zerobrain::tools::browser_act::BrowserActTool(browser.clone())));
+        own_browser = Some(browser);
     }
     if !cfg.browser_domains.is_empty() {
         tools.push(Arc::new(zerobrain::tools::browser::BrowserReadTool::new(cfg.browser_domains.clone())));
@@ -119,6 +121,9 @@ async fn main() -> Result<()> {
     let agent = Arc::new(Agent::with_approval_store(llm_light, tools, cfg.secrets(), cfg.data_dir.join("approvals.json")));
     let notifier: Arc<dyn Notifier> = tg.clone();
     let daemon = Daemon::new(cfg.clone(), bridge.clone(), llm, agent, notifier, scheduler, state.clone());
+    if let Some(b) = own_browser {
+        let _ = daemon.browser_jobs.browser.set(b);
+    }
     if let Some(r) = router {
         let _ = daemon.router.set(r);
     }

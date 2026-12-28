@@ -24,6 +24,8 @@ use tokio::io::AsyncReadExt;
 
 pub const MAX_STEPS: usize = 5;
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// A sign-in window stays open up to 5 minutes for the owner (the helper closes it at 300 s).
+const SIGNIN_TIMEOUT: Duration = Duration::from_secs(330);
 const READ_CAP: u64 = 256 * 1024;
 
 #[derive(Clone)]
@@ -35,6 +37,9 @@ pub struct BrowserConfig {
     pub dir: PathBuf,
     pub browsers: Option<PathBuf>,
     pub max_per_hour: usize,
+    /// Sites where page scripts may run, for the owner's browser jobs only (BROWSER_JS_DOMAINS, each also in
+    /// `domains`). Empty: scripts stay off everywhere, as before.
+    pub js_domains: Vec<String>,
 }
 
 pub struct Browser {
@@ -71,8 +76,55 @@ impl Browser {
         Ok(())
     }
 
+    pub fn domains(&self) -> &[String] {
+        &self.cfg.domains
+    }
+
+    pub fn js_allowed(&self, site: &str) -> bool {
+        self.cfg.js_domains.iter().any(|d| d == site)
+    }
+
+    /// One of the owner's browser jobs opens a page (src/recipes.rs).
+    pub async fn job_open(&self, url: &str, js: bool) -> Result<Value> {
+        if !domain_allowed(url, &self.cfg.domains) {
+            bail!("only these sites are allowed: {}", self.cfg.domains.join(", "));
+        }
+        self.run(&json!({"op": "open", "url": url, "js": js})).await
+    }
+
+    /// Approved steps of a browser job, in one browser run. `allow_writes` holds the save buttons the job lists; the helper still
+    /// refuses payment, purchase and delete buttons and password, card and code fields.
+    pub async fn job_act(&self, url: &str, steps: Vec<Value>, allow_writes: &[String], js: bool) -> Result<Value> {
+        if !domain_allowed(url, &self.cfg.domains) {
+            bail!("only these sites are allowed: {}", self.cfg.domains.join(", "));
+        }
+        if steps.is_empty() || steps.len() > MAX_STEPS {
+            bail!("1 to {MAX_STEPS} steps");
+        }
+        self.run(&json!({"op": "act", "url": url, "steps": steps, "allow_writes": allow_writes, "js": js})).await
+    }
+
+    /// A visible window for the owner to sign in himself; nothing is clicked or typed for him.
+    pub async fn signin(&self, site: &str, url: Option<&str>) -> Result<Value> {
+        if !self.cfg.domains.iter().any(|d| d == site) {
+            bail!("only these sites are allowed: {}", self.cfg.domains.join(", "));
+        }
+        self.run_with(&json!({"op": "signin", "site": site, "url": url}), SIGNIN_TIMEOUT, true).await
+    }
+
+    pub async fn signout(&self, site: &str) -> Result<Value> {
+        if !self.cfg.domains.iter().any(|d| d == site) {
+            bail!("only these sites are allowed: {}", self.cfg.domains.join(", "));
+        }
+        self.run(&json!({"op": "signout", "site": site})).await
+    }
+
     /// Run the helper with one request; returns its JSON reply.
     async fn run(&self, req: &Value) -> Result<Value> {
+        self.run_with(req, TIMEOUT, false).await
+    }
+
+    async fn run_with(&self, req: &Value, timeout: Duration, screen: bool) -> Result<Value> {
         let _guard = self.busy.try_lock().map_err(|_| anyhow!("the browser is busy with another action"))?;
         self.rate_limit()?;
         std::fs::create_dir_all(self.cfg.dir.join("profile"))?;
@@ -85,6 +137,7 @@ impl Browser {
             .env("ZB_BROWSER_DOMAINS", self.cfg.domains.join(","))
             .env("ZB_BROWSER_PROFILE", self.cfg.dir.join("profile"))
             .env("ZB_BROWSER_STATE", self.cfg.dir.join("state.json"))
+            .env("ZB_BROWSER_JS_DOMAINS", self.cfg.js_domains.join(","))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -96,6 +149,14 @@ impl Browser {
         if let Ok(h) = std::env::var("HOME") {
             cmd.env("HOME", h);
         }
+        if screen {
+            // the sign-in window shows on the laptop's screen (WSLg)
+            for k in ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER"] {
+                if let Ok(v) = std::env::var(k) {
+                    cmd.env(k, v);
+                }
+            }
+        }
         let mut child = cmd.spawn().map_err(|e| anyhow!("could not start the browser: {e}"))?;
         let pid = child.id().unwrap_or(0);
         let mut so = child.stdout.take().ok_or_else(|| anyhow!("no output"))?;
@@ -104,12 +165,12 @@ impl Browser {
             let _ = (&mut so).take(READ_CAP).read_to_end(&mut b).await;
             b
         });
-        let waited = tokio::time::timeout(TIMEOUT, child.wait()).await;
+        let waited = tokio::time::timeout(timeout, child.wait()).await;
         if pid != 0 {
             let _ = std::process::Command::new("kill").args(["-KILL", "--", &format!("-{pid}")]).output();
         }
         if waited.is_err() {
-            bail!("the browser took longer than {}s and was closed; nothing was confirmed", TIMEOUT.as_secs());
+            bail!("the browser took longer than {}s and was closed; nothing was confirmed", timeout.as_secs());
         }
         let out = tokio::time::timeout(Duration::from_secs(2), reader).await.ok().and_then(|r| r.ok()).unwrap_or_default();
         let line = String::from_utf8_lossy(&out);
@@ -247,6 +308,7 @@ mod tests {
                 dir: std::env::temp_dir().join("zb-browser-test"),
                 browsers: None,
                 max_per_hour: 2,
+                js_domains: vec![],
             },
             vec![],
         )

@@ -1,0 +1,18 @@
+{
+  "id": "bikroy-phone-reveal",
+  "title": "Show a seller's phone number on a Bikroy ad",
+  "from": "The daily Chrome helper (mra-chrome-helper) does this for the Lead Desk",
+  "site": "bikroy.com",
+  "kind": "read",
+  "needs_signin": true,
+  "needs_js": true,
+  "confirmed": false,
+  "inputs": [{"name": "ad", "ask": "the ad's address after bikroy.com/, for example en/ad/3-bed-flat-for-sale-dhaka-1", "kind": "path"}],
+  "steps": [
+    {"do": "open", "url": "https://bikroy.com/{ad}"},
+    {"do": "click", "expect": "Show phone number"},
+    {"do": "read", "extract": "phone", "say": "The seller's number is shown."}
+  ],
+  "saves": [],
+  "stays_yours": ["Signing in to Bikroy", "Stopping at once on a login prompt, CAPTCHA or warning"]
+}
