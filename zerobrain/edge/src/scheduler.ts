@@ -449,6 +449,36 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
   return { text, markup: reviewButtons(row!.id) };
 }
 
+/** A post whose photos are already in the media store (designs the laptop made, 28 Dec 2026): the same checks and
+ *  the same review card as /schedule, so nothing goes out before his ✅ Approve tap. `keys` are store keys, in order. */
+export async function scheduleStored(d: SchedDeps, arg: string, keys: string[]): Promise<Out> {
+  await schedSchema(d.DB);
+  const p = parseSchedule(arg, d.now(), d.off);
+  if ("error" in p) return { text: p.error };
+  if (!keys.length || keys.length > 10 || !keys.every((k) => /^[A-Za-z0-9_-]{32}$/.test(k))) return { text: "Not queued: the designs are missing. Make them again." };
+  const media = keys.map((k) => ({ r2_key: k, kind: "photo" as MediaKind, mime: "image/jpeg" }));
+  const errs = checkPost(p.platforms, p.caption, media, d.env);
+  if (!d.env.MEDIA) errs.push(R2_SETUP);
+  if (!(await d.origin())) errs.push("I don't know this Worker's public address yet: set the PUBLIC_URL var in zerobrain/edge/wrangler.live.toml to your workers.dev address.");
+  if (p.due < d.now() - MIN) errs.push("That time has already passed.");
+  for (const k of keys) if (d.env.MEDIA && !(await d.env.MEDIA.get(`sched/${k}`))) errs.push("A design is no longer stored (they are kept 14 days). Make it again.");
+  if (errs.length) return { text: `Not queued:\n${[...new Set(errs)].join("\n")}` };
+  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, NULL, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, d.now()).first<Post>();
+  for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, NULL, ?, ?, ?)").bind(row!.id, m.r2_key, m.kind, m.mime).run();
+  const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await testLine(d.DB, row!)}\n\n${NEEDS_OK}`;
+  return { text, markup: reviewButtons(row!.id) };
+}
+
+/** Keeps a design the laptop made, for scheduleStored. Returns its store key. JPEG only (Instagram takes nothing else). */
+export async function storeDesign(env: SchedEnv, bytes: Uint8Array): Promise<string> {
+  if (!env.MEDIA) throw new Error("no media store");
+  if (bytes.byteLength < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error("not a JPEG");
+  if (bytes.byteLength > 8_000_000) throw new Error("over 8 MB (the Instagram and Threads limit)");
+  const key = randomKey();
+  await env.MEDIA.put(`sched/${key}`, bytes, { httpMetadata: { contentType: "image/jpeg" } });
+  return key;
+}
+
 /** The other photos of an album he sent with /schedule on the first one. "wait" = a post was just scheduled but
  *  this part arrived first: leave it for the retry a minute later. null = not part of a scheduled album. */
 export async function albumPart(d: SchedDeps, update: any): Promise<Out | "wait" | null> {

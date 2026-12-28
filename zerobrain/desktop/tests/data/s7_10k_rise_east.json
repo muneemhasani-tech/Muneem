@@ -1,0 +1,88 @@
+{
+ "dags": [
+  {
+   "id": "19063",
+   "area": [
+    0.03,
+    0.6
+   ]
+  },
+  {
+   "id": "19064",
+   "area": [
+    0.02,
+    0.68
+   ]
+  },
+  {
+   "id": "19065",
+   "area": [
+    0.02,
+    0.68
+   ]
+  },
+  {
+   "id": "19066",
+   "area": [
+    0.0825,
+    0.33
+   ]
+  },
+  {
+   "id": "19067",
+   "area": [
+    0.03,
+    0.6
+   ]
+  }
+ ],
+ "groups": [
+  {
+   "dags": [
+    "19064",
+    "19065"
+   ],
+   "max_total": 0.7024,
+   "_src": "BRS khatian 2384 = 0.7024 ac holds both"
+  }
+ ],
+ "plots": [
+  {
+   "id": "32",
+   "area": [
+    0.1625,
+    0.1675
+   ],
+   "_src": "Abdul: target is 10 katha (0.165 ac, +/-1.5%)"
+  },
+  {
+   "id": "34",
+   "area": [
+    0.08,
+    0.085
+   ]
+  },
+  {
+   "id": "36",
+   "area": [
+    0.08,
+    0.17
+   ]
+  }
+ ],
+ "strip_offset": [
+  0.0,
+  0.6
+ ],
+ "anchors": [
+  {
+   "plot": "34",
+   "dag": "19066",
+   "min_share": 0.9
+  }
+ ],
+ "target": "32",
+ "draws": 80000,
+ "_label": "10 katha hard, numbers rise west to east",
+ "p_same_direction": 1.0
+}
