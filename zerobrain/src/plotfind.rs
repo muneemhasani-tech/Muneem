@@ -713,12 +713,12 @@ mod tests {
         assert!(p12.contains("Dags to check first: 19055, 19057"), "{p12}");
         assert!(!p12.contains("19068,") && !p12.contains("19069,") && p12.contains("leaving out 19063-19070 across the road"), "{p12}");
         assert!(missing.starts_with("To find the plot I still need: the plot's own mouza"), "{missing}");
-        assert!(js.contains("Mouza ৯৯ - জোয়ার সাহারা, ক্যান্টনমেন্ট রাজস্ব সার্কেল"), "Joar Sahara is under Cantonment: {js}");
+        assert!(js.contains("Mouza ৯৯ - জোয়ার সাহারা, ক্যান্টনমেন্ট রাজস্ব সার্কেল"), "Joar Sahara is under Cantonment: {js}");
         assert!(js.contains("Dags to check first: 40627") && js.contains("very low (an owner name match across the mouza line)"), "{js}");
         assert!(js.contains("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04"), "{js}");
         assert!(js.contains("each mouza numbers its dags on its own") && js.contains("name match only") && !js.contains("19055"), "{js}");
         assert!(unk.contains("I don't know plot 12's own mouza, so I looked at Boro Kathaldia and Joar Sahara") && unk.contains("In Joar Sahara I searched by an owner name"), "{unk}");
         assert!(unk.contains("Dags to check first: 19055, 19057") && unk.contains("right only if plot 12 is in Boro Kathaldia too"), "{unk}");
-        assert!(unk.contains("In mouza ৯৯ - জোয়ার সাহারা, dags to check first: 40627"), "{unk}");
+        assert!(unk.contains("In mouza ৯৯ - জোয়ার সাহারা, dags to check first: 40627"), "{unk}");
     }
 }

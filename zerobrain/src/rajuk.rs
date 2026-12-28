@@ -195,7 +195,7 @@ mod tests {
         let ask = run("Nikunja plot 33").await;
         std::env::remove_var("RAJUK_LOOKUP_CMD");
         assert!(t.contains("Owner on RAJUK's record: পরীক্ষা মালিক") && t.contains("Plots RAJUK lists on road 7: 1, 3, 31, 33, 35"), "{t}");
-        assert!(u.contains("৩য় পর্যায়") && u.contains("পরীক্ষা তৃতীয়"), "{u}");
+        assert!(u.contains("৩য় পর্যায়") && u.contains("পরীক্ষা তৃতীয়"), "{u}");
         assert!(bad.starts_with("❌ RAJUK's list has no plot 34 on road 7"), "{bad}");
         assert!(ask.starts_with("For RAJUK's free owner search I still need: which Nikunja"), "{ask}");
     }
