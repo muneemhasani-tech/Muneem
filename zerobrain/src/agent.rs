@@ -648,6 +648,55 @@ pub mod tests {
         assert!(a.run_approved("CAP-1").await.is_err());
     }
 
+    /// The CLI-Anything path end to end with a scripted model: read the instructions, ask to run, wait for
+    /// /approve, run exactly what was approved. With CLI_ANYTHING_BIN set (the real venv's bin), the real
+    /// cli-anything-mermaid runs; otherwise a stand-in program does.
+    #[tokio::test]
+    async fn cli_anything_program_runs_only_after_approval() {
+        use crate::tools::{cli_help::CliHelpTool, computer::ComputerRunTool};
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let ws = d.path().canonicalize().unwrap().join("ws");
+        let data = d.path().canonicalize().unwrap().join("data");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        let bin = match std::env::var("CLI_ANYTHING_BIN") {
+            Ok(b) => std::path::PathBuf::from(b),
+            Err(_) => {
+                let bin = d.path().join("venv/bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                let prog = bin.join("cli-anything-mermaid");
+                std::fs::write(&prog, "#!/bin/sh\necho '{\"action\": \"new_project\", \"path\": \"d.json\"}' > d.json\ncat d.json\n").unwrap();
+                std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let sk = d.path().join("venv/lib/python3.14/site-packages/cli_anything/mermaid/skills");
+                std::fs::create_dir_all(&sk).unwrap();
+                std::fs::write(sk.join("SKILL.md"), "---\ndescription: >-\n  Mermaid diagrams.\n---\ncli-anything-mermaid --json project new -o d.json\n").unwrap();
+                bin
+            }
+        };
+        let run = ComputerRunTool::new(vec![ws.clone()], ws.clone(), data, vec![], false, 10).only(Some(bin.clone()));
+        let llm = ScriptedLlm::new(vec![
+            tool_call("cli_help", r#"{"name":"cli-anything-mermaid"}"#),
+            tool_call("computer_run", r#"{"argv":["cli-anything-mermaid","--json","project","new","-o","d.json"]}"#),
+            Message::new("assistant", "Waiting for your approval."),
+            tool_call("computer_run", r#"{"argv":["python3","-c","print(1)"]}"#),
+            Message::new("assistant", "That one is not allowed."),
+        ]);
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(run), Arc::new(CliHelpTool { dir: bin })];
+        let a = Agent::new(llm, tools, vec![]);
+        let out = a.respond("make a mermaid diagram project", "").await.unwrap();
+        assert!(out.contains("/approve CAP-1"), "{out}");
+        assert!(!ws.join("d.json").exists(), "nothing runs before approval");
+        let ran = a.run_approved("CAP-1").await.unwrap();
+        assert!(ran.contains("exit code 0") && ran.contains("new_project"), "{ran}");
+        assert!(ws.join("d.json").exists());
+        assert!(a.run_approved("CAP-1").await.is_err(), "an approval runs once");
+        // a program that is not CLI-Anything is refused before it can even be queued for approval
+        a.respond("run python", "").await.unwrap();
+        assert!(a.run_approved("CAP-2").await.is_err());
+        assert_eq!(a.broker().pending_count(), 0);
+    }
+
     #[tokio::test]
     async fn untrusted_turn_cannot_use_shell_or_queue_approvals() {
         let ran = Arc::new(Mutex::new(vec![]));

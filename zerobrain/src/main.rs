@@ -95,7 +95,10 @@ async fn main() -> Result<()> {
         roots.push(cfg.default_workspace.clone());
         tools.push(Arc::new(zerobrain::tools::computer::ComputerRunTool::new(
             roots, cfg.default_workspace.clone(), cfg.data_dir.clone(), cfg.secrets(), c.allow_shell, c.max_per_hour,
-        )));
+        ).only(c.only_dir.clone())));
+        if let Some(d) = &c.only_dir {
+            tools.push(Arc::new(zerobrain::tools::cli_help::CliHelpTool { dir: d.clone() }));
+        }
     }
     if let Some(i) = &cfg.imap {
         let source = Arc::new(zerobrain::tools::email_read::ImapSource::new(i.clone()));

@@ -87,6 +87,7 @@ impl Broker {
             ("notebook_ask", Tier::Auto, false), // his NotebookLM: read-only, owner turns only
             ("email_read", Tier::Auto, false),
             ("agent_status_read", Tier::Auto, false),
+            ("cli_help", Tier::Auto, false), // instructions of the installed CLI-Anything programs: owner turns only
             ("email_send", Tier::Approve, false),
             ("browser_act", Tier::Approve, false),
             ("computer_run", Tier::Approve, false),

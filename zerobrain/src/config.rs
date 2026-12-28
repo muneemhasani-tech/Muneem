@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 pub struct Config {
@@ -119,6 +119,8 @@ pub struct EdgeConfig {
 pub struct ComputerRunConfig {
     pub allow_shell: bool,
     pub max_per_hour: usize,
+    /// COMPUTER_RUN_ONLY_DIR: only the CLI-Anything programs in this folder may run (see tools/computer.rs)
+    pub only_dir: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -204,7 +206,15 @@ impl Config {
                     "COMPUTER_RUN_ENABLED needs COMPUTER_RUN_ACK_SAME_USER=true: approved commands run as the same user as this daemon and can read its secrets"
                 ));
             }
-            Some(ComputerRunConfig { allow_shell: flag("COMPUTER_RUN_ALLOW_SHELL"), max_per_hour: num("COMPUTER_RUN_MAX_PER_HOUR", "10")? as usize })
+            let only_dir = match opt("COMPUTER_RUN_ONLY_DIR", "").trim() {
+                "" => None,
+                d if !Path::new(d).is_absolute() => return Err(anyhow!("COMPUTER_RUN_ONLY_DIR must be an absolute folder path")),
+                d => Some(PathBuf::from(d)),
+            };
+            if only_dir.is_some() && flag("COMPUTER_RUN_ALLOW_SHELL") {
+                return Err(anyhow!("COMPUTER_RUN_ONLY_DIR and COMPUTER_RUN_ALLOW_SHELL can't both be on"));
+            }
+            Some(ComputerRunConfig { allow_shell: flag("COMPUTER_RUN_ALLOW_SHELL"), max_per_hour: num("COMPUTER_RUN_MAX_PER_HOUR", "10")? as usize, only_dir })
         } else {
             None
         };
@@ -658,7 +668,13 @@ mod tests {
         assert!(Config::from_map(&m).unwrap_err().to_string().contains("COMPUTER_RUN_ACK_SAME_USER"));
         m.insert("COMPUTER_RUN_ACK_SAME_USER".into(), "true".into());
         let c = Config::from_map(&m).unwrap().computer_run.unwrap();
-        assert!(!c.allow_shell && c.max_per_hour == 10);
+        assert!(!c.allow_shell && c.max_per_hour == 10 && c.only_dir.is_none());
+        m.insert("COMPUTER_RUN_ONLY_DIR".into(), "relative/bin".into());
+        assert!(Config::from_map(&m).is_err());
+        m.insert("COMPUTER_RUN_ONLY_DIR".into(), "/home/u/cli-anything/bin".into());
+        assert_eq!(Config::from_map(&m).unwrap().computer_run.unwrap().only_dir, Some(PathBuf::from("/home/u/cli-anything/bin")));
+        m.insert("COMPUTER_RUN_ALLOW_SHELL".into(), "true".into());
+        assert!(Config::from_map(&m).is_err());
     }
 
     #[test]

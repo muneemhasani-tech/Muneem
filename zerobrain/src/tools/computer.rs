@@ -46,10 +46,32 @@ pub struct ComputerRunTool {
     pub secrets: Vec<String>,
     pub allow_shell: bool,
     pub max_per_hour: usize,
+    /// `COMPUTER_RUN_ONLY_DIR`: when set, only the CLI-Anything programs installed in this folder run
+    /// (`cli-anything-*`, and `cli-hub` to list, search or describe them). Everything else is refused.
+    pub only_dir: Option<PathBuf>,
     runs: Mutex<VecDeque<Instant>>,
     busy: tokio::sync::Mutex<()>,
 }
 
+/// Read-only `cli-hub` commands. Installing pulls code from the internet: the owner does that on the laptop.
+const HUB_READ: &[&str] = &["list", "search", "info", "--help", "--version"];
+
+pub fn is_cli_anything(name: &str) -> bool {
+    name.strip_prefix("cli-anything-").is_some_and(|r| {
+        !r.is_empty() && r.len() <= 60 && r.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    })
+}
+
+/// The CLI-Anything programs installed in `dir`, sorted.
+pub fn installed_clis(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_cli_anything(n)).collect())
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[derive(Debug)]
 pub struct Plan {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
@@ -58,12 +80,44 @@ pub struct Plan {
 
 impl ComputerRunTool {
     pub fn new(roots: Vec<PathBuf>, default_cwd: PathBuf, data_dir: PathBuf, secrets: Vec<String>, allow_shell: bool, max_per_hour: usize) -> Self {
-        Self { roots, default_cwd, data_dir, secrets, allow_shell, max_per_hour, runs: Mutex::new(VecDeque::new()), busy: tokio::sync::Mutex::new(()) }
+        Self { roots, default_cwd, data_dir, secrets, allow_shell, max_per_hour, only_dir: None, runs: Mutex::new(VecDeque::new()), busy: tokio::sync::Mutex::new(()) }
+    }
+
+    /// Allow only the CLI-Anything programs installed in `dir`.
+    pub fn only(mut self, dir: Option<PathBuf>) -> Self {
+        self.only_dir = dir;
+        self
+    }
+
+    /// With `only_dir`: the program becomes its full path in that folder, or the call is refused.
+    fn resolve_only(&self, dir: &Path, argv: &mut [String]) -> Result<()> {
+        let given = Path::new(&argv[0]);
+        let name = given.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let named_dir = given.parent().filter(|p| !p.as_os_str().is_empty());
+        if named_dir.is_some_and(|p| p != dir) {
+            bail!("only programs in {} may run", dir.display());
+        }
+        if name == "cli-hub" {
+            let sub = argv.get(1).map(String::as_str).unwrap_or("");
+            if !HUB_READ.contains(&sub) {
+                bail!("cli-hub may only list, search or describe CLIs here (installing is done on the laptop by the owner)");
+            }
+        } else if !is_cli_anything(&name) {
+            let have = installed_clis(dir);
+            bail!("only CLI-Anything programs may run here. Installed: {}", if have.is_empty() { "none".into() } else { have.join(", ") });
+        }
+        let full = dir.join(&name);
+        if !full.is_file() {
+            let have = installed_clis(dir);
+            bail!("'{name}' is not installed. Installed: {}", if have.is_empty() { "none".into() } else { have.join(", ") });
+        }
+        argv[0] = full.to_string_lossy().into_owned();
+        Ok(())
     }
 
     /// Pure validation: everything that can be refused before spawning.
     pub fn plan(&self, args: &Value) -> Result<Plan> {
-        let argv: Vec<String> = args["argv"]
+        let mut argv: Vec<String> = args["argv"]
             .as_array()
             .ok_or_else(|| anyhow!("argv (array of strings) required"))?
             .iter()
@@ -78,6 +132,9 @@ impl ComputerRunTool {
         let prog = Path::new(&argv[0]).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         if !self.allow_shell && is_shell(&prog) {
             bail!("'{prog}' is not allowed (no shells/sudo); pass the real program and its arguments");
+        }
+        if let Some(dir) = &self.only_dir {
+            self.resolve_only(dir, &mut argv)?;
         }
         let cwd = match args["cwd"].as_str() {
             Some(c) => PathBuf::from(c),
@@ -127,10 +184,20 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(mut r: R) -> Vec<u8> {
 #[async_trait]
 impl Tool for ComputerRunTool {
     fn spec(&self) -> ToolSpec {
+        let only = match &self.only_dir {
+            None => String::new(),
+            Some(d) => {
+                let have = installed_clis(d);
+                format!(
+                    " Only CLI-Anything programs run here: {}. Call cli_help with the program name first to learn its commands; put --json right after the program name.",
+                    if have.is_empty() { "none installed yet".into() } else { have.join(", ") }
+                )
+            }
+        };
         ToolSpec {
             name: "computer_run".into(),
             description: format!(
-                "Run ONE program on the owner's computer. Requires the owner's approval of the exact command. argv is an array (no shell, no pipes/redirects); optional cwd (inside allowed workspaces) and timeout_secs (1-{MAX_TIMEOUT}, default {DEFAULT_TIMEOUT})."
+                "Run ONE program on the owner's computer. Requires the owner's approval of the exact command. argv is an array (no shell, no pipes/redirects); optional cwd (inside allowed workspaces) and timeout_secs (1-{MAX_TIMEOUT}, default {DEFAULT_TIMEOUT}).{only}"
             ),
             parameters: json!({"type":"object","properties":{
                 "argv":{"type":"array","items":{"type":"string"}},
@@ -145,7 +212,10 @@ impl Tool for ComputerRunTool {
         let plan = self.plan(&args)?;
         let _guard = self.busy.try_lock().map_err(|_| anyhow!("another computer_run is still in progress"))?;
         self.rate_limit()?;
-        let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
+        let mut path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
+        if let Some(d) = &self.only_dir {
+            path = format!("{}:{path}", d.display()); // a CLI-Anything program may call its own helpers
+        }
         let mut cmd = tokio::process::Command::new(&plan.argv[0]);
         cmd.args(&plan.argv[1..])
             .env_clear()
@@ -213,6 +283,55 @@ mod tests {
         std::fs::write(ws.join(".env"), "S=1").unwrap();
         let tool = ComputerRunTool::new(vec![ws.clone()], ws.clone(), data.clone(), vec!["hunter2-secret".into()], allow_shell, per_hour);
         Fx { _d: d, ws, data, tool }
+    }
+
+    fn only_fx() -> (Fx, PathBuf) {
+        let f = fx(false, 10);
+        let bin = f.ws.join("clibin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for n in ["cli-anything-mermaid", "cli-hub", "python3"] {
+            std::fs::write(bin.join(n), "").unwrap();
+        }
+        let tool = ComputerRunTool::new(f.tool.roots.clone(), f.ws.clone(), f.data.clone(), vec![], false, 10).only(Some(bin.clone()));
+        (Fx { tool, ..f }, bin)
+    }
+
+    #[test]
+    fn only_dir_runs_installed_cli_anything_programs_and_nothing_else() {
+        let (f, bin) = only_fx();
+        let p = f.tool.plan(&json!({"argv": ["cli-anything-mermaid", "--json", "project", "new", "-o", "d.json"]})).unwrap();
+        assert_eq!(p.argv[0], bin.join("cli-anything-mermaid").to_string_lossy());
+        assert_eq!(&p.argv[1..3], &["--json".to_string(), "project".into()]);
+        assert!(f.tool.plan(&json!({"argv": [bin.join("cli-anything-mermaid").display().to_string(), "--help"]})).is_ok());
+        assert!(f.tool.plan(&json!({"argv": ["cli-hub", "list"]})).is_ok());
+        assert!(f.tool.plan(&json!({"argv": ["cli-hub", "search", "pdf"]})).is_ok());
+        for (bad, why) in [
+            (json!({"argv": ["ls", "-la"]}), "only CLI-Anything"),
+            (json!({"argv": ["python3", "-c", "print(1)"]}), "only CLI-Anything"),
+            (json!({"argv": ["git", "status"]}), "only CLI-Anything"),
+            (json!({"argv": ["cli-anything-gimp", "--help"]}), "not installed"),
+            (json!({"argv": ["/usr/bin/cli-anything-mermaid"]}), "only programs in"),
+            (json!({"argv": ["../clibin/cli-anything-mermaid"]}), "only programs in"),
+            (json!({"argv": ["cli-anything-Mermaid"]}), "only CLI-Anything"),
+            (json!({"argv": ["cli-anything-"]}), "only CLI-Anything"),
+            (json!({"argv": ["cli-hub", "install", "gimp"]}), "installing is done"),
+            (json!({"argv": ["cli-hub", "launch", "mermaid"]}), "installing is done"),
+            (json!({"argv": ["cli-hub"]}), "installing is done"),
+            (json!({"argv": ["bash", "-c", "id"]}), "not allowed"),
+            (json!({"argv": ["cli-anything-mermaid", "--project", f.ws.join(".env").display().to_string()]}), "secret"),
+        ] {
+            let e = f.tool.plan(&bad).unwrap_err().to_string();
+            assert!(e.contains(why), "{bad} -> {e}");
+        }
+        let spec = f.tool.spec().description;
+        assert!(spec.contains("Only CLI-Anything programs run here: cli-anything-mermaid."), "{spec}");
+    }
+
+    #[test]
+    fn without_only_dir_nothing_changes() {
+        let f = fx(false, 10);
+        assert!(f.tool.plan(&json!({"argv": ["ls", "-la"]})).is_ok());
+        assert!(!f.tool.spec().description.contains("CLI-Anything"));
     }
 
     #[test]
