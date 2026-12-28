@@ -780,7 +780,7 @@ pub mod tests {
         assert!(out.contains("/approve CAP-1") && out.contains("Uttara flats"), "the card shows what will be typed: {out}");
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "nothing before approval");
         let ran = a.run_approved("CAP-1").await.unwrap();
-        assert!(ran.contains("Done on the page") && ran.contains("UNTRUSTED WEB PAGE"), "{ran}");
+        assert!(ran.starts_with("Done. Now on:") && !ran.contains("Elements ("), "{ran}");
         let reqs = std::fs::read_to_string(&log).unwrap();
         assert!(reqs.lines().last().unwrap().contains("\"op\":\"act\"") && reqs.contains("Uttara flats"));
         assert!(a.run_approved("CAP-1").await.is_err());

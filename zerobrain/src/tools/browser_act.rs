@@ -221,7 +221,16 @@ impl Tool for BrowserActTool {
     async fn call(&self, args: Value) -> Result<String> {
         self.precheck(&args)?;
         let req = json!({"op": "act", "url": args["url"], "steps": args["steps"]});
-        Ok(format!("Done on the page. It now shows:\n{}", self.0.render(&self.0.run(&req).await?)))
+        // this goes to the owner after his /approve: where it landed and the start of the page, not the element list
+        let v = self.0.run(&req).await?;
+        let text: String = v["text"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+        let stop = v["stop"].as_array().filter(|a| !a.is_empty()).map(|a| {
+            format!("\nThis is a {} page, so I stop here; you do the rest yourself.", a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" / "))
+        });
+        Ok(truncate(
+            redact(&format!("Done. Now on: {}\n{}{}\n\nThe page starts: {text}…", v["title"].as_str().unwrap_or(""), v["url"].as_str().unwrap_or(""), stop.unwrap_or_default()), &self.0.secrets),
+            MAX_OUTPUT,
+        ))
     }
 }
 
