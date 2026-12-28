@@ -366,8 +366,6 @@ export function cloudRoute(inc: Incoming): CloudRoute | null {
   // a video he sends (no command in its caption) opens the posting buttons; "notes" recordings and other
   // /commands go on to the laptop as before
   if (inc.media === "video" && !inc.edited && !/^\s*\//.test(inc.text) && !/^\s*notes\b/i.test(inc.text)) return { kind: "video" };
-  // a photo sent with the caption "library ..." goes to the laptop's picture library for the designs
-  if ((inc.media === "photo" || inc.media === "document") && /^\s*\/?library\b/i.test(inc.text)) return null;
   if (inc.media === "photo") return { kind: "photo" };
   if (inc.media === "document") return { kind: "doc" };
   if (inc.media) return null;

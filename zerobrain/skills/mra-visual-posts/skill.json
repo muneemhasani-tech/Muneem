@@ -1,7 +1,7 @@
 {
   "name": "mra-visual-posts",
-  "version": 3,
-  "desc": "MRA's Instagram statics and carousels: ZeroBrain writes and draws them in MRA's design for the post buttons; or calendar entry to approved brief, master prompt, revision prompts, final image checks.",
+  "version": 2,
+  "desc": "MRA's Instagram statics and carousels: calendar entry to approved brief, master prompt, revision prompts, final image checks.",
   "kind": "native:visual",
   "phrases": ["mra static", "mra carousel", "static brief", "carousel brief"],
   "params": {

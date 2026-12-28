@@ -153,7 +153,7 @@ import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rem
 import { IgDeps, hasRule, igCommand, igTick, rewriteIgEdit, triggerWord } from "./instagram";
 import { waReceive, waVerify } from "./whatsapp";
 import { kvMedia } from "./kvmedia";
-import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, scheduleStored, schedTick, storeDesign, serveMedia } from "./scheduler";
+import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, schedTick, serveMedia } from "./scheduler";
 
 export interface Env {
   DB: D1Database;
@@ -907,30 +907,6 @@ async function wizAnswer(env: Env, data: string, inc: Incoming, body: any, updat
   }
 }
 
-/** The laptop sends each design it made (a JPEG), one per call; the Worker keeps it for the post buttons. */
-async function onPostMedia(req: Request, env: Env): Promise<Response> {
-  try {
-    const bytes = new Uint8Array(await req.arrayBuffer());
-    return json({ ok: true, key: await storeDesign(env, bytes) });
-  } catch (e) {
-    return json({ ok: false, description: String((e as Error)?.message ?? e).slice(0, 200) }, 400);
-  }
-}
-
-/** The laptop's designs are kept: open the same post buttons as a photo he sends (where, words, when). Every
- *  post card that comes out still waits for his ✅ Approve tap. */
-async function onPostStart(req: Request, env: Env): Promise<Response> {
-  const b = (await req.json().catch(() => null)) as { keys?: unknown; text?: unknown } | null;
-  const keys = Array.isArray(b?.keys) ? b!.keys.filter((k): k is string => typeof k === "string" && /^[A-Za-z0-9_-]{32}$/.test(k)) : [];
-  if (!keys.length || keys.length > 10) return json({ ok: false, description: "give 1 to 10 stored design keys" }, 400);
-  const text = typeof b?.text === "string" ? b.text.slice(0, 4000) : "";
-  const d: Draft = { kind: "photo", keys, message: {}, text, mask: 0, at: now() };
-  await kvSet(env, "post_draft", JSON.stringify(d));
-  const s = platformsScreen(d, 0) as Extract<WizResult, { kind: "screen" }>;
-  const sent = await tgSend(env, s.text, s.markup);
-  return json({ ok: sent });
-}
-
 async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>, inc: Incoming, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
   if (inc.callback) await tgAnswerCallback(env, inc.callback, r.mode === "a" ? "Writing the captions…" : "Making the post cards…");
   const ps = picked(r.mask);
@@ -947,10 +923,8 @@ async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>
   const outs: Out[] = [];
   const missing: string[] = [];
   let caps: Partial<Record<CapPlatform, string>> = {};
-  // designs the laptop made are already stored; a photo or video he sent is copied from Telegram
-  const queue = (arg: string) => (d.keys?.length ? scheduleStored(deps, arg, d.keys) : scheduleCommand(deps, arg, upd, false, more));
   if (r.mode === "m") {
-    outs.push(await queue(scheduleArg(r.when, ps.map((x) => x.code), d.text)));
+    outs.push(await scheduleCommand(deps, scheduleArg(r.when, ps.map((x) => x.code), d.text), upd, false, more));
   } else {
     try {
       caps = parseCaptions(await askLLM(env, captionMessages(d.text, ps.map((x) => x.p)), start), ps.map((x) => x.p));
@@ -960,7 +934,7 @@ async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>
     for (const x of ps) {
       const c = caps[x.p];
       if (!c) missing.push(x.label);
-      else outs.push(await queue(scheduleArg(r.when, [x.code], c)));
+      else outs.push(await scheduleCommand(deps, scheduleArg(r.when, [x.code], c), upd, false, more));
     }
   }
   for (const o of outs) await tgSend(env, o.text, o.markup);
@@ -2173,8 +2147,6 @@ export default {
     if (url.pathname === "/edge/heartbeat" && req.method === "POST") return keyOk(req, env) ? onHeartbeat(req, env) : unauthorized();
     if (url.pathname === "/edge/learn/queue" && req.method === "GET") return keyOk(req, env) ? onLearnQueue(env, url) : unauthorized();
     if (url.pathname === "/edge/learn/import" && req.method === "POST") return keyOk(req, env) ? onLearnImport(req, env) : unauthorized();
-    if (url.pathname === "/edge/post/media" && req.method === "POST") return keyOk(req, env) ? onPostMedia(req, env) : unauthorized();
-    if (url.pathname === "/edge/post/start" && req.method === "POST") return keyOk(req, env) ? onPostStart(req, env) : unauthorized();
     if (url.pathname === "/health") {
       if (!keyOk(req, env)) return unauthorized();
       const seen = await lastSeen(env);

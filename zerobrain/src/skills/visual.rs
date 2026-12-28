@@ -4,7 +4,7 @@
 //! master prompt assembled from fixed brand rules -> revision prompts on demand -> final image checks
 //! (size, count, naming) and an optional Claude Code visual review. Nothing here can send or post anything.
 
-use super::{design, library, Skill};
+use super::Skill;
 use crate::brain::store::clean;
 use crate::llm::{ChatRequest, LlmProvider, Message};
 use anyhow::{anyhow, bail, Result};
@@ -558,14 +558,6 @@ pub enum Out {
     Messages(Vec<String>),
     /// Hand this to Claude Code (headless) in `workspace`.
     Review { directive: String, workspace: PathBuf },
-    /// Pictures he looks at in Telegram, then a message with buttons.
-    Designs { files: Vec<PathBuf>, text: String, keyboard: serde_json::Value },
-    /// Hand these finished designs to the Worker's post buttons (where, words, when, then ✅ Approve per post).
-    Upload { id: String, files: Vec<PathBuf>, caption: String },
-    /// Search free-licence stock for these words and show what was found (needs the network: skillrun does it).
-    Search { words: String },
-    /// Keep picture `n` of the last search in the library.
-    Keep { n: usize },
 }
 
 pub struct Ctx<'a> {
@@ -602,174 +594,7 @@ fn save(skill: &Skill, date: NaiveDate, kind: Kind, st: &Stored) -> Result<()> {
 
 pub fn usage(brand: &Brand) -> String {
     let s = &brand.skill;
-    format!("{} statics & carousels:\n/skill {s} make static|carousel|auto <what it is about>   (ZeroBrain writes and draws it)\n/skill {s} edit <design|last> <one change>\n/skill {s} again <design>   (new words)\n/skill {s} use <design>   (open the post buttons)\n/skill {s} brief static|carousel <date|today> [calendar text]\n/skill {s} approve <date> <kind>\n/skill {s} prompt <date> <kind> [own|client] [reference notes]\n/skill {s} revise <what is wrong>\n/skill {s} check <folder> <kind> [date]\n/skill {s} review <folder> <kind> [date]   (Claude Code looks at the images)", brand.name)
-}
-
-// ---------- the picture library (library.rs) ----------
-
-fn library_command(ctx: &Ctx<'_>, args: &str) -> Result<Out> {
-    let mut it = args.split_whitespace();
-    let sub = it.next().unwrap_or("").to_lowercase();
-    let rest: String = args.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
-    let s = &ctx.skill.meta.name;
-    let mut lib = library::Library::open(&ctx.skill.dir);
-    let today = ctx.today.to_string();
-    match sub.as_str() {
-        "" | "help" => {
-            let text = format!(
-                "{}\n\nThe designs use these pictures. To add yours:\n1. Send a photo here with the caption: library and a few words, for example: library Bashundhara flat night\n2. For many at once, put them in this folder on the laptop: {}\n\nTo add free photos, tap Find free photos. Only photos whose licence lets MRA post them are shown. Your Pinterest saves are used as style only, never posted.",
-                lib.summary(),
-                lib.inbox().display()
-            );
-            let keyboard = serde_json::json!({"inline_keyboard": [
-                [{"text": "🔎 Find free photos", "callback_data": "p:libfind"}, {"text": "📥 Add from the folder", "callback_data": format!("/skill {s} library inbox")}],
-                [{"text": "🗂 See the pictures", "callback_data": format!("/skill {s} library list")}]
-            ]});
-            Ok(Out::Designs { files: vec![], text, keyboard })
-        }
-        "find" => {
-            if rest.trim().is_empty() {
-                bail!("say what to look for, for example: /skill {s} library find dhaka apartment balcony");
-            }
-            Ok(Out::Search { words: rest })
-        }
-        "keep" => Ok(Out::Keep { n: it.next().and_then(|n| n.parse().ok()).ok_or_else(|| anyhow!("keep which one? 1 to 6"))? }),
-        "inbox" => {
-            let (added, skipped) = lib.take_inbox(&today)?;
-            let mut t = format!("📥 Added {} photos from the folder as your own.", added.len());
-            for p in added.iter().take(10) {
-                t.push_str(&format!("\n#{}: {}", p.id, p.tags.join(", ")));
-            }
-            for x in skipped {
-                t.push_str(&format!("\n⚠️ Not added: {x}"));
-            }
-            if added.is_empty() {
-                t = format!("The folder is empty. Put JPEG or PNG photos in {} and tap again. Name each file with what it shows, like bashundhara-flat-night.jpg.", lib.inbox().display());
-            }
-            Ok(Out::Messages(vec![t]))
-        }
-        "list" => {
-            let mut t = lib.summary();
-            for p in lib.pics().iter().rev().take(15) {
-                t.push_str(&format!("\n#{} {}: {} ({}{})", p.id, if p.source == library::Source::Own { "yours" } else { "free stock" }, p.tags.join(", "), p.licence, if p.used > 0 { format!(", used {}", p.used) } else { String::new() }));
-            }
-            Ok(Out::Messages(vec![t]))
-        }
-        "forget" => {
-            let id: u32 = it.next().and_then(|n| n.trim_start_matches('#').parse().ok()).ok_or_else(|| anyhow!("forget which picture? its number, like 12"))?;
-            let p = lib.forget(id)?;
-            Ok(Out::Messages(vec![format!("🗑 Picture #{} is out of the library ({}).", p.id, p.tags.join(", "))]))
-        }
-        "tags" => {
-            let id: u32 = it.next().and_then(|n| n.trim_start_matches('#').parse().ok()).ok_or_else(|| anyhow!("usage: library tags <number> <words>"))?;
-            let tags = library::tags_of(&args.split_whitespace().skip(2).collect::<Vec<_>>().join(" "));
-            lib.retag(id, tags.clone())?;
-            Ok(Out::Messages(vec![format!("🏷 Picture #{id} now: {}", tags.join(", "))]))
-        }
-        o => bail!("library: find <words> | keep <n> | inbox | list | forget <n> | tags <n> <words> (got '{o}')"),
-    }
-}
-
-// ---------- designs drawn by ZeroBrain (design.rs) ----------
-
-/// The text the words come from: his topic, or the calendar's entry when the topic is a date ("today", 2026-12-30)
-/// and a calendar file is set. Also the slide count he asked for ("5 slides").
-fn topic_source(ctx: &Ctx<'_>, topic: &str) -> Result<(String, Option<usize>)> {
-    let first = topic.split_whitespace().next().unwrap_or("");
-    let mut source = topic.trim().to_string();
-    if let (Ok(date), Some(path)) = (parse_date(first, ctx.today), ctx.skill.meta.params["calendar_path"].as_str()) {
-        let text = std::fs::read_to_string(path).map_err(|e| anyhow!("cannot read the calendar {path}: {e}"))?;
-        source = calendar_section(&text, date).ok_or_else(|| anyhow!("no entry for {date} in the calendar"))?;
-    }
-    let low = topic.to_lowercase();
-    let words: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let slides = words.windows(2).find(|w| w[1].starts_with("slide")).and_then(|w| w[0].parse::<usize>().ok()).map(|n| n.clamp(2, design::MAX_SLIDES));
-    Ok((source.chars().take(3000).collect(), slides))
-}
-
-async fn ask(ctx: &Ctx<'_>, messages: Vec<Message>) -> Result<String> {
-    let r = ctx.llm.chat(ChatRequest { messages, tools: vec![], json_mode: true }).await.map_err(|e| anyhow!("Fast Brain unavailable: {}", crate::llm::plain_error(&e)))?;
-    Ok(r.content)
-}
-
-/// His past change requests, newest last: the next designs are written with them in mind (the learning loop).
-fn design_lessons(skill: &Skill) -> String {
-    let t = std::fs::read_to_string(skill.dir.join("design_lessons.md")).unwrap_or_default();
-    let lines: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
-    lines[lines.len().saturating_sub(10)..].join("\n")
-}
-fn remember_change(skill: &Skill, change: &str) {
-    use std::io::Write;
-    let line: String = change.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(skill.dir.join("design_lessons.md")) {
-        let _ = writeln!(f, "- {line}");
-    }
-}
-
-/// Tidy and check the words (one automatic fix round), save the draft, draw it, and show it with its buttons.
-async fn finish(ctx: &Ctx<'_>, brand: &Brand, f: design::Format, id: String, topic: String, copy: design::Copy, note: &str) -> Result<Out> {
-    let logo = ctx.skill.meta.params["logo_file"].as_str().map(PathBuf::from);
-    let kit = design::Kit::bundled(logo.as_deref())?;
-    let mut copy = design::tidy(f, copy);
-    let lib = library::Library::open(&ctx.skill.dir);
-    // each page's photo from MRA's library: the best match for its picture words, never the same one twice
-    let choose = |c: &design::Copy| -> Vec<Option<u32>> {
-        let mut taken: Vec<u32> = Vec::new();
-        design::picture_words(f, c)
-            .iter()
-            .map(|w| {
-                let id = lib.pick(w, &taken).map(|p| p.id);
-                taken.extend(id);
-                id
-            })
-            .collect()
-    };
-    let mut pics = choose(&copy);
-    let mut photos = design::load_photos(&ctx.skill.dir, &pics);
-    let mut why = [design::problems(f, &copy), design::overflowing(&kit, f, &copy, &photos)].concat();
-    if !why.is_empty() {
-        let raw = ask(ctx, design::fix_messages(f, &copy, &why, &topic)).await?;
-        copy = design::tidy(f, design::parse_copy(&raw)?);
-        pics = choose(&copy);
-        photos = design::load_photos(&ctx.skill.dir, &pics);
-        why = [design::problems(f, &copy), design::overflowing(&kit, f, &copy, &photos)].concat();
-    }
-    // CC BY photos need their credit in the post text
-    let used: Vec<&library::Pic> = pics.iter().flatten().filter_map(|id| lib.pics().iter().find(|p| p.id == *id)).collect();
-    let credit = library::credit_line(&used);
-    if !credit.is_empty() && !copy.caption.contains(&credit) {
-        copy.caption = format!("{}\n\n{credit}", copy.caption.trim());
-    }
-    if !why.is_empty() {
-        bail!("I couldn't make a design that follows MRA's rules: {}. Try again with a shorter idea.", why.join("; "));
-    }
-    let warnings: Vec<String> = design::unchecked_numbers(&copy, &topic).into_iter().map(|n| format!("Check {n}: it is not in what you gave me.")).collect();
-    let n_photos = pics.iter().flatten().count();
-    let d = design::Draft { id: id.clone(), format: f, topic, copy, warnings, used: false, pics };
-    design::save_draft(&ctx.skill.dir, &d)?;
-    let files = design::draw(&kit, &ctx.skill.dir, &d)?;
-    let what = if f == design::Format::Carousel { format!("a carousel of {} slides", files.len()) } else { "a static post".to_string() };
-    let mut text = format!("🖼 Design {id}: {what}, {}.", match n_photos {
-        0 => "no photos (none in your library matched; send some with the caption library)".to_string(),
-        1 => "1 photo from your library".to_string(),
-        n => format!("{n} photos from your library"),
-    });
-    if !note.is_empty() {
-        text.push_str(&format!(" {note}"));
-    }
-    if !d.copy.caption.trim().is_empty() {
-        text.push_str(&format!("\n\nPost text:\n{}", d.copy.caption.trim()));
-    }
-    for w in &d.warnings {
-        text.push_str(&format!("\n⚠️ {w}"));
-    }
-    text.push_str("\n\nCheck every word at full size. Nothing is posted yet: Use these opens the post buttons, and each post still waits for your ✅ Approve.");
-    let s = &brand.skill;
-    let keyboard = serde_json::json!({"inline_keyboard": [
-        [{"text": "✅ Use these", "callback_data": format!("/skill {s} use {id}")}],
-        [{"text": "✏️ Change words", "callback_data": "p:designedit"}, {"text": "🔁 New words", "callback_data": format!("/skill {s} again {id}")}]
-    ]});
-    Ok(Out::Designs { files, text, keyboard })
+    format!("{} statics & carousels:\n/skill {s} brief static|carousel <date|today> [calendar text]\n/skill {s} approve <date> <kind>\n/skill {s} prompt <date> <kind> [own|client] [reference notes]\n/skill {s} revise <what is wrong>\n/skill {s} check <folder> <kind> [date]\n/skill {s} review <folder> <kind> [date]   (Claude Code looks at the images)", brand.name)
 }
 
 pub async fn run(ctx: &Ctx<'_>, args: &str) -> Result<Out> {
@@ -780,56 +605,6 @@ pub async fn run(ctx: &Ctx<'_>, args: &str) -> Result<Out> {
     let rest_after = |n: usize| -> String { args.split_whitespace().skip(n).collect::<Vec<_>>().join(" ") };
     match sub.as_str() {
         "help" => Ok(Out::Messages(vec![usage(&brand)])),
-        "make" => {
-            let fmt = it.next().unwrap_or("").to_lowercase();
-            let topic = rest_after(2);
-            if topic.trim().is_empty() {
-                bail!("say what the post is about, for example: /skill {} make static why buyers check the khatian", brand.skill);
-            }
-            let f = match fmt.as_str() {
-                "static" => design::Format::Static,
-                "carousel" => design::Format::Carousel,
-                "auto" if topic.to_lowercase().contains("carousel") || topic.to_lowercase().contains("slides") => design::Format::Carousel,
-                "auto" => design::Format::Static,
-                o => bail!("make static, carousel or auto (got '{o}')"),
-            };
-            let (source, slides) = topic_source(ctx, &topic)?;
-            let lessons = design_lessons(ctx.skill);
-            let raw = ask(ctx, design::write_messages(f, &source, slides, &lessons)).await?;
-            let id = design::new_id(&ctx.skill.dir, ctx.today.month(), ctx.today.day());
-            finish(ctx, &brand, f, id, source, design::parse_copy(&raw)?, "").await
-        }
-        "edit" | "again" => {
-            let id = it.next().unwrap_or("last").to_string();
-            let d = design::load_draft(&ctx.skill.dir, &id)?;
-            let change = rest_after(2);
-            let raw = if sub == "edit" {
-                if change.trim().is_empty() {
-                    bail!("say what to change, for example: /skill {} edit {} make the headline shorter", brand.skill, d.id);
-                }
-                remember_change(ctx.skill, &change);
-                ask(ctx, design::change_messages(d.format, &d.copy, &change, &d.topic)).await?
-            } else {
-                ask(ctx, design::write_messages(d.format, &d.topic, (d.format == design::Format::Carousel).then_some(d.copy.slides.len()), &design_lessons(ctx.skill))).await?
-            };
-            let note = if sub == "edit" { format!("Changed: {}", change.trim()) } else { "New words for the same idea.".into() };
-            finish(ctx, &brand, d.format, d.id.clone(), d.topic.clone(), design::parse_copy(&raw)?, &note).await
-        }
-        "library" => library_command(ctx, &rest_after(1)),
-        "use" => {
-            let id = it.next().unwrap_or("last");
-            let mut d = design::load_draft(&ctx.skill.dir, id)?;
-            let _ = library::Library::open(&ctx.skill.dir).mark_used(&d.pics.iter().flatten().copied().collect::<Vec<_>>());
-            let dir = design::drafts_dir(&ctx.skill.dir).join(&d.id);
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jpg")).collect();
-            files.sort();
-            if files.is_empty() {
-                bail!("design {} has no pictures; make it again", d.id);
-            }
-            d.used = true;
-            design::save_draft(&ctx.skill.dir, &d)?;
-            Ok(Out::Upload { id: d.id.clone(), files, caption: d.copy.caption.clone() })
-        }
         "revise" => Ok(Out::Messages(vec![revise(&rest_after(1), &brand)])),
         "brief" => {
             let kind = Kind::parse(it.next().ok_or_else(|| anyhow!("usage: brief static|carousel <date> [calendar text]"))?)?;

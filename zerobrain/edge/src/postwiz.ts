@@ -17,8 +17,6 @@ export interface Draft {
   kind: "video" | "photo";
   /** the Telegram message with the media (file ids), so /schedule can copy the file */
   message: Record<string, unknown>;
-  /** designs the laptop made, already in the media store (slides in order); then `message` is empty */
-  keys?: string[];
   /** his caption or typed text ("" when none) */
   text: string;
   mask: number;
@@ -70,8 +68,7 @@ export function platformsScreen(d: Draft, mask: number): WizResult {
   for (let i = 0; i < ticks.length; i += 2) rows.push(ticks.slice(i, i + 2));
   rows.push([[m === allMask(d) ? "Clear all" : "All of them", W(`p:${m === allMask(d) ? 0 : allMask(d)}`)]]);
   rows.push(m ? [["Next ›", W(`c:${m}`)], CANCEL] : [CANCEL]);
-  const n = d.keys?.length ?? 1;
-  const what = d.kind === "video" ? "this video" : n > 1 ? `these ${n} slides (one carousel post)` : d.keys ? "this design" : d.album ? "these photos (one post with all of them)" : "this photo";
+  const what = d.kind === "video" ? "this video" : d.album ? "these photos (one post with all of them)" : "this photo";
   const note = d.kind === "photo" ? "\n\nYouTube and TikTok take videos only." : "";
   return { kind: "screen", text: `📣 Where should ${what} go? Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${note}`, markup: ik(rows) };
 }

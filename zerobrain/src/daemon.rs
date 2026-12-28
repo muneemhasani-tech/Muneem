@@ -494,35 +494,6 @@ impl Daemon {
             "/usage" => return self.reply(&self.usage_report()).await,
             "/meetings" => return self.meetings_command(arg).await,
             "/notes" => return self.reply(crate::meetings::NOTES_USAGE).await,
-            "/landlook" => {
-                if arg.trim().is_empty() {
-                    return self.reply(crate::landlook::USAGE).await;
-                }
-                // RAJUK areas (Nikunja, Uttara, Purbachal...) first: the owner there is RAJUK's lessee
-                if crate::rajuk::is_rajuk(arg) {
-                    self.reply("🔎 Looking it up on RAJUK's free owner search. This takes up to a minute.").await;
-                    let t = crate::rajuk::run(arg).await;
-                    return self.reply(&t).await;
-                }
-                self.reply("🔎 Looking it up on DLRMS's free search. This takes up to a minute.").await;
-                let t = crate::landlook::run(arg).await;
-                return self.reply(&t).await;
-            }
-            "/plotfind" => {
-                if arg.trim().is_empty() {
-                    return self.reply(crate::plotfind::USAGE).await;
-                }
-                if crate::rajuk::is_rajuk(arg) {
-                    self.reply("🔎 That's a RAJUK area, so I'm checking RAJUK's free owner search first.").await;
-                    let t = crate::rajuk::run(arg).await;
-                    return self.reply(&t).await;
-                }
-                if crate::plotfind::missing(&crate::plotfind::parse(arg)).is_empty() {
-                    self.reply("🔎 Searching the free DLRMS records around your dag. This takes a few minutes.").await;
-                }
-                let t = crate::plotfind::run(arg).await;
-                return self.reply(&t).await;
-            }
             "/recording" => return self.reply(&crate::meetings::recording_text()).await,
             "/approve" => return self.approve(arg).await,
             "/deny" => return self.deny(arg).await,

@@ -32,9 +32,6 @@ pub struct Incoming {
     /// A sound file that came with the message (voice, audio, or a document that is audio), or with the message
     /// it replies to, so "/notes" sent as a reply to a recording works too. Used only by meeting notes.
     pub file: Option<FileRef>,
-    /// The photo that came with the message (its largest size), or an image sent as a file. Used only by the
-    /// picture library (caption "library ...").
-    pub photo: Option<FileRef>,
 }
 
 /// A file the owner sent, as Telegram describes it (the bytes are fetched only when needed).
@@ -46,23 +43,6 @@ pub struct FileRef {
     pub name: Option<String>,
     pub mime: Option<String>,
     pub size: Option<u64>,
-}
-
-/// The photo in one message: the largest of Telegram's sizes, or a document that is a JPEG or PNG.
-pub fn photo_file(m: &Value) -> Option<FileRef> {
-    if let Some(best) = m.get("photo").and_then(Value::as_array).and_then(|a| a.iter().max_by_key(|p| p.get("file_size").and_then(Value::as_u64).unwrap_or(0) + p.get("width").and_then(Value::as_u64).unwrap_or(0))) {
-        let id = best.get("file_id").and_then(Value::as_str).unwrap_or("").to_string();
-        if !id.is_empty() {
-            return Some(FileRef { id, kind: "photo".into(), name: None, mime: Some("image/jpeg".into()), size: best.get("file_size").and_then(Value::as_u64) });
-        }
-    }
-    let d = m.get("document")?;
-    let mime = d.get("mime_type").and_then(Value::as_str)?;
-    if mime != "image/jpeg" && mime != "image/png" {
-        return None;
-    }
-    let id = d.get("file_id").and_then(Value::as_str).unwrap_or("").to_string();
-    (!id.is_empty()).then(|| FileRef { id, kind: "document".into(), name: d.get("file_name").and_then(Value::as_str).map(String::from), mime: Some(mime.into()), size: d.get("file_size").and_then(Value::as_u64) })
 }
 
 /// The sound file in one message, if any. A document counts only when its type or name says it is audio.
@@ -108,7 +88,7 @@ pub fn extract(update: &Value, user_id: i64) -> Option<Incoming> {
         }
         let text = cq.get("data").and_then(Value::as_str).unwrap_or("").to_string();
         let id = cq.get("id").map(|v| v.as_str().map(String::from).unwrap_or_else(|| v.to_string())).unwrap_or_default();
-        return Some(Incoming { text, forwarded: false, edited: false, media: None, callback: Some(id), file: None, photo: None });
+        return Some(Incoming { text, forwarded: false, edited: false, media: None, callback: Some(id), file: None });
     }
     let (m, edited) = match update.get("message") {
         Some(m) => (m, false),
@@ -126,8 +106,7 @@ pub fn extract(update: &Value, user_id: i64) -> Option<Incoming> {
         .iter()
         .any(|k| m.get(*k).is_some());
     let file = audio_file(m).or_else(|| m.get("reply_to_message").and_then(audio_file));
-    let photo = photo_file(m);
-    Some(Incoming { text, forwarded, edited, media, callback: None, file, photo })
+    Some(Incoming { text, forwarded, edited, media, callback: None, file })
 }
 
 /// How an attachment kind reads in a sentence ("voice" -> "voice note").
@@ -411,41 +390,6 @@ impl Notifier for Telegram {
         Ok(())
     }
 
-    async fn send_photos(&self, files: &[std::path::PathBuf]) -> Result<()> {
-        if files.is_empty() || files.len() > 10 {
-            return Err(anyhow!("Telegram shows 1 to 10 pictures at a time"));
-        }
-        let mut parts: Vec<(String, String, Vec<u8>)> = Vec::new();
-        for (i, f) in files.iter().enumerate() {
-            let bytes = tokio::fs::read(f).await.map_err(|e| anyhow!("could not read {}: {e}", f.display()))?;
-            parts.push((format!("p{i}"), format!("{:02}.jpg", i + 1), bytes));
-        }
-        let chat = self.chat_id.to_string();
-        let boundary = crate::meetings::boundary();
-        let (method, body) = if parts.len() == 1 {
-            let (_, name, bytes) = &parts[0];
-            ("sendPhoto", multipart_files(&boundary, &[("chat_id", &chat)], &[("photo", name, bytes)]))
-        } else {
-            let media: Vec<Value> = parts.iter().map(|(field, _, _)| json!({"type": "photo", "media": format!("attach://{field}")})).collect();
-            let media = media_json(&media);
-            let files: Vec<(&str, &str, &[u8])> = parts.iter().map(|(f, n, b)| (f.as_str(), n.as_str(), b.as_slice())).collect();
-            ("sendMediaGroup", multipart_files(&boundary, &[("chat_id", &chat), ("media", &media)], &files))
-        };
-        let r = self
-            .http
-            .post(format!("{}/{method}", self.base))
-            .timeout(Duration::from_secs(120))
-            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| anyhow!("telegram picture send failed: {}", e.without_url()))?;
-        if !r.status().is_success() {
-            return Err(anyhow!("telegram picture send HTTP {}", r.status()));
-        }
-        Ok(())
-    }
-
     async fn download(&self, file_id: &str, dest: &std::path::Path) -> Result<u64> {
         let v: Value = self
             .http
@@ -482,26 +426,6 @@ impl Notifier for Telegram {
         std::fs::write(dest, &bytes)?;
         Ok(bytes.len() as u64)
     }
-}
-
-fn media_json(v: &[Value]) -> String {
-    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
-}
-
-/// multipart/form-data with several JPEG files (Telegram's sendMediaGroup takes them as attach://<field>).
-pub fn multipart_files(boundary: &str, fields: &[(&str, &str)], files: &[(&str, &str, &[u8])]) -> Vec<u8> {
-    let mut b: Vec<u8> = Vec::new();
-    for (k, v) in fields {
-        b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
-    }
-    for (field, name, bytes) in files {
-        let name = name.replace(['"', '\r', '\n'], "_");
-        b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
-        b.extend_from_slice(bytes);
-        b.extend_from_slice(b"\r\n");
-    }
-    b.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    b
 }
 
 #[cfg(test)]
@@ -641,26 +565,5 @@ mod tests {
             assert!(extract(&u, 42).unwrap().forwarded, "{k}");
             u["message"].as_object_mut().unwrap().remove(k);
         }
-    }
-
-    #[test]
-    fn pictures_go_as_one_multipart_body_with_each_file_named() {
-        let b = multipart_files("BND", &[("chat_id", "42"), ("media", "[]")], &[("p0", "01.jpg", b"\xff\xd8a"), ("p1", "02.jpg", b"\xff\xd8b")]);
-        let t = String::from_utf8_lossy(&b);
-        assert!(t.contains("name=\"p0\"; filename=\"01.jpg\"\r\nContent-Type: image/jpeg"));
-        assert!(t.contains("name=\"p1\"; filename=\"02.jpg\""));
-        assert!(t.ends_with("--BND--\r\n"));
-    }
-    #[test]
-    fn the_largest_photo_size_is_the_one_kept() {
-        let mut v = json!({"update_id": 1, "message": {"message_id": 1, "from": {"id": 42}, "chat": {"id": 42, "type": "private"}, "caption": "library gulshan lake",
-            "photo": [{"file_id": "small", "width": 90, "file_size": 900}, {"file_id": "big", "width": 1280, "file_size": 99000}]}});
-        let i = extract(&v, 42).unwrap();
-        assert_eq!((i.text.as_str(), i.photo.unwrap().id.as_str()), ("library gulshan lake", "big"));
-        v["message"].as_object_mut().unwrap().remove("photo");
-        v["message"]["document"] = json!({"file_id": "D", "mime_type": "image/png", "file_name": "lake.png"});
-        assert_eq!(extract(&v, 42).unwrap().photo.unwrap().id, "D");
-        v["message"]["document"]["mime_type"] = json!("application/pdf");
-        assert!(extract(&v, 42).unwrap().photo.is_none());
     }
 }
