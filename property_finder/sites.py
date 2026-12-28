@@ -71,7 +71,7 @@ def update(registry: str | None, leads: list[str], add: list[str], day: dt.date 
     day = day or dt.date.today()
     reg = load(registry)
     sites = reg["sites"]
-    key = os.environ.get("SERPER_API_KEY", "")
+    prov, key = websearch.provider_from_env()
     log = {"discovered": [], "probed": {}, "promoted": [], "dropped": [], "searches": 0}
 
     def note(host, via):
@@ -89,13 +89,13 @@ def update(registry: str | None, leads: list[str], add: list[str], day: dt.date 
     for d in add:
         note(d, "added by manager")
     if not key:
-        reg.update(updated=day.isoformat(), log={**log, "error": "SERPER_API_KEY missing: no searches run"})
+        reg.update(updated=day.isoformat(), log={**log, "error": "no search key (SERPER_API_KEY, BRIGHTDATA_API_KEY or BRAVE_API_KEY): no searches run"})
         return reg
 
     week = day.toordinal() // 7
     for i, q in enumerate(DISCOVERY):
         area = AREAS[(week + i) % len(AREAS)]
-        n, hosts = _kept("serper", key, q.format(area=area.capitalize()), area, "Open web")
+        n, hosts = _kept(prov, key, q.format(area=area.capitalize()), area, "Open web")
         log["searches"] += 1
         for h in hosts:
             note(h, "discovery search")
@@ -105,7 +105,7 @@ def update(registry: str | None, leads: list[str], add: list[str], day: dt.date 
     for j, h in enumerate(queue):  # least recently probed first
         total = 0
         for a in (AREAS[(week + j) % len(AREAS)], AREAS[(week + j + 3) % len(AREAS)]):
-            n, _ = _kept("serper", key, f'site:{h} "{a.capitalize()}" sale', a, f"Directory: {h}")
+            n, _ = _kept(prov, key, f'site:{h} "{a.capitalize()}" sale', a, f"Directory: {h}")
             log["searches"] += 1
             total += max(n, 0)
         s = sites[h]

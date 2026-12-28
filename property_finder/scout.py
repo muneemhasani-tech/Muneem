@@ -157,7 +157,8 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
     seen_h, seen_keep = read_seen(seen, day)
     prov, key = websearch.provider_from_env()
     if not key:
-        raise SystemExit("Set SERPER_API_KEY (or BRAVE_API_KEY) first.")
+        raise SystemExit("Set SERPER_API_KEY, BRIGHTDATA_API_KEY + BRIGHTDATA_ZONE, or BRAVE_API_KEY first.")
+    websearch.reset_chain()
     new, dups, log = [], 0, []
     from . import sites as site_dir
     active = site_dir.active(sites)
@@ -294,7 +295,8 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
         "by_site": by_site, "memory_used": bool(seen), "contact_pages": cstats["pages_read"], "phone_searches": phone_searches, "contact_phones": cstats["phones_found"],
         "facebook": fb(), "other": len(new) - fb(), "balance_searches": done, "balanced": len(new) - fb() >= fb(),
         "zero_result_searches": [q for _, q, code, n, _ in log[:daily_log] if code == 200 and n == 0],  # balance pages often end empty by design
-        "errored_searches": [q for _, q, code, _, _ in log if code != 200]}, ensure_ascii=False), encoding="utf-8")
+        "errored_searches": [q for _, q, code, _, _ in log if code != 200],
+        "search_engines": websearch.search_report()}, ensure_ascii=False), encoding="utf-8")
     lessons = []
     if playbook:
         lessons = learn.update(pb, log, new, str(day), cost)
