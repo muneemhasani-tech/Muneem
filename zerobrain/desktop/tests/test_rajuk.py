@@ -8,7 +8,7 @@ import pytest
 import rajuk as R
 
 N1 = "নিকুঞ্জ-১ আবাসিক এলাকা"
-U1, U3 = "উত্তরা আবাসিক মডেল টাউন (১ম পর্যায়)", "উত্তরা আবাসিক মডেল টাউন (৩য় পর্যায়)"
+U1, U3 = "উত্তরা আবাসিক মডেল টাউন (১ম পর্যায়)", "উত্তরা আবাসিক মডেল টাউন (৩য় পর্যায়)"
 PB = "পূর্বাচল নতুন শহর প্রকল্প"
 SITE = {
     N1: {"নিকুঞ্জ ১": {"৭": ["১", "৩", "৩১", "৩৩", "৩৫"], "৭বি": ["২", "৪"], "লেকড্রাইভ": ["১"]}},
@@ -16,8 +16,8 @@ SITE = {
     U3: {"সেক্টর-১৫": {"৩": ["৭"]}},
     PB: {"সেক্টর-০১": {"২০১": ["১১"]}, "সেক্টর-০২": {"৩০১": ["৯"]}},
 }
-OWNERS = {(N1, "৭", "৩৩"): "পরীক্ষা মালিক", (U1, "১৩", "২২"): "পরীক্ষা উত্তরা", (U3, "৩", "৭"): "পরীক্ষা তৃতীয়", (PB, "২০১", "১১"): "পরীক্ষা পূর্বাচল"}
-PROJECT_MENU = ["প্রকল্প নির্বাচন", "ঝিলমিল আবাসিক প্রকল্প প্লট", PB, U1, "উত্তরা আবাসিক মডেল টাউন (২য় পর্যায়)", U3, N1, "নিকুঞ্জ-২ আবাসিক এলাকা"]
+OWNERS = {(N1, "৭", "৩৩"): "পরীক্ষা মালিক", (U1, "১৩", "২২"): "পরীক্ষা উত্তরা", (U3, "৩", "৭"): "পরীক্ষা তৃতীয়", (PB, "২০১", "১১"): "পরীক্ষা পূর্বাচল"}
+PROJECT_MENU = ["প্রকল্প নির্বাচন", "ঝিলমিল আবাসিক প্রকল্প প্লট", PB, U1, "উত্তরা আবাসিক মডেল টাউন (২য় পর্যায়)", U3, N1, "নিকুঞ্জ-২ আবাসিক এলাকা"]
 
 
 class Site:
@@ -70,12 +70,13 @@ def test_r01_nikunja_1_road_7_plot_33_gives_the_owner_name_only():
 @pytest.mark.parametrize("typed,label", [("Nikunja-1", N1), ("nikunja 1 R/A", N1), ("Nikunja-2", "নিকুঞ্জ-২ আবাসিক এলাকা"),
                                          ("Purbachal New Town", PB), ("Uttara 3rd phase", U3), ("Jhilmil", "ঝিলমিল আবাসিক প্রকল্প প্লট")])
 def test_r02_project_names_as_people_type_them(typed, label):
-    assert label in R.projects_for(typed)
+    # the code's own table, compared in either spelling of য় (the site writes it as one character)
+    assert R.same_text(label) in [R.same_text(x) for x in R.projects_for(typed)]
 
 
 def test_r03_plain_uttara_finds_the_phase_from_the_sector():
     out = R.find(Site(), {"project": "Uttara", "sector": "15", "road": "3", "plot": "7"})
-    assert out["project"] == U3 and out["owners"] == ["পরীক্ষা তৃতীয়"]
+    assert out["project"] == U3 and out["owners"] == ["পরীক্ষা তৃতীয়"]
     assert R.find(Site(), {"project": "Uttara", "sector": "4", "road": "13", "plot": "22"})["project"] == U1
 
 

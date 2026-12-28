@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 SITE = "https://epms.rajuk.gov.bd/search-plot-info"
 HOST = "epms.rajuk.gov.bd"
@@ -98,11 +99,20 @@ def digits(label: str) -> str:
     return "".join(re.findall(r"[0-9]+", label.translate(EN)))
 
 
+def same_text(s: str) -> str:
+    """One spelling for comparing with the site's menus: য় ড় ঢ় can be one character or the letter plus a dot."""
+    s = unicodedata.normalize("NFC", s or "")
+    for one, two in (("\u09df", "\u09af\u09bc"), ("\u09dc", "\u09a1\u09bc"), ("\u09dd", "\u09a2\u09bc")):
+        s = s.replace(one, two)
+    return s.strip()
+
+
 def pick(options, wanted, what, typed):
     """The menu item that is exactly what he sent, or a stop that lists what the menu has."""
-    real = [o for o in options if o.strip() and not o.strip() in ("সেক্টর/ব্লক", "রাস্তা", "প্লট", "প্রকল্প", "প্রকল্প নির্বাচন", "প্রজেক্টের ধরণ")]
+    skip = {same_text(x) for x in ("সেক্টর/ব্লক", "রাস্তা", "প্লট", "প্রকল্প", "প্রকল্প নির্বাচন", "প্রজেক্টের ধরণ")}
+    real = [o for o in options if o.strip() and same_text(o) not in skip]
     for o in real:
-        if o.strip() == wanted:
+        if same_text(o) == same_text(wanted):
             return o
     raise Stop(f"RAJUK's list has no {what} {typed}. On the site: {', '.join(x.strip().translate(EN) for x in real[:40])}.")
 
@@ -122,10 +132,11 @@ def find(site, ask):
     for label in labels:
         site.open()
         site.choose(TYPE, PLOT_TYPE)
-        site.choose(PROJECT, pick(site.options(PROJECT), label, "project", project))
+        chosen = pick(site.options(PROJECT), label, "project", project)  # the menu's own words
+        site.choose(PROJECT, chosen)
         sectors = [o for o in site.options(SECTOR) if o.strip() and o.strip() != "সেক্টর/ব্লক"]
         if sector:
-            hit = [o for o in sectors if digits(sector) and digits(o) and int(digits(o)) == int(digits(sector))] or [o for o in sectors if o.strip() == sector]
+            hit = [o for o in sectors if digits(sector) and digits(o) and int(digits(o)) == int(digits(sector))] or [o for o in sectors if same_text(o) == same_text(sector)]
         else:
             hit = sectors if len(sectors) == 1 else []
         if not hit:
@@ -139,7 +150,7 @@ def find(site, ask):
         time.sleep(PAUSE_SECONDS)
         rows = site.search()
         owners = [r[4].strip() for r in rows if len(r) >= 5 and r[4].strip()]
-        return {"ok": True, "source": "RAJUK ownership search (epms.rajuk.gov.bd)", "project": label, "sector": hit[0].strip(),
+        return {"ok": True, "source": "RAJUK ownership search (epms.rajuk.gov.bd)", "project": chosen.strip(), "sector": hit[0].strip(),
                 "road": road_label(road), "plot": bangla(plot), "owners": owners[:3],
                 "plots_on_road": [p.translate(EN) for p in plots], "found": bool(owners)}
     raise last or Stop("RAJUK's search did not answer as expected.")

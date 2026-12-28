@@ -69,6 +69,41 @@ SURVEYS = {"cs": "সি এস", "rs": "আর এস", "sa": "এস এ", "bs
 BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
 EN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 
+# Bangla য়, ড় and ঢ় each have two spellings that look the same but don't match as text: one character
+# (U+09DF, U+09DC, U+09DD), which is what DLRMS writes, or the letter plus a dot (U+09BC), which is what this file
+# and NFC write. Every comparison with the site's own text goes through same_text() or either().
+_SPELLINGS = {"\u09df": "\u09af\u09bc", "\u09dc": "\u09a1\u09bc", "\u09dd": "\u09a2\u09bc"}
+
+
+def same_text(s: str) -> str:
+    """One spelling for comparing: NFC, with য় ড় ঢ় written as the letter plus a dot."""
+    s = unicodedata.normalize("NFC", s or "")
+    for one, two in _SPELLINGS.items():
+        s = s.replace(one, two)
+    return s
+
+
+def site_text(s: str) -> str:
+    """The same words in DLRMS's spelling: য় ড় ঢ় as one character."""
+    s = same_text(s)
+    for one, two in _SPELLINGS.items():
+        s = s.replace(two, one)
+    return s
+
+
+def either(s: str, whole: bool = True):
+    """A pattern that finds s in either spelling (whole=True: the text is exactly s, spaces aside)."""
+    t, out, i = same_text(s), "", 0
+    back = {two: one for one, two in _SPELLINGS.items()}
+    while i < len(t):
+        if t[i:i + 2] in back:
+            out += f"(?:{re.escape(back[t[i:i + 2]])}|{re.escape(t[i:i + 2])})"
+            i += 2
+        else:
+            out += re.escape(t[i])
+            i += 1
+    return re.compile(rf"^\s*{out}\s*$" if whole else out)
+
 # A rough Bangla to Latin spelling, only to compare with what he types ("Araihazar" with "আড়াইহাজার").
 _CONS = {"ক": "k", "খ": "kh", "গ": "g", "ঘ": "gh", "ঙ": "ng", "চ": "ch", "ছ": "chh", "জ": "j", "ঝ": "jh", "ঞ": "n",
          "ট": "t", "ঠ": "th", "ড": "d", "ঢ": "dh", "ণ": "n", "ত": "t", "থ": "th", "দ": "d", "ধ": "dh", "ন": "n",
@@ -303,7 +338,7 @@ def place(site, district: str, upazila: str, survey: str, mouza: str, record: st
     for col, wanted, what in steps:
         items = _items(site, col, what)
         if col == SURVEY:
-            it = next((x for x in items if x.strip() == survey_bn), None)
+            it = next((x for x in items if same_text(x.strip()) == same_text(survey_bn)), None)
         else:
             it = best(items, wanted)
         if not it:
@@ -349,7 +384,7 @@ def read_preview(site, row: str) -> dict:
     raw = site.preview(row) or {}
     if raw.get("pressed"):
         raise Stop("Safety stop: a cart or correction button was touched. Nothing was ordered; check the laptop's lookup program.")
-    get = lambda *keys: next((v for k, v in raw.items() if any(x in k for x in keys)), "")
+    get = lambda *keys: next((v for k, v in raw.items() if any(same_text(x) in same_text(k) for x in keys)), "")
     first_dag = get("দাগ")
     return {
         "khatian": number_of(re.sub(r"[^0-9০-৯\-/]", "", get("খতিয়ান"))) if get("খতিয়ান") else split_row(row)[0],
@@ -415,12 +450,25 @@ class Browser:
         self._column(DIVISION).locator("li").first.wait_for(timeout=30000)
 
     def tab(self, name):
-        self.page.get_by_text(name, exact=True).first.click()
-        time.sleep(1.0)
-        self._column(DIVISION).locator("li").first.wait_for(timeout=30000)
+        # The switch is a card at the top of the page. The same words also label a statistics card lower down,
+        # which does nothing, so click each match in page order until the table's title says it switched.
+        title = either(name + "ের তথ্য")
+        tabs = self.page.get_by_text(either(name))
+        for i in range(min(tabs.count(), 4)):
+            tabs.nth(i).click()
+            time.sleep(1.0)
+            if self.page.get_by_text(title).count():
+                self._column(DIVISION).locator("li").first.wait_for(timeout=30000)
+                return
+        raise Stop(f"I couldn't switch DLRMS to {name}. The site's page may have changed; check the laptop's lookup program.")
+
+    @staticmethod
+    def _label(label):
+        """XPath for the element whose own text is label, in either spelling."""
+        return f"//*[normalize-space(text())='{site_text(label)}' or normalize-space(text())='{same_text(label)}']"
 
     def _column(self, label):
-        return self.page.locator(f"xpath=//*[normalize-space(text())='{label}']/parent::*").first
+        return self.page.locator(f"xpath={self._label(label)}/parent::*").first
 
     def items(self, label, wait=20.0):
         col = self._column(label)
@@ -449,13 +497,13 @@ class Browser:
         return rows
 
     def search_khatian(self, number):
-        box = self.page.get_by_placeholder("খতিয়ান নং")
+        box = self.page.get_by_placeholder(either("খতিয়ান নং"))
         box.fill(number)
         self.page.get_by_role("button", name="খুজুন").first.click()
         rows = self._rows()
         if self.shot:
             try:
-                self.page.locator(f"xpath=//*[normalize-space(text())='{KHATIANS}']/ancestor::*[4]").first.screenshot(path=self.shot)
+                self.page.locator(f"xpath={self._label(KHATIANS)}/ancestor::*[4]").first.screenshot(path=self.shot)
             except Exception:
                 pass
         return rows
@@ -487,11 +535,11 @@ class Browser:
         """Double-click opens the free preview. Read its label: value lines, then close it with its back arrow.
         The two buttons in NEVER_PRESS are only read, never clicked."""
         target = self._column(KHATIANS).locator("li").filter(has_text=row).first
-        if any(w in (target.inner_text() or "") for w in NEVER_PRESS):
+        if any(same_text(w) in same_text(target.inner_text() or "") for w in NEVER_PRESS):
             return {"pressed": True}
         time.sleep(PAUSE_SECONDS)
         target.dblclick()
-        head = self.page.get_by_text(re.compile(r"^খতিয়ান নং - ")).first
+        head = self.page.get_by_text(re.compile("^" + either("খতিয়ান নং - ", whole=False).pattern)).first
         head.wait_for(timeout=20000)
         box = head.locator("xpath=..")
         fields = {"খতিয়ান নং": head.inner_text().split("-", 1)[-1].strip()}

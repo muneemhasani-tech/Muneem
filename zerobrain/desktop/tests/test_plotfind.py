@@ -36,14 +36,14 @@ UC = {
     19064: [f"১১২২৩ - {NEP}", f"১৫৯৩৩ - {NEP}"],
     19065: ["২০২৫-১০১০৫০ - মোঃ আব্দুল করিম গং", "২০২৬-১০১০৫১ - মোছাঃ রহিমা করিম"],
     19066: ["২০২৫-১০১০৫০ - মোঃ আব্দুল করিম গং", f"১৬০০৩ - {NEP}"],
-    19067: ["২০২৬-১০১০৬১ - পরীক্ষা রায়হান"],
+    19067: ["২০২৬-১০১০৬১ - পরীক্ষা রায়হান"],
     19068: [f"৮৬৭৫ - {NEP}", "২০২৬-১০১০৭১ - পরীক্ষা তানভীর"],
     19069: [f"১১২২৩ - {NEP}", f"১৫৯৩৩ - {NEP}", f"৬৯৭২ - {NEP}", "২০২৬-১০১০৮১ - পরীক্ষা নাসির"],
     19070: [f"৪৭৭৪ - {NEP}", "২০২৬-১০১০৯১ - পরীক্ষা ফারুক"],
     19071: [],
     19072: ["২০২৬-১০১১০১ - পরীক্ষা কামাল"],
 }
-MOUZAS = ["৬ - ডুমনী", "৭ - বড় কাঠালদিয়া", "১৫ - ভাটারা", "৯৯ - জোয়ার সাহারা"]  # 99 is a made-up JL number for the fake
+MOUZAS = ["৬ - ডুমনী", "৭ - বড় কাঠালদিয়া", "১৫ - ভাটারা", "৯৯ - জোয়ার সাহারা"]  # 99 is a made-up JL number for the fake
 CIRCLES = ["গুলশান রাজস্ব সার্কেল", "ক্যান্টনমেন্ট রাজস্ব সার্কেল", "কেরানীগঞ্জ"]
 
 
@@ -54,12 +54,12 @@ JS[40627] = ["৫৪৯৬৭ - পরীক্ষা সুমন ও অন্
 JS[40628] = ["২৩৬৬৯ - পরীক্ষা আহসান"]
 for n in range(40100, 40120):
     JS[n] = [f"৬{n} - মোঃ আব্দুল করিম"]  # a common name: twenty records, so it can't point to one place
-JS_PV = {"৫৪৯৬৭": {"খতিয়ান নং": "৫৪৯৬৭", "মালিকের নাম": "পরীক্ষা সুমন ও অন্যান্য", "দাগ নং": "৪০৬২৭,...", "জমির পরিমাণ": "0.0323 একর"}}
+JS_PV = {"৫৪৯৬৭": {"খতিয়ান নং": "৫৪৯৬৭", "মালিকের নাম": "পরীক্ষা সুমন ও অন্যান্য", "দাগ নং": "৪০৬২৭,...", "জমির পরিমাণ": "0.0323 একর"}}
 
 # BRS (survey) records, from the 28 Dec run 8: dag 19069 holds a government khatian and a big multi-dag holding
 BRS = {19068: ["২৩৬০ - পরীক্ষা হোল্ডিং"], 19069: ["১ - বাংলাদেশ সরকার", "২৩৬৪ - পরীক্ষা হোল্ডিং"], 19070: ["২৩৬৪ - পরীক্ষা হোল্ডিং"]}
-PV = {"২৩৬৪": {"খতিয়ান নং": "২৩৬৪", "মালিকের নাম": "পরীক্ষা হোল্ডিং", "দাগ নং": "১৯০৪০,...", "জমির পরিমাণ": "11.9534 একর"},
-      "২৩৬০": {"খতিয়ান নং": "২৩৬০", "মালিকের নাম": "পরীক্ষা হোল্ডিং", "দাগ নং": "১৯০৬৮", "জমির পরিমাণ": "0.21 একর"}}
+PV = {"২৩৬৪": {"খতিয়ান নং": "২৩৬৪", "মালিকের নাম": "পরীক্ষা হোল্ডিং", "দাগ নং": "১৯০৪০,...", "জমির পরিমাণ": "11.9534 একর"},
+      "২৩৬০": {"খতিয়ান নং": "২৩৬০", "মালিকের নাম": "পরীক্ষা হোল্ডিং", "দাগ নং": "১৯০৬৮", "জমির পরিমাণ": "0.21 একর"}}
 
 
 class Site:
@@ -89,14 +89,14 @@ class Site:
             self.brs_searched.append(n)
             return list(BRS.get(n, []))
         self.searched.append(n)
-        if "জোয়ার" in self.chosen.get(L.MOUZA, ""):
+        if "জোয়ার" in self.chosen.get(L.MOUZA, ""):
             self.js_searched.append(n)
             return list(JS.get(n, []))
         return list(self.data.get(n, []))
 
     def search_owner(self, name):
         self.owner_searched.append(name)
-        assert "জোয়ার" in self.chosen.get(L.MOUZA, ""), "owner names are only searched in the plot's own mouza"
+        assert "জোয়ার" in self.chosen.get(L.MOUZA, ""), "owner names are only searched in the plot's own mouza"
         return sorted({r for rows in JS.values() for r in rows if name in r})
 
     def preview(self, row):
@@ -128,7 +128,7 @@ def ask(**kw):
 def test_p01_united_city_far_end():
     s = Site()
     out = P.find(s, ask())
-    assert s.tabs == [L.TABS["mutation"], L.TABS["survey"]] and s.chosen[L.MOUZA] == "৭ - বড় কাঠালদিয়া"
+    assert s.tabs == [L.TABS["mutation"], L.TABS["survey"]] and s.chosen[L.MOUZA] == "৭ - বড় কাঠালদিয়া"
     assert out["run"][0] == "19060" and out["run"][-1] == "19070", "19059 and 19071 have no record"
     assert out["excluded"] == ["19061", "19062", "19065", "19066"]
     cands = [c["dag"] for c in out["candidates"]]
@@ -246,7 +246,7 @@ def test_p13_whole_program_on_the_fake_site():
     assert json.loads(buf.getvalue())["need"]
 
 
-@pytest.mark.parametrize("owner,typed,want", [("মোছাঃ রহিমা করিম", "Rahman", False), ("পরীক্ষা রায়হান", "Rahman", False),
+@pytest.mark.parametrize("owner,typed,want", [("মোছাঃ রহিমা করিম", "Rahman", False), ("পরীক্ষা রায়হান", "Rahman", False),
                                               ("মোঃ রফিক রহমান", "Rahman", True), ("মোঃ রফিক রহমান", "Rafiq Rahman", True),
                                               ("মোঃ আব্দুল করিম গং", "Abdul Karim", True), ("মোঃ আব্দুল করিম গং", "Rahim", False),
                                               ("মোছাঃ রহিমা করিম", "Rahim", False), ("মোঃ আব্দুল করিম গং", "Md", False)])
@@ -425,7 +425,7 @@ def test_p36_plot_12_in_joar_sahara_is_found_across_the_mouza_line_by_a_rare_own
     out = P.find(s, jask())
     pl = out["placed"]
     assert pl["text"].startswith("Plot 12 is in plot 04's row (road 113 on their north side), 4 plots east of plot 04")
-    assert "জোয়ার" in out["mouza"] and out["confidence"].startswith("very low")
+    assert "জোয়ার" in out["mouza"] and out["confidence"].startswith("very low")
     assert s.chosen[L.UPAZILA].startswith("ক্যান্টনমেন্ট"), "Joar Sahara is listed under Cantonment, not Gulshan"
     assert "পরীক্ষা সুমন" in s.owner_searched and len(s.owner_searched) <= P.NAME_TRIES
     assert not any(" " not in n for n in s.owner_searched), "only full names are searched, never one word"
@@ -459,7 +459,7 @@ def test_p38_mouza_unknown_searches_both_mouzas_and_says_so():
     cands = [int(c["dag"]) for c in out["candidates"]]
     assert cands and not {19056, 19061, 19062} & set(cands)
     also = out["also"][0]
-    assert "জোয়ার" in also["mouza"] and also["candidates"][0]["dag"] == "40627"
+    assert "জোয়ার" in also["mouza"] and also["candidates"][0]["dag"] == "40627"
     assert out["searched"] <= P.MAX_SEARCHES + 6, "both mouzas share one search budget"
 
 
@@ -526,7 +526,7 @@ def test_p47_no_owner_search_on_a_site_without_it_falls_back_to_asking(monkeypat
     assert "numbers its dags on its own" in str(e.value)
 
 
-@pytest.mark.parametrize("m,circle", [("Joar Sahara", "Cantonment"), ("Joar Shahara", "Cantonment"), ("জোয়ার সাহারা", "Cantonment"),
-                                      ("৩ - জোয়ার সাহারা", "Cantonment"), ("Boro Kathaldia", "Gulshan"), ("Vatara", "Gulshan")])
+@pytest.mark.parametrize("m,circle", [("Joar Sahara", "Cantonment"), ("Joar Shahara", "Cantonment"), ("জোয়ার সাহারা", "Cantonment"),
+                                      ("৩ - জোয়ার সাহারা", "Cantonment"), ("Boro Kathaldia", "Gulshan"), ("Vatara", "Gulshan")])
 def test_p48_each_mouza_is_picked_under_its_own_revenue_circle(m, circle):
     assert P.circle_for({"upazila": "Gulshan"}, m) == circle

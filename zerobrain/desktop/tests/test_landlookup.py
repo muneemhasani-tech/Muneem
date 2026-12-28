@@ -4,19 +4,19 @@ import pytest
 
 import landlookup as L
 
-DISTRICTS = ["টাঙ্গাইল", "শরীয়তপুর", "রাজবাড়ী", "নরসিংদী", "নারায়ণগঞ্জ", "মুন্সিগঞ্জ", "মানিকগঞ্জ", "মাদারীপুর", "কিশোরগঞ্জ",
+DISTRICTS = ["টাঙ্গাইল", "শরীয়তপুর", "রাজবাড়ী", "নরসিংদী", "নারায়ণগঞ্জ", "মুন্সিগঞ্জ", "মানিকগঞ্জ", "মাদারীপুর", "কিশোরগঞ্জ",
              "গোপালগঞ্জ", "গাজীপুর", "ফরিদপুর", "ঢাকা"]
-UPAZILAS = ["ফতুল্লা রাজস্ব সার্কেল", "সিদ্ধিরগঞ্জ রাজস্ব সার্কেল", "কাঁচপুর রাজস্ব সার্কেল", "পুর্বাচল রাজস্ব সার্কেল", "আড়াইহাজার",
-            "সোনারগাঁ", "বন্দর", "নারায়নগঞ্জ সদর", "রূপগঞ্জ"]
+UPAZILAS = ["ফতুল্লা রাজস্ব সার্কেল", "সিদ্ধিরগঞ্জ রাজস্ব সার্কেল", "কাঁচপুর রাজস্ব সার্কেল", "পুর্বাচল রাজস্ব সার্কেল", "আড়াইহাজার",
+            "সোনারগাঁ", "বন্দর", "নারায়নগঞ্জ সদর", "রূপগঞ্জ"]
 SURVEYS = ["সি এস", "আর এস", "এস এ", "পেটি"]
-MOUZAS = ["১ - চাইরগাও", "২ - সাতগাঁও", "৩ - উরিয়াম", "৮ - পাঁচগাও", "৯ - পাঁচরুখী", "১০ - বান্ডি", "৩২ - আড়াইহাজার", "১২৬ - কল্যানদি খাস"]
+MOUZAS = ["১ - চাইরগাও", "২ - সাতগাঁও", "৩ - উরিয়াম", "৮ - পাঁচগাও", "৯ - পাঁচরুখী", "১০ - বান্ডি", "৩২ - আড়াইহাজার", "১২৬ - কল্যানদি খাস"]
 
 
 class FakeSite:
     def __init__(self, rows=None):
         self.chosen = {}
         self.typed = None
-        self.rows = rows if rows is not None else ["৫ - বাংলাদেশ সরকার পক্ষে সড়ক ও জনপথ বিভাগ"]
+        self.rows = rows if rows is not None else ["৫ - বাংলাদেশ সরকার পক্ষে সড়ক ও জনপথ বিভাগ"]
         self.opened = False
 
     def open(self):
@@ -36,9 +36,9 @@ class FakeSite:
 def test_a_khatian_is_found_by_english_names_and_the_jl_number():
     s = FakeSite()
     out = L.lookup(s, "Narayanganj", "Araihazar", "RS", "9", "5")
-    assert s.chosen == {L.DIVISION: "ঢাকা", L.DISTRICT: "নারায়ণগঞ্জ", L.UPAZILA: "আড়াইহাজার", L.SURVEY: "আর এস", L.MOUZA: "৯ - পাঁচরুখী"}
+    assert s.chosen == {L.DIVISION: "ঢাকা", L.DISTRICT: "নারায়ণগঞ্জ", L.UPAZILA: "আড়াইহাজার", L.SURVEY: "আর এস", L.MOUZA: "৯ - পাঁচরুখী"}
     assert s.typed == "৫", "the site's box gets Bangla digits"
-    assert out["found"] and out["first_owner"] == "বাংলাদেশ সরকার পক্ষে সড়ক ও জনপথ বিভাগ"
+    assert out["found"] and out["first_owner"] == "বাংলাদেশ সরকার পক্ষে সড়ক ও জনপথ বিভাগ"
     assert out["government"] is True
 
 
