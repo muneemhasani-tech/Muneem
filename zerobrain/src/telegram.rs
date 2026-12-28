@@ -390,6 +390,41 @@ impl Notifier for Telegram {
         Ok(())
     }
 
+    async fn send_photos(&self, files: &[std::path::PathBuf]) -> Result<()> {
+        if files.is_empty() || files.len() > 10 {
+            return Err(anyhow!("Telegram shows 1 to 10 pictures at a time"));
+        }
+        let mut parts: Vec<(String, String, Vec<u8>)> = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            let bytes = tokio::fs::read(f).await.map_err(|e| anyhow!("could not read {}: {e}", f.display()))?;
+            parts.push((format!("p{i}"), format!("{:02}.jpg", i + 1), bytes));
+        }
+        let chat = self.chat_id.to_string();
+        let boundary = crate::meetings::boundary();
+        let (method, body) = if parts.len() == 1 {
+            let (_, name, bytes) = &parts[0];
+            ("sendPhoto", multipart_files(&boundary, &[("chat_id", &chat)], &[("photo", name, bytes)]))
+        } else {
+            let media: Vec<Value> = parts.iter().map(|(field, _, _)| json!({"type": "photo", "media": format!("attach://{field}")})).collect();
+            let media = media_json(&media);
+            let files: Vec<(&str, &str, &[u8])> = parts.iter().map(|(f, n, b)| (f.as_str(), n.as_str(), b.as_slice())).collect();
+            ("sendMediaGroup", multipart_files(&boundary, &[("chat_id", &chat), ("media", &media)], &files))
+        };
+        let r = self
+            .http
+            .post(format!("{}/{method}", self.base))
+            .timeout(Duration::from_secs(120))
+            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| anyhow!("telegram picture send failed: {}", e.without_url()))?;
+        if !r.status().is_success() {
+            return Err(anyhow!("telegram picture send HTTP {}", r.status()));
+        }
+        Ok(())
+    }
+
     async fn download(&self, file_id: &str, dest: &std::path::Path) -> Result<u64> {
         let v: Value = self
             .http
@@ -426,6 +461,26 @@ impl Notifier for Telegram {
         std::fs::write(dest, &bytes)?;
         Ok(bytes.len() as u64)
     }
+}
+
+fn media_json(v: &[Value]) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}
+
+/// multipart/form-data with several JPEG files (Telegram's sendMediaGroup takes them as attach://<field>).
+pub fn multipart_files(boundary: &str, fields: &[(&str, &str)], files: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    let mut b: Vec<u8> = Vec::new();
+    for (k, v) in fields {
+        b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes());
+    }
+    for (field, name, bytes) in files {
+        let name = name.replace(['"', '\r', '\n'], "_");
+        b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
+        b.extend_from_slice(bytes);
+        b.extend_from_slice(b"\r\n");
+    }
+    b.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    b
 }
 
 #[cfg(test)]
@@ -565,5 +620,14 @@ mod tests {
             assert!(extract(&u, 42).unwrap().forwarded, "{k}");
             u["message"].as_object_mut().unwrap().remove(k);
         }
+    }
+
+    #[test]
+    fn pictures_go_as_one_multipart_body_with_each_file_named() {
+        let b = multipart_files("BND", &[("chat_id", "42"), ("media", "[]")], &[("p0", "01.jpg", b"\xff\xd8a"), ("p1", "02.jpg", b"\xff\xd8b")]);
+        let t = String::from_utf8_lossy(&b);
+        assert!(t.contains("name=\"p0\"; filename=\"01.jpg\"\r\nContent-Type: image/jpeg"));
+        assert!(t.contains("name=\"p1\"; filename=\"02.jpg\""));
+        assert!(t.ends_with("--BND--\r\n"));
     }
 }

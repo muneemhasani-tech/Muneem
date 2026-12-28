@@ -115,7 +115,10 @@ export const JOBS: Job[] = [
   // Posting starts from the video or photo itself (postwiz.ts): he sends it, then taps where, which words and when.
   // Each platform has its own button; a chip's value is the whole command it runs. Settings that make something go
   // out without his tap (auto replies, test mode off) ask "sure?" first.
-  { id: "post_new", label: "Post a video or photo", does: "How to post: send it here, then tap where and when", where: "cloud", command: "/post" },
+  { id: "post_new", label: "Post a video or photo", does: "How to post: send it here, then tap where and when", where: "cloud", command: "/post", next: ["design"] },
+  // statics and carousels (28 Dec 2026): the laptop writes the words and draws them in MRA's design, he looks at the
+  // pictures in Telegram, then "Use these" opens the same post buttons as a photo he sends (in Jobs; Social is full)
+  { id: "design", label: "Make a picture post", does: "A static or carousel in MRA's design from your idea; you approve before it posts", where: "laptop", command: "/skill mra-visual-posts make auto", prompt: "design" },
   { id: "captions", label: "Write captions", does: "Captions for each platform in MRA's voice", where: "cloud", command: "/captions", prompt: "captions" },
   { id: "queue", label: "Waiting posts", does: "Posts waiting for your OK or their time", where: "cloud", command: "/queue" },
   { id: "p_fb", label: "Facebook", does: "Facebook replies and posting", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "Facebook. Replies to comments and messages:", chips: [["Ask me first", "/ig fb on"], ["Off", "/ig fb off"], ["Is it connected?", "/queue check"]] }], next: ["auto_replies", "post_new"] },
@@ -168,7 +171,7 @@ export const JOBS: Job[] = [
 export const AREAS_HOME: Area[] = [
   { id: "day", symbol: "📅", label: "My day", intro: "Your day. Tap one.", groups: [{ title: "Calendar", jobs: ["today", "tomorrow", "week"] }, { title: "Reminders", jobs: ["reminders", "remind_new"] }, { title: "Brief", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
   { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "Money", jobs: ["cost", "emi", "invest", "yield", "rate", "fee"] }, { title: "Land", jobs: ["landcheck", "plot", "docs", "units"] }, { title: "Selling", jobs: ["listing", "visits", "place", "pins", "tour"] }] },
-  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "edit"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume"] }] },
+  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "edit", "design"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume"] }] },
   { id: "social", symbol: "📣", label: "Social", intro: "Social media. To post, just send me the video or photo. Or tap a platform.", groups: [{ title: "Posts", jobs: ["post_new", "captions", "queue"] }, { title: "Platforms", jobs: ["p_fb", "p_ig", "p_th", "p_yt", "p_tt", "p_wa", "p_all"] }, { title: "Replies", jobs: ["ig", "ig_leads", "auto_replies", "test_off"] }, { title: "More", jobs: ["posts"] }] },
   { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "Hiring", jobs: ["hire", "hire_new", "hire_digest"] }] },
   { id: "memory", symbol: "🧠", label: "Memory", intro: "What I remember. Tap one.", groups: [{ title: "Notes", jobs: ["find", "memory", "remember", "forget", "ventures", "tidy"] }, { title: "Learning", jobs: ["good", "bad", "fix", "learn", "learn_undo", "eval"] }] },

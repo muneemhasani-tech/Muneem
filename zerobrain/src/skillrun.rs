@@ -262,6 +262,20 @@ impl Daemon {
                         let id = self.delegate_in(&directive, &workspace).await?;
                         Ok(plain![self.queued_msg_pub(&id).await])
                     }
+                    visual::Out::Designs { files, text, keyboard } => {
+                        let text = match self.notifier.send_photos(&files).await {
+                            Ok(()) => text,
+                            Err(e) => format!("{text}\n\n(I couldn't show the pictures here: {e}. They are on the laptop in {}.)", files.first().and_then(|f| f.parent()).map(|p| p.display().to_string()).unwrap_or_default()),
+                        };
+                        Ok(vec![Reply { text, keyboard: Some(keyboard) }])
+                    }
+                    visual::Out::Upload { id, files, caption } => {
+                        let edge = self.cfg.edge.clone().ok_or_else(|| anyhow!("the cloud Worker is not set on this laptop (EDGE_URL and EDGE_KEY), so designs can't go to the post buttons"))?;
+                        let n = files.len();
+                        hand_to_post_buttons(&edge.url, &edge.key, &files, &caption).await?;
+                        let what = if n > 1 { format!("its {n} slides go as one carousel post") } else { "it goes as one picture post".to_string() };
+                        Ok(plain![format!("📣 Design {id} is ready to post: {what}. Tap where it goes in the message above, then the words and the time. Each post waits for your ✅ Approve before anything goes out.")])
+                    }
                 }
             }
             "claude" => {
@@ -352,4 +366,43 @@ impl Daemon {
             });
         }
     }
+}
+
+/// Sends each design to the Worker (it keeps them 14 days at most), then opens the post buttons with their keys.
+/// The Worker's key goes in a header, never in the address.
+async fn hand_to_post_buttons(url: &str, key: &str, files: &[PathBuf], caption: &str) -> Result<()> {
+    let http = reqwest::Client::new();
+    let mut keys = Vec::new();
+    for f in files {
+        let bytes = tokio::fs::read(f).await.map_err(|e| anyhow!("could not read {}: {e}", f.display()))?;
+        let r: serde_json::Value = http
+            .post(format!("{url}/edge/post/media"))
+            .header("x-edge-key", key)
+            .header("content-type", "image/jpeg")
+            .timeout(std::time::Duration::from_secs(60))
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| anyhow!("sending a design to the cloud failed: {}", e.without_url()))?
+            .json()
+            .await
+            .map_err(|_| anyhow!("the cloud gave no answer for a design (is the Worker up to date?)"))?;
+        let k = r["key"].as_str().filter(|_| r["ok"] == true).ok_or_else(|| anyhow!("the cloud would not keep a design: {}", r["description"].as_str().unwrap_or("no reason given")))?;
+        keys.push(k.to_string());
+    }
+    let r: serde_json::Value = http
+        .post(format!("{url}/edge/post/start"))
+        .header("x-edge-key", key)
+        .timeout(std::time::Duration::from_secs(30))
+        .json(&serde_json::json!({ "keys": keys, "text": caption }))
+        .send()
+        .await
+        .map_err(|e| anyhow!("opening the post buttons failed: {}", e.without_url()))?
+        .json()
+        .await
+        .map_err(|_| anyhow!("the cloud gave no answer when opening the post buttons"))?;
+    if r["ok"] != true {
+        return Err(anyhow!("the cloud could not open the post buttons: {}", r["description"].as_str().unwrap_or("no reason given")));
+    }
+    Ok(())
 }

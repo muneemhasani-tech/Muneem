@@ -131,6 +131,8 @@ async fn main() -> Result<()> {
                         format!("{verdict}: {}", m.replace('\n', " / ").chars().take(260).collect::<String>())
                     }
                     Ok(visual::Out::Review { .. }) => "review handed to Claude Code".to_string(),
+                    Ok(visual::Out::Designs { files, .. }) => format!("OK: {} pictures drawn", files.len()),
+                    Ok(visual::Out::Upload { files, .. }) => format!("OK: {} designs ready to hand over", files.len()),
                     Err(e) => format!("FAILED: {e}"),
                 };
                 println!("{} brief {kind} {d}: {calls} model calls, {:.0}s, {line}", skill.meta.name, t.elapsed().as_secs_f64());
