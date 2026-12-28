@@ -104,6 +104,12 @@ async fn main() -> Result<()> {
         let source = Arc::new(zerobrain::tools::email_read::ImapSource::new(i.clone()));
         tools.push(Arc::new(zerobrain::tools::email_read::EmailReadTool { source }));
     }
+    if let Some(b) = &cfg.browser_act {
+        let b = zerobrain::tools::browser_act::BrowserConfig { dir: cfg.data_dir.join("browser"), ..b.clone() };
+        let browser = zerobrain::tools::browser_act::Browser::new(b, cfg.secrets());
+        tools.push(Arc::new(zerobrain::tools::browser_act::BrowserOpenTool(browser.clone())));
+        tools.push(Arc::new(zerobrain::tools::browser_act::BrowserActTool(browser)));
+    }
     if !cfg.browser_domains.is_empty() {
         tools.push(Arc::new(zerobrain::tools::browser::BrowserReadTool::new(cfg.browser_domains.clone())));
     }

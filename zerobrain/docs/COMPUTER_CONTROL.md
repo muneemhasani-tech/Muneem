@@ -9,7 +9,8 @@ applications in my particular computer, like using the Instagram edits tool".
 |---|---|---|
 | Read a web page (`browser_read`) | live | allowlisted domains only, no clicks, no JavaScript, text marked untrusted |
 | Run a CLI-Anything program (`computer_run`) | live since 34c197b | only `cli-anything-*` in `~/cli-anything/bin`, refused before any card (0dd6e64), each run waits for /approve |
-| Click, type or fill forms in a browser | not built | `browser_act` slot reserved, approval tier |
+| Open and read pages in ZeroBrain's own browser (`browser_open`) | built, off until `BROWSER_ACT_DOMAINS` is set | allowlisted sites only; text marked untrusted |
+| Click or type in that browser (`browser_act`) | built, off until `BROWSER_ACT_DOMAINS` is set | every action waits for /approve |
 | Control a Windows desktop app | not possible | the bot runs headless in WSL; computer_run refuses every Windows launcher |
 
 ## Facts that shape the plan
@@ -34,11 +35,15 @@ applications in my particular computer, like using the Instagram edits tool".
 
 ### Phase 1: a separate browser for ZeroBrain (build now, off until the owner says yes)
 
-1. **The browser.** A headless Chromium inside WSL (Playwright's free build, on D:) with its own empty profile in
-   `~/zb/browser-profile`. It never sees the owner's Windows Chrome, cookies or passwords. Anything that needs a login
+1. **The browser.** A headless Chromium inside WSL (Playwright 1.66, Apache-2.0, in `~/zb-browser`, 480 MB on D:)
+   with its own empty profile in the bot's data folder (`browser/profile`). It never sees the owner's Windows Chrome, cookies or passwords. Anything that needs a login
    needs the owner to sign in to that profile himself, once.
-2. **One tool, `browser_act`, with fixed verbs:** `open <url>`, `look` (text plus a screenshot sent to Telegram),
-   `click <element>`, `type <element> <text>`, `back`, `close`. No JavaScript, file downloads or uploads.
+2. **Two tools with fixed verbs.**
+   - `browser_open`: `open <url>` or `look`. It returns the page text and numbered elements, with no screenshots yet.
+   - `browser_act`: 1 to 5 steps of `click <n>` or `type <n> <text>`, optionally pressing Enter after typing. Each
+     step names the words expected on the element, so a changed page is refused.
+   - No JavaScript from the model, no downloads, no uploads, and pop-ups are closed.
+   - Each call starts the browser, does one thing and closes it, so nothing keeps running between messages.
 3. **Guardrails, all enforced in code:**
    - `open` only on domains in `BROWSER_ACT_DOMAINS` (empty means the tool is off).
    - `open` and `look` are read-only and need no approval, but they mark the turn untrusted like `browser_read`.
@@ -46,8 +51,8 @@ applications in my particular computer, like using the Instagram edits tool".
      words to be typed.
    - Typing is refused into password, card number and one-time code fields, and on pages with a payment form.
    - Login, CAPTCHA, payment and "confirm purchase" pages make it stop and tell the owner; it never gets past them.
-   - At most 20 actions an hour; `/stop` closes the browser at once; the browser closes by itself after 10 idle
-     minutes.
+   - At most 20 browser starts an hour, a 60-second hard limit per call, and one call at a time.
+   - Any page or click that tries to go to a site off the list is blocked. That includes redirects.
    - It runs as the bot's user, but the profile folder holds nothing of the owner's, and secret paths are refused as
      everywhere else.
 4. **Pace, an honest drawback:** a page read makes the turn untrusted, so in one message ZeroBrain can read, then
@@ -68,6 +73,19 @@ applications in my particular computer, like using the Instagram edits tool".
 - `cli_help` returned third-party text without marking the turn. Now, after it runs, every tool except
   `computer_run` (which still waits for /approve) treats the turn as untrusted, so the text can't reach
   `memory_write` or `schedule_job`.
+
+## Measured on 2026-12-28 (helper run by hand, and 558/558 laptop tests)
+
+- example.com opened. A click on its link to iana.org was blocked as an off-list site.
+- Wikipedia: typing "Dhaka" into the search field and pressing Enter opened the Dhaka article.
+- Wikipedia's login page (on auth.wikimedia.org) was flagged as a login page. Its password field was marked, and
+  acting there was refused. Before wikimedia.org was allowed, the redirect itself was blocked.
+- A step whose expected words didn't match the element was refused.
+- Simulation with a stand-in browser and a scripted model:
+  - open runs at once;
+  - an action in the same turn is refused with no card;
+  - an off-list site never starts the browser;
+  - an action in a new message waits for /approve, its card shows the typed text, and it runs exactly once.
 
 ## Go-live gate
 

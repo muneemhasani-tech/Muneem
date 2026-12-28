@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""ZeroBrain's own browser (docs/COMPUTER_CONTROL.md). Called by src/tools/browser_act.rs, one action per run:
+start a headless Chromium on ZeroBrain's own empty profile, do one thing, print JSON, close. Nothing keeps running.
+
+It never touches the owner's Windows Chrome. Guards here repeat the Rust ones (defence in depth):
+- top-level pages only on the allowlisted domains; any other navigation is blocked
+- no downloads, no uploads, no JavaScript from the caller, pop-ups closed, dialogs dismissed
+- login, payment and CAPTCHA pages: report and stop, never act on them
+- never types into password, card, PIN or one-time-code fields; never clicks pay/buy/delete-type buttons
+- each step names the element number AND the words it expects on it; a changed page is refused
+
+Input: one JSON object as argv[1]. Env: ZB_BROWSER_PROFILE, ZB_BROWSER_STATE, ZB_BROWSER_DOMAINS (comma list).
+"""
+import json
+import os
+import re
+import sys
+from urllib.parse import urlparse
+
+MAX_ELEMENTS = 40
+MAX_TEXT = 3000
+MAX_STEPS = 5
+NAV_TIMEOUT_MS = 25000
+
+SENSITIVE_FIELD = re.compile(r"passw|card|cvv|cvc|otp|one.?time|\bpin\b|security.?code|routing|iban|account.?num|nid|ssn", re.I)
+MONEY_BUTTON = re.compile(r"\b(pay|buy|purchase|checkout|check out|place order|order now|subscribe|donate|send money|transfer|delete|remove account|close account)\b", re.I)
+PAYMENT_TEXT = re.compile(r"card number|cvv|cvc|expiry date|bkash pin|nagad pin|pay now|place order|checkout", re.I)
+CAPTCHA_SRC = re.compile(r"recaptcha|hcaptcha|turnstile|captcha", re.I)
+
+
+def out(obj):
+    print(json.dumps(obj, ensure_ascii=False))
+    sys.exit(0)
+
+
+def fail(msg):
+    out({"ok": False, "error": msg})
+
+
+def allowed(url, domains):
+    try:
+        u = urlparse(url)
+    except ValueError:
+        return False
+    if u.scheme != "https" or not u.hostname:
+        return False
+    h = u.hostname.lower().rstrip(".")
+    return any(h == d or h.endswith("." + d) for d in domains)
+
+
+ELEMENTS_JS = r"""
+() => {
+  const sel = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link]';
+  const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };
+  const label = e => {
+    let t = e.getAttribute('aria-label') || '';
+    if (!t && e.id) { const l = document.querySelector('label[for="' + CSS.escape(e.id) + '"]'); if (l) t = l.innerText; }
+    t = t || e.innerText || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || '';
+    if (!t && e.tagName === 'INPUT' && ['submit','button'].includes(e.type)) t = e.value || '';
+    return t.replace(/\s+/g, ' ').trim().slice(0, 60);
+  };
+  const kind = e => e.tagName === 'A' || e.getAttribute('role') === 'link' ? 'link'
+    : e.tagName === 'INPUT' ? (['submit','button','checkbox','radio'].includes(e.type) ? e.type : 'field')
+    : e.tagName === 'TEXTAREA' ? 'field' : e.tagName === 'SELECT' ? 'choice' : 'button';
+  const meta = e => [e.type || '', e.getAttribute('autocomplete') || '', e.getAttribute('name') || '', e.id || ''].join(' ');
+  return [...document.querySelectorAll(sel)].filter(vis).slice(0, 200).map((e, i) => {
+    e.setAttribute('data-zb-el', String(i + 1));
+    return { n: i + 1, kind: kind(e), label: label(e), meta: meta(e) };
+  });
+}
+"""
+
+
+def page_flags(page, elements):
+    flags = []
+    metas = " ".join(e["meta"] for e in elements).lower()
+    if "password" in metas:
+        flags.append("login")
+    try:
+        body = page.inner_text("body", timeout=3000)[:20000]
+    except Exception:
+        body = ""
+    if "cc-" in metas or PAYMENT_TEXT.search(body):
+        flags.append("payment")
+    frames = " ".join(f.url for f in page.frames)
+    if CAPTCHA_SRC.search(frames) or re.search(r"\bcaptcha\b|verify you are human|are you a robot", body, re.I):
+        flags.append("captcha")
+    return flags, body
+
+
+def describe(page):
+    els = page.evaluate(ELEMENTS_JS)
+    flags, body = page_flags(page, els)
+    shown = []
+    for e in els[:MAX_ELEMENTS]:
+        sensitive = e["kind"] == "field" and (SENSITIVE_FIELD.search(e["meta"]) or SENSITIVE_FIELD.search(e["label"]))
+        shown.append({"n": e["n"], "kind": e["kind"], "label": e["label"], **({"sensitive": True} if sensitive else {})})
+    return {
+        "ok": True,
+        "url": page.url,
+        "title": page.title()[:120],
+        "stop": flags,
+        "text": re.sub(r"\n{3,}", "\n\n", body)[:MAX_TEXT],
+        "elements": shown,
+        "more_elements": max(0, len(els) - MAX_ELEMENTS),
+    }
+
+
+def check_step(page, step):
+    n = step.get("el")
+    expect = (step.get("expect") or "").strip().lower()
+    if not isinstance(n, int) or n < 1:
+        fail("each step needs el (an element number from the last look)")
+    if not expect:
+        fail("each step needs expect (words on that element), so a changed page is caught")
+    loc = page.locator(f'[data-zb-el="{n}"]')
+    if loc.count() != 1:
+        fail(f"element {n} is not on the page any more; look again")
+    info = loc.evaluate(
+        "e => ({label: (e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || e.value || '').replace(/\\s+/g,' ').trim(),"
+        " meta: [e.type || '', e.getAttribute('autocomplete') || '', e.getAttribute('name') || '', e.id || ''].join(' '), tag: e.tagName})"
+    )
+    if expect not in info["label"].lower():
+        fail(f"element {n} now says '{info['label'][:60]}', not '{expect}'; the page changed, look again")
+    if step.get("do") == "type":
+        if info["tag"] not in ("INPUT", "TEXTAREA") or SENSITIVE_FIELD.search(info["meta"]) or SENSITIVE_FIELD.search(info["label"]):
+            fail(f"element {n} is not a plain text field, or it asks for a password, card, PIN or code; I never type there")
+        if not isinstance(step.get("text"), str) or len(step["text"]) > 500:
+            fail("type needs text (at most 500 characters)")
+    elif step.get("do") == "click":
+        if MONEY_BUTTON.search(info["label"]):
+            fail(f"element {n} ('{info['label'][:40]}') looks like a payment, purchase or delete button; the owner does that himself")
+    else:
+        fail("do must be click or type")
+    return loc
+
+
+def main():
+    if len(sys.argv) != 2:
+        fail("usage: browser_helper.py '<json>'")
+    try:
+        req = json.loads(sys.argv[1])
+    except json.JSONDecodeError:
+        fail("input is not JSON")
+    domains = [d.strip().lower().lstrip(".") for d in os.environ.get("ZB_BROWSER_DOMAINS", "").split(",") if d.strip()]
+    profile, state_file = os.environ.get("ZB_BROWSER_PROFILE"), os.environ.get("ZB_BROWSER_STATE")
+    if not domains or not profile or not state_file:
+        fail("the browser is not set up (no allowed domains)")
+    try:
+        state = json.load(open(state_file))
+    except (OSError, ValueError):
+        state = {}
+    op = req.get("op")
+    if op == "open":
+        url = req.get("url", "")
+        if not allowed(url, domains):
+            fail(f"only these sites are allowed: {', '.join(domains)}")
+    elif op in ("look", "act"):
+        url = state.get("url")
+        if not url:
+            fail("no page is open; open one first")
+        if op == "act":
+            if req.get("url") != url:
+                fail(f"the open page is {url}, not {req.get('url')}; look again")
+            steps = req.get("steps")
+            if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+                fail(f"act needs 1 to {MAX_STEPS} steps")
+    else:
+        fail("op must be open, look or act")
+
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(
+            profile, headless=True, accept_downloads=False, java_script_enabled=True,
+            viewport={"width": 1280, "height": 900}, locale="en-US", service_workers="block",
+        )
+        try:
+            blocked = []
+
+            def guard(route, request):
+                if request.is_navigation_request() and request.frame == request.frame.page.main_frame and not allowed(request.url, domains):
+                    blocked.append(request.url)
+                    return route.abort()
+                return route.continue_()
+
+            ctx.route("**/*", guard)
+            ctx.on("page", lambda pg: pg.close() if len(ctx.pages) > 1 else None)  # no pop-ups
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.on("dialog", lambda d: d.dismiss())
+            page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
+            page.wait_for_timeout(1200)
+            if op == "act":
+                d0 = describe(page)
+                if d0["stop"]:
+                    fail(f"this page is a {' / '.join(d0['stop'])} page; I stop here and the owner does it himself")
+                locs = [(s, check_step(page, s)) for s in steps]  # check every step before doing any
+                for i, (s, loc) in enumerate(locs, 1):
+                    try:
+                        if s["do"] == "type":
+                            loc.fill(s["text"], timeout=5000)
+                            if s.get("enter") is True:  # submit the field, as a person pressing Enter
+                                loc.press("Enter", timeout=5000, no_wait_after=True)
+                                page.wait_for_timeout(2500)
+                        else:
+                            loc.click(timeout=5000, no_wait_after=True)
+                            page.wait_for_timeout(2000)
+                    except Exception as e:
+                        done = f"steps 1-{i - 1} were done; " if i > 1 else "nothing was done; "
+                        fail(f"step {i} failed ({type(e).__name__}); {done}look again")
+                    if blocked:
+                        fail(f"step {i} tried to open {blocked[0][:120]}, which is not an allowed site; it was blocked and nothing more was done")
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=10000)
+                except Exception:
+                    pass  # a slow page is still described as it is now
+            if not allowed(page.url, domains):
+                fail(f"the page tried to go to {page.url[:120]}, which is not allowed; nothing more done")
+            res = describe(page)
+            json.dump({"url": page.url}, open(state_file, "w"))
+            out(res)
+        finally:
+            ctx.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:  # a crash is reported, never a half-done action claimed
+        fail(f"browser error: {type(e).__name__}: {str(e)[:200]}")

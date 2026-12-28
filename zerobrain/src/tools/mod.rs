@@ -1,4 +1,5 @@
 pub mod browser;
+pub mod browser_act;
 pub mod cli_help;
 pub mod computer;
 pub mod email;

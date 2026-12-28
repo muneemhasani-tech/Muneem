@@ -45,6 +45,8 @@ pub struct Config {
     pub computer_run: Option<ComputerRunConfig>,
     /// Domains `browser_read` may fetch (exact or subdomain). Empty = the tool is not installed.
     pub browser_domains: Vec<String>,
+    /// ZeroBrain's own browser (`browser_open` / `browser_act`); `None` unless BROWSER_ACT_DOMAINS lists sites.
+    pub browser_act: Option<crate::tools::browser_act::BrowserConfig>,
     /// `notebook_ask` settings (NOTEBOOKLM_BIN and friends); `None` = the tool is not installed.
     pub notebooklm: Option<crate::tools::notebook::NotebookConfig>,
     /// Where skill folders live (default `<data dir>/skills`).
@@ -232,6 +234,29 @@ impl Config {
             .map(|d| d.trim().trim_start_matches('.').to_lowercase())
             .filter(|d| !d.is_empty())
             .collect();
+        let browser_act = {
+            let domains: Vec<String> = opt("BROWSER_ACT_DOMAINS", "")
+                .split(',')
+                .map(|d| d.trim().trim_start_matches('.').trim_end_matches('.').to_lowercase())
+                .filter(|d| !d.is_empty())
+                .collect();
+            if domains.is_empty() {
+                None
+            } else {
+                if domains.iter().any(|d| !d.contains('.') || d.contains('/') || d.contains('*')) {
+                    return Err(anyhow!("BROWSER_ACT_DOMAINS takes site names like example.com (no wildcards, paths or bare suffixes)"));
+                }
+                let home = std::env::var("HOME").unwrap_or_else(|_| "/root".into());
+                Some(crate::tools::browser_act::BrowserConfig {
+                    domains,
+                    python: PathBuf::from(opt("BROWSER_ACT_PYTHON", &format!("{home}/zb-browser/bin/python"))),
+                    helper: PathBuf::from(opt("BROWSER_ACT_HELPER", concat!(env!("CARGO_MANIFEST_DIR"), "/deploy/browser_helper.py"))),
+                    dir: PathBuf::new(), // set below, under the data dir
+                    browsers: Some(PathBuf::from(opt("BROWSER_ACT_BROWSERS", &format!("{home}/zb-browser/browsers")))),
+                    max_per_hour: num("BROWSER_ACT_MAX_PER_HOUR", "20")? as usize,
+                })
+            }
+        };
         let edge = match (v.get("EDGE_URL").filter(|s| !s.trim().is_empty()), v.get("EDGE_KEY").filter(|s| !s.trim().is_empty())) {
             (None, None) => None,
             (Some(url), Some(key)) => {
@@ -310,6 +335,7 @@ impl Config {
             imap,
             computer_run,
             browser_domains,
+            browser_act,
             notebooklm,
             edge,
             shared_memory,
@@ -690,6 +716,16 @@ mod tests {
         let c = Config::from_map(&m).unwrap();
         assert_eq!(c.email.as_ref().unwrap().port, 587);
         assert_eq!(c.browser_domains, vec!["example.com", "docs.rs"]);
+        assert!(c.browser_act.is_none(), "ZeroBrain's own browser is off unless BROWSER_ACT_DOMAINS is set");
+        m.insert("BROWSER_ACT_DOMAINS".into(), " Bikroy.com, .mrarealestatebd.com ".into());
+        let b = Config::from_map(&m).unwrap().browser_act.unwrap();
+        assert_eq!(b.domains, vec!["bikroy.com", "mrarealestatebd.com"]);
+        assert_eq!(b.max_per_hour, 20);
+        for bad in ["com", "*.example.com", "example.com/path"] {
+            m.insert("BROWSER_ACT_DOMAINS".into(), bad.into());
+            assert!(Config::from_map(&m).is_err(), "{bad}");
+        }
+        m.remove("BROWSER_ACT_DOMAINS");
         assert!(c.secrets().contains(&"app-password-123".to_string()));
         assert!(c.imap.is_none());
         m.insert("IMAP_HOST".into(), "imap.x.co".into());
