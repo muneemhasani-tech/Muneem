@@ -91,3 +91,35 @@ def test_form_that_never_opens_stops_with_a_clear_message(browser):
     browser.page.evaluate("document.getElementById('more').onclick = () => {}")
     with pytest.raises(L.Stop):
         browser.search_dag("১৯০৬৩")
+
+
+PREVIEW = """<!doctype html><html><body style="margin:0">
+<div id="hdr" style="position:fixed;top:0;left:0;right:0;height:70px;background:#fff;z-index:10">header</div>
+<div style="height:2000px">
+<div id="col" style="margin-top:120px"><div class="tableHeading">{khatians}</div><ul><li>১৯৩৪৫ - ক</li></ul></div>
+<div id="card" style="display:none">
+  <div class="row"><div class="arrow" style="display:inline-block;margin-top:40px"><svg viewBox="0 0 24 24" width="24" height="24"><path d="m4 12 1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8z"></path></svg></div></div>
+  <div class="paper"><div class="box">
+    <div>খতিয়ান নং - ১৯৩৪৫</div>
+    <div><p>মৌজা</p><p>:</p><p>৭ - বড় কাঠালদিয়া</p></div>
+    <div><p>দাগ নং</p><p>:</p><p>১৯০৬৩</p></div>
+    <button>{cart}</button><button>{fix}</button>
+  </div></div>
+</div></div>
+<script>
+window.pressed = [];
+document.querySelector("#col li").ondblclick = () => {{ document.getElementById("col").style.display = "none";
+  document.getElementById("card").style.display = ""; window.scrollTo(0, 60); }};
+document.querySelector(".arrow").onclick = () => {{ document.getElementById("card").style.display = "none";
+  document.getElementById("col").style.display = ""; }};
+document.querySelectorAll("button").forEach(b => b.onclick = () => window.pressed.push(b.textContent));
+</script></body></html>"""
+
+
+def test_preview_closes_when_the_back_arrow_sits_a_level_higher_under_the_header(browser):
+    """29 Dec 2026: the back arrow moved one level up and sits under the sticky header; the old code found nothing."""
+    browser.page.set_content(PREVIEW.format(khatians=ONE(L.KHATIANS), cart=L.NEVER_PRESS[0], fix=L.NEVER_PRESS[1]))
+    fields = browser.preview("১৯৩৪৫")
+    assert fields["খতিয়ান নং"] == "১৯৩৪৫" and fields["দাগ নং"] == "১৯০৬৩"
+    assert browser.page.locator("#col").is_visible()          # back on the khatian list
+    assert browser.page.evaluate("window.pressed") == []      # the cart and correction buttons were never pressed

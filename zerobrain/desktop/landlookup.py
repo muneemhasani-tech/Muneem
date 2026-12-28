@@ -588,9 +588,29 @@ class Browser:
             parts = [p.strip() for p in line.locator("xpath=./*").all_inner_texts()]
             if len(parts) == 3 and parts[1] == ":":
                 fields[parts[0]] = parts[2] or (line.locator("xpath=./*[3]").get_attribute("title") or "")
-        self._press(box.locator("xpath=preceding-sibling::*[1]").first)  # the back arrow
-        time.sleep(0.8)
+        self._close_preview(head)
         return fields
+
+    def _close_preview(self, head):
+        """Press the preview's back arrow: the icon just before the preview card. DLRMS moves it between layouts (on
+        29 Dec 2026 it sat one level higher than before), so take the nearest ancestor's previous sibling that holds an
+        icon and no text. A text button (the cart or correction buttons) is never pressed here."""
+        arrow = head.locator("xpath=ancestor::*[preceding-sibling::*[1][.//*[local-name()='svg'] and "
+                             "normalize-space(string(.))='']][1]/preceding-sibling::*[1]").first
+        if not arrow.count():
+            raise Stop("Could not find the preview's back arrow on DLRMS.")
+        icon = arrow.locator("xpath=.//*[local-name()='svg']/..").first  # the round icon, not the wide row around it
+        self._press(icon)
+        try:
+            head.wait_for(state="hidden", timeout=5000)
+        except Exception:
+            # the site's sticky header can cover the icon; send the same single click to the icon directly
+            icon.dispatch_event("click")
+            try:
+                head.wait_for(state="hidden", timeout=8000)
+            except Exception:
+                raise Stop("DLRMS's preview did not close.")
+        time.sleep(0.8)
 
 
 def main(argv=None, make_browser=None):
