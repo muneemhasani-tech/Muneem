@@ -40,3 +40,17 @@ The designs use real pictures from MRA's own library, kept on the laptop in `<sk
 - **Pinterest:** style reference only. Pinterest pictures belong to other people and are never stored, posted or redrawn.
 - **How a picture is picked:** each page's copy has a few "picture" words; the library photo whose words match best goes on that page, his own photos first, least used first, never the same photo twice in one post. If nothing matches, the page stays text only.
 - **Looks (from his saved pins):** a cover with a photo becomes a full-bleed photo poster with a warm film grade and navy shade under the words; a slide with a photo gets a tilted cream photo card with one gold circle (bright daytime photos become halftone dots); every page has a faint navy fabric texture and carousel page numbers 01 02 03 with NEXT.
+
+## The look (from MRA's posted carousels, Dec 28)
+
+Taken from the three carousels in the "MRA carousels" Drive folder (June 2026). ZeroBrain draws this look by default; `ZB_DESIGN_STYLE=classic` keeps the older navy pages.
+
+- **Every page is a real Dhaka photo** (dusk or night buildings, aerial city), darkened toward the bottom into near-black. With no photo, a dark dusk page.
+- **Top row:** MRA REAL ESTATE on the left, the logo in the middle, REAL ESTATE AGENCY on the right, small.
+- **Headline:** a big, light serif (Newsreader), white, low on the page, 2 to 4 lines. The key words are pale yellow italics.
+- **Text under it:** short uppercase lines with wide letter spacing (Work Sans). A list uses ring bullets.
+- **Slides:** a big yellow italic number (01, 02, 03) on the left, and progress dots with a long arrow on the right. The cover says SCROLL TO FIND OUT MORE! with an outlined arrow button.
+- **Slide count:** a hook, 3 to 6 points, and an end page (5 to 8 in all).
+- **Hooks that were posted:** "3 mistakes to avoid before buying a flat in Dhaka", "Here's why Gulshan never loses", "Banani is not for every investor. Are you the right one?"
+- **End page:** the logo large on a navy band, one line in serif capitals, MRA's handles (@mra.realestate on Instagram and TikTok, @mradhaka on Facebook, @MRARealEstate on YouTube), and a yellow ask such as "Comment GULSHAN and we will send you a full rental breakdown".
+- **Changes from the older rules:** navy now appears on the end page, not every page; pale yellow replaces gold for the key words; the website and email line is on statics and the end page only. Still never a phone number, a client name or a realistic face.
