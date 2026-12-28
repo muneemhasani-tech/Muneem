@@ -52,7 +52,7 @@ export function landcheckCommand(arg: string, acquired: AcqList | null = null): 
       "",
       "A khatian copy with a QR code costs Tk 120 on the same site. The search is free.",
       "",
-      "Or let your laptop do step 1: /landlook Narayanganj Araihazar RS mouza 9 khatian 5 (district, upazila, survey, mouza, khatian).",
+      "Or let your laptop do step 1: /landlook Narayanganj Araihazar RS mouza 9 khatian 5, or by dag: /landlook United City mutation mouza Boro Kathaldia dag 19064.",
     ].join("\n"),
   };
 }
