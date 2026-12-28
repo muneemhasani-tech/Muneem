@@ -35,6 +35,40 @@ pub fn asks_to_run(text: &str) -> bool {
 }
 
 /// The reply reads like program output ("exit code 0", "ran CAP-").
+pub const NO_CARD: &str = "(Correction: no approval card was made in this reply, so nothing is waiting for your approval. Send the request again if you want it done.)";
+
+/// CAP ids written in `line` (`CAP-` followed by digits).
+fn cap_ids(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let b = line.as_bytes();
+    let mut i = 0;
+    while let Some(k) = line[i..].find("CAP-") {
+        let start = i + k + 4;
+        let end = start + b[start..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if end > start {
+            out.push(format!("CAP-{}", &line[start..end]));
+        }
+        i = start;
+    }
+    out
+}
+
+/// The model may copy the look of an earlier approval card into its own words. Only cards the broker really made
+/// (`real` ids, appended after this) may show: any line naming another CAP id, or imitating a card, is removed.
+/// Returns the cleaned text and whether anything was removed.
+pub fn strip_fake_cards(answer: &str, real: &[String]) -> (String, bool) {
+    let mut removed = false;
+    let kept: Vec<&str> = answer
+        .lines()
+        .filter(|l| {
+            let fake = l.contains("needs your approval:") || l.contains("/approve ") || l.contains("/deny ") || cap_ids(l).iter().any(|id| !real.contains(id));
+            removed |= fake;
+            !fake
+        })
+        .collect();
+    (kept.join("\n").trim().to_string(), removed)
+}
+
 pub fn claims_run(answer: &str) -> bool {
     let a = answer.to_lowercase();
     a.contains("exit code") || a.contains("ran cap-") || a.contains("command output")
@@ -432,6 +466,25 @@ pub fn summarize_findings(found: &[(String, String)]) -> Option<String> {
 }
 
 // ---------------------------------------------------------------- claims that did not happen
+
+#[cfg(test)]
+mod fake_card_tests {
+    use super::*;
+
+    #[test]
+    fn a_copied_card_is_removed_and_a_real_one_stays_mentioned() {
+        let fake = "Approve CAP-5 to click the Services link.\n⏳ needs your approval: browser_act {}\n/approve CAP-5 | /deny CAP-5";
+        let (t, gone) = strip_fake_cards(fake, &[]);
+        assert!(gone && !t.contains("CAP-5") && !t.contains("/approve"), "{t}");
+        let (t, gone) = strip_fake_cards("Waiting for you to approve CAP-7.", &["CAP-7".to_string()]);
+        assert!(!gone && t.contains("CAP-7"));
+        let (t, gone) = strip_fake_cards("Done. CAP-12 ran earlier.", &[]);
+        assert!(gone && t.is_empty(), "{t}");
+        let (t, gone) = strip_fake_cards("Bashundhara flats start near 1 crore.", &[]);
+        assert!(!gone && t.contains("1 crore"));
+        assert_eq!(cap_ids("CAP-1, CAP-23 and CAP-x"), vec!["CAP-1", "CAP-23"]);
+    }
+}
 
 /// A reply that says it saved something to memory ("I've saved that", "I'll remember"). Narrow on purpose:
 /// "I don't remember" or "do you want me to remember it?" are not claims.

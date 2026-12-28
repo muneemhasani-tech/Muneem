@@ -268,6 +268,15 @@ impl Agent {
         let program_asked = std::sync::atomic::AtomicBool::new(false);
         let finish = |answer: String, approvals: &[String], memory_saved: bool, cut: bool| -> String {
             let mut answer = redact(answer.trim(), &self.secrets);
+            // only the broker's own cards may show: a copied card would get buttons that approve nothing
+            let real: Vec<String> = approvals.iter().filter_map(|a| a.rsplit("/deny ").next().map(|x| x.trim().to_string())).collect();
+            let (clean, faked) = g::strip_fake_cards(&answer, &real);
+            if faked {
+                answer = clean;
+                if real.is_empty() {
+                    answer.push_str(&format!("{}{}", if answer.is_empty() { "" } else { "\n\n" }, g::NO_CARD));
+                }
+            }
             if can_run && !program_asked.load(std::sync::atomic::Ordering::Relaxed) && (g::asks_to_run(user_text) || g::claims_run(&answer)) {
                 answer.push_str(&format!("\n\n{}", g::NOTHING_RAN));
             }
@@ -811,6 +820,15 @@ pub mod tests {
         let a = Agent::new(ScriptedLlm::new(vec![tool_call("computer_run", r#"{"argv":["cli-anything-mermaid","--help"]}"#), Message::new("assistant", "Waiting.")]), tool(), vec![]);
         assert!(a.respond("run cli-anything-mermaid --help", "").await.unwrap().contains("/approve CAP-1"));
         assert_eq!(a.broker().pending_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_copied_approval_card_never_gets_shown() {
+        let fake = "Approve CAP-5 to click the Services link.\n⏳ needs your approval: browser_act {}\n/approve CAP-5 | /deny CAP-5";
+        let a = Agent::new(ScriptedLlm::new(vec![Message::new("assistant", fake)]), vec![], vec![]);
+        let out = a.respond("Now click the Services link on that page.", "").await.unwrap();
+        assert!(!out.contains("CAP-5") && !out.contains("/approve"), "{out}");
+        assert!(out.contains(crate::agent_guard::NO_CARD), "{out}");
     }
 
     #[tokio::test]
