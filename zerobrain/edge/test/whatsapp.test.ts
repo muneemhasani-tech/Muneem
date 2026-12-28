@@ -155,7 +155,10 @@ describe("off by default", () => {
     await igTick(deps());
     expect(calls).toHaveLength(0);
     expect(sent).toEqual([]);
-    expect((await igCommand(deps(), "")).text).toContain("WhatsApp: ⏸ off (/ig wa on turns it on).");
+    const st = await igCommand(deps(), "");
+    expect(st.text).toContain("WhatsApp: ⏸ off.");
+    expect(st.text).not.toContain("/ig wa on"); // a button turns it on, nothing to type
+    expect(JSON.stringify(st.markup)).toContain("c:/ig wa on");
   });
   it("without the secrets, /ig wa on says what to set, in one line", async () => {
     expect((await igCommand(deps({ WA_TOKEN: "" }), "wa on")).text).toBe(WA_SETUP);

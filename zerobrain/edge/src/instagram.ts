@@ -18,7 +18,7 @@
 import { VOICE_REPLY } from "./voice";
 import type { Answer, Kind, Msg } from "./engines";
 import { setVerdictRow } from "./engines";
-import { cmdBtn, kb, type Markup } from "./buttons";
+import { cmdBtn, kb, promptBtn, type Btn, type Markup } from "./buttons";
 import { fmtDay, fmtTime, localDateKey, localParts } from "./extras";
 
 export const GRAPH_VERSION = "v25.0";
@@ -441,6 +441,16 @@ export function parseIgCommand(arg: string): IgCmd {
     case "rules":
     case "keywords":
       return { op: "rules" };
+    case "key": {
+      // his reply to "Add a keyword": "PRICE: Here is our price list https://...", the word first, then a colon
+      const i = rest.indexOf(":");
+      const kw = (i > 0 ? rest.slice(0, i) : "").trim();
+      let reply = (i > 0 ? rest.slice(i + 1) : "").trim();
+      const link = reply.match(/\s(https:\/\/\S+)$/)?.[1] ?? null;
+      if (link) reply = reply.slice(0, -link.length).trim();
+      if (!kw || !reply || /\s/.test(kw) || [...kw].length > 40) return { op: "usage", msg: "Put one word first, then a colon, then the reply. For example: PRICE: Here is our price list for Bashundhara" };
+      return { op: "add", keyword: kw.toUpperCase(), reply, link };
+    }
     case "add": {
       const [kw, reply, link] = rest.split("|").map((s) => s.trim());
       if (!kw || !reply) return { op: "usage", msg: "Write it like: /ig add PRICE | Here is the price list | https://example.com/prices" };
@@ -1066,6 +1076,7 @@ const leadLine = (l: Lead, off: number) => {
 const RULES_BTN = cmdBtn("📋 Rules", "/ig rules");
 const LEADS_BTN = cmdBtn("🟢 Leads", "/ig leads");
 const DRAFTS_BTN = cmdBtn("✍️ Drafts", "/ig drafts");
+const ADD_KEY_BTN = promptBtn("➕ Add a keyword", "igkey");
 
 /** /ig facebook on|off|ask|auto, /ig pause, /ig resume: the channel switches and the stop switch. */
 async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
@@ -1101,8 +1112,8 @@ async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
       ? `⏸ ${name} replies are off. Nothing is read or sent there.`
       : want === "ask"
         ? `🟢 ${name} replies are on, in ask mode: every reply, keyword ones too, comes to you as a draft, and nothing is sent until you tap Send. Only messages from now on are answered.`
-        : `🟢 ${name} keyword replies now go out by themselves, with exactly the words you wrote for each keyword. Questions without a keyword still wait for your Send. /ig ${PFX[ch]} ask puts every reply back behind your Send tap.`;
-  return { text, markup: kb([[cmdBtn("📋 Status", "/ig")]]) };
+        : `🟢 ${name} keyword replies now go out by themselves, with exactly the words you wrote for each keyword. Questions without a keyword still wait for your Send.`;
+  return { text, markup: kb([[cmdBtn("📋 Status", "/ig")], ...(want === "auto" ? [[cmdBtn("✋ Ask me first again", `/ig ${PFX[ch]} ask`)]] : [])]) };
 }
 
 /** Before Facebook replies go on: can this key read the Page's messages and comments? null when it can. */
@@ -1112,9 +1123,12 @@ async function fbProbe(d: IgDeps): Promise<string | null> {
     g = await client(d, "facebook", new Budget(2));
     if (!g) return FB_SETUP;
     const conv = await g.get(`/${g.ig}/conversations`, { platform: "messenger", fields: "updated_time", limit: "1" });
-    if (!conv.ok) return `Facebook refused to show your Page's messages (${conv.err?.message ?? "no answer"}). Make a new Page key that includes pages_messaging and pages_read_user_content, store it, and try again.`;
+    // the permission names are for whoever fixes the key, so they go to the log, not to his chat
+    if (!conv.ok) console.log("fb probe: messages refused; the Page key needs pages_messaging and pages_read_user_content");
+    if (!conv.ok) return `Facebook did not let ZeroBrain read your Page's messages (${conv.err?.message ?? "no answer"}). Nothing was turned on. The Facebook connection needs fixing on the laptop side first.`;
     const com = await g.get(`/${g.ig}/posts`, { fields: "comments.limit(1){id,created_time,can_reply_privately}", limit: "1" });
-    if (!com.ok) return `Facebook refused to show comments on your posts (${com.err?.message ?? "no answer"}). The Page key needs pages_read_user_content.`;
+    if (!com.ok) console.log("fb probe: comments refused; the Page key needs pages_read_user_content");
+    if (!com.ok) return `Facebook did not let ZeroBrain read comments on your posts (${com.err?.message ?? "no answer"}). Nothing was turned on. The Facebook connection needs fixing on the laptop side first.`;
     return null;
   } catch {
     return "Facebook refused the key or asked me to slow down. Try again in a few minutes.";
@@ -1127,7 +1141,7 @@ async function waProbe(d: IgDeps): Promise<string | null> {
     const g = await client(d, "whatsapp", new Budget(1));
     if (!g) return WA_SETUP;
     const r = await g.get(`/${g.ig}`, { fields: "display_phone_number,verified_name" });
-    if (!r.ok) return `WhatsApp refused to show your business number (${r.err?.message ?? "no answer"}). Check WA_PHONE_NUMBER_ID, and that the key has whatsapp_business_messaging.`;
+    if (!r.ok) return `WhatsApp did not accept ZeroBrain's connection to your business number (${r.err?.message ?? "no answer"}). Nothing was turned on. The WhatsApp connection needs fixing on the laptop side first.`;
     return null;
   } catch {
     return "WhatsApp refused the key or asked me to slow down. Try again in a few minutes.";
@@ -1153,12 +1167,12 @@ export async function igCommand(d: IgDeps, arg: string, edited = false): Promise
       return igStatus(d);
     case "rules": {
       const rules = (await d.DB.prepare("SELECT * FROM ig_rules ORDER BY active DESC, keyword").all<Rule>()).results;
-      if (!rules.length) return { text: `No keywords yet. ${IG_USAGE.split("\n")[3]}` };
+      if (!rules.length) return { text: "No keywords yet. A keyword is a word people send, like PRICE, that gets your reply.", markup: kb([[ADD_KEY_BTN]]) };
       const text = ["📋 Your keywords (a comment or message with one gets your reply once, on every channel that is on):", ...rules.map((r) => `${r.active ? "🟢" : "⏸"} ${r.keyword} (${r.hits} sent): ${r.reply.slice(0, 80)}${r.link ? ` ${r.link}` : ""}`)].join("\n");
       const btns = rules.slice(0, 10).map((r) => cmdBtn(`${r.active ? "⏸" : "▶️"} ${r.keyword.slice(0, 20)}`, `/ig ${r.active ? "off" : "on"} ${r.keyword}`));
       const rows = [];
       for (let i = 0; i < btns.length; i += 2) rows.push(btns.slice(i, i + 2));
-      return { text, markup: kb(rows) };
+      return { text, markup: kb([...rows, [ADD_KEY_BTN]]) };
     }
     case "add": {
       const disclosure = d.env.IG_DISCLOSURE?.trim() || DEFAULT_DISCLOSURE;
@@ -1212,6 +1226,7 @@ async function igStatus(d: IgDeps): Promise<Out> {
   const week = await n("SELECT COUNT(*) AS n FROM ig_leads WHERE at > ?", d.now() - 7 * DAY);
   const drafts = await n("SELECT COUNT(*) AS n FROM ig_drafts WHERE state = 'wait'");
   const lines = ["💬 Replies (comments and messages, laptop on or off):"];
+  const turnOn: Btn[] = [];
   for (const ch of CHANNELS) {
     if (!chReady(ch, d.env)) {
       lines.push(`⚪ ${CH_NAME[ch]}: not connected.`);
@@ -1220,14 +1235,15 @@ async function igStatus(d: IgDeps): Promise<Out> {
     const mode = await modeOf(d.DB, ch);
     const polled = await kvNum(d.DB, `${PFX[ch]}_polled`);
     const until = await kvNum(d.DB, `${PFX[ch]}_backoff_until`);
-    const how = mode === "off" ? `⏸ off (/ig ${PFX[ch]} on turns it on)` : mode === "ask" ? "🟢 on, every reply waits for your Send" : "🟢 on, keyword replies go by themselves";
+    const how = mode === "off" ? "⏸ off" : mode === "ask" ? "🟢 on, every reply waits for your Send" : "🟢 on, keyword replies go by themselves";
+    if (mode === "off") turnOn.push(cmdBtn(`🟢 Turn on ${CH_NAME[ch]}`, `/ig ${PFX[ch]} on`));
     lines.push(`${CH_NAME[ch]}: ${how}.${mode !== "off" && polled ? ` Last check ${fmtTime(polled, d.off)}.` : ""}${until > d.now() ? ` Pausing until ${fmtTime(until, d.off)}: ${CH_NAME[ch]} asked me to slow down.` : ""}`);
   }
   if (waReady(d.env)) lines.push(`WhatsApp free replies this month: ${await waSentThisMonth(d.DB, d.now(), d.off)} of ${WA_FREE_PER_MONTH} (ZeroBrain never sends a paid one).`);
   if (await outboundPaused(d.DB)) lines.push(PAUSED_TEXT);
   lines.push(`Keywords on: ${rules}. Leads: ${today} in the last day, ${week} this week. Drafts waiting: ${drafts}.`);
-  if (!rules) lines.push(IG_USAGE.split("\n")[3]);
-  return { text: lines.join("\n"), markup: kb([[RULES_BTN, LEADS_BTN, DRAFTS_BTN]]) };
+  if (!rules) lines.push("Tap Add a keyword: people who send that word get your reply.");
+  return { text: lines.join("\n"), markup: kb([[RULES_BTN, LEADS_BTN, DRAFTS_BTN], [ADD_KEY_BTN], turnOn]) };
 }
 
 /** His tap on Send (or his own words after Edit). The draft is claimed first so a double tap sends once. */

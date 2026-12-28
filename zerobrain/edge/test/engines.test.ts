@@ -510,7 +510,7 @@ describe("cloud jobs (section 6)", () => {
 });
 
 describe("/engines", () => {
-  it("shows today's calls, tokens, failures, verdicts and quota per engine, and engines without a key", async () => {
+  it("shows today's answers, failures, ratings and free limit per engine, in plain numbers, and hides engines without a key", async () => {
     const day = T0 - (T0 % 86_400_000);
     await row({ engine: "gemini-flash-lite", kind: "chat", in_tok: 1200, out_tok: 300 });
     await setVerdictRow(DB, await row({ engine: "gemini-flash-lite", kind: "chat", in_tok: 800, out_tok: 200, est: 1 }), 1, "test");
@@ -520,14 +520,15 @@ describe("/engines", () => {
     const text = await enginesText({ DB, LLM_API_KEY: "k" }, day);
     expect(text).toBe(
       [
-        "⚙️ Engines today:",
-        "gemini-flash-lite: 3 calls, 2.0k in / 500 out tokens (some estimated), 1 failed, judged 1 right 0 wrong, 1% of today's limit",
-        "gemini-flash: 1 calls, 10 in / 5 out tokens, 0 failed, judged 0 right 1 wrong, 5% of today's limit",
-        "gemma: no calls yet (limit 100 a day)",
-        "",
-        "No key set: glm-flash (BACKUP_LLM_API_KEY); workers-ai-llama (the Workers AI binding); groq-gpt-oss, groq-qwen (GROQ_API_KEY); openrouter-free (OPENROUTER_API_KEY).",
+        "🤖 AI engines today:",
+        "gemini-flash-lite: 3 tries, 1 failed, you rated 1 right 0 wrong (1% of today's free limit)",
+        "gemini-flash: 1 try, 0 failed, you rated 0 right 1 wrong (5% of today's free limit)",
+        "gemma: not used yet",
       ].join("\n"),
     );
+    // an engine that can never run, and the names of keys, are not shown to him
+    expect(text).not.toMatch(/glm|groq|openrouter|workers-ai|_KEY|key/i);
+    expect(await enginesText({ DB }, day)).toBe("🤖 AI engines today: none can answer on the cloud right now. Answers wait for the laptop.");
     expect(parseCloudCommand("/engines")).toEqual({ op: "engines" });
   });
 });

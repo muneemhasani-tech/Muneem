@@ -138,9 +138,9 @@ export async function workListText(d: WorkDeps): Promise<{ text: string; markup?
   const o = open.results.map(toJob);
   lines.push(...(o.length ? o.map(line) : ["Nothing running."]));
   if (ended.results.length) lines.push("", "Recent:", ...ended.results.map(toJob).map(line));
-  lines.push("", "/work <what to do> starts one. Plans and long asks start one by themselves when the laptop is off.");
+  lines.push("", "Tap New job to start one. Plans and long asks start one by themselves when the laptop is off.");
   const running = o.find((j) => j.state === "running");
-  return { text: lines.join("\n"), markup: running ? stopButton(running.id) : undefined };
+  return { text: lines.join("\n"), markup: kb([...(running ? [[cmdBtn("⏹ Stop", `/work stop ${running.id}`)]] : []), [["🛠 New job", "t:j:work_new"]]]) };
 }
 
 // ---------- the prompts ----------

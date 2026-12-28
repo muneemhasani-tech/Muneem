@@ -23,6 +23,7 @@ import {
   retentionSweep,
   type Card,
   type HireDeps,
+  usualCard,
 } from "../src/hiring";
 import { usableEngines } from "../src/engines";
 import { cloudRoute, parseCloudCommand } from "../src/extras";
@@ -217,10 +218,9 @@ describe("scorecards", () => {
     expect(card).toEqual({ must: ["has sold property", "can visit sites across Dhaka"], nice: ["has a driving licence"], questions: ["Tell us about a property you sold", "When can you start?"], venture: "MRA", github: false });
     expect(out.text).toContain("https://zb.example.workers.dev/apply/sales-agent-mra");
   });
-  it("works in two steps: /hire new, then a reply to the scorecard prompt", async () => {
+  it("a typed scorecard after /hire new still opens the role (/hire card ...)", async () => {
     const d = deps();
-    const first = await hireCommand(d, "new Content creator", TYPED);
-    expect(JSON.stringify(first.markup)).toContain("p:hirecard");
+    await hireCommand(d, "new Content creator", TYPED);
     const update = { message: { text: CARD, reply_to_message: { from: { is_bot: true }, text: PROMPTS.hirecard.text } } };
     expect(rewriteTaps(update)).toBe(true);
     expect(update.message.text).toBe(`/hire card ${CARD}`);
@@ -228,6 +228,56 @@ describe("scorecards", () => {
     expect(cmd).toEqual({ op: "hire", arg: `card ${CARD}` });
     await hireCommand(d, (cmd as any).arg, TYPED);
     expect((await q(d, "SELECT status FROM hr_roles"))[0].status).toBe("open");
+  });
+  it("finishing a scorecard is taps: the usual one in one tap, no typed syntax anywhere", async () => {
+    const d = deps();
+    const first = await hireCommand(d, "new Sales agent", TAP);
+    expect(first.text).toContain("Must: has sold property");
+    expect(first.text).not.toMatch(/must:|\||<|\/hire/); // nothing to type
+    const data = (first.markup as any).inline_keyboard.flat().map((b: any) => b.callback_data);
+    expect(data).toEqual(["c:/hire usual 1", "c:/hire own 1", "c:/hire drop 1"]);
+    // tapping Open a role again for the same title does not make a second draft
+    await hireCommand(d, "new Sales agent", TAP);
+    expect((await q(d, "SELECT COUNT(*) AS n FROM hr_roles"))[0].n).toBe(1);
+    // Hiring shows the waiting role with a Finish button
+    const roles = await hireCommand(d, "", TAP);
+    expect(roles.text).toContain("Sales agent: needs its scorecard");
+    expect(roles.text).not.toMatch(/\/hire|reply to/);
+    expect(JSON.stringify(roles.markup)).toContain("c:/hire card 1");
+    expect((await hireCommand(d, "card 1", TAP)).text).toContain("waiting for its scorecard");
+    const open = await hireCommand(d, "usual 1", TAP);
+    expect(open.text).toContain('✅ "Sales agent" is open.');
+    expect((await q(d, "SELECT status FROM hr_roles"))[0].status).toBe("open");
+  });
+  it("Write my own: one line of 3 to 6 things, split by commas, goes on the role that was tapped", async () => {
+    const d = deps();
+    await hireCommand(d, "new Video editor", TAP);
+    await hireCommand(d, "new Office assistant", TAP);
+    const ask = await hireCommand(d, "own 1", TAP);
+    expect(ask.text).toBe(PROMPTS.hireown.text);
+    expect((ask.markup as any).force_reply).toBe(true);
+    const update = { message: { text: "edits in CapCut, has a reel portfolio, delivers in 2 days", reply_to_message: { from: { is_bot: true }, text: PROMPTS.hireown.text } } };
+    expect(rewriteTaps(update)).toBe(true);
+    const cmd = parseCloudCommand(update.message.text) as any;
+    const short = await hireCommand(d, "mine edits in CapCut, has a reel", TYPED);
+    expect(short.text).toContain("3 to 6 things (you sent 2)");
+    const trait = await hireCommand(d, "mine edits video, young, has a reel", TYPED);
+    expect(trait.text).toContain("personal trait");
+    expect(trait.text).not.toContain("must:");
+    const out = await hireCommand(d, cmd.arg, TYPED);
+    expect(out.text).toContain('✅ "Video editor" is open.');
+    // a second, late reply never lands on the other role still waiting
+    expect((await hireCommand(d, "mine a, b, c", TYPED)).text).toBe('"Video editor" already has its scorecard, so I changed nothing.');
+    const rows = await q(d, "SELECT title, status, card FROM hr_roles ORDER BY id");
+    expect(rows.map((r: any) => r.status)).toEqual(["open", "draft"]);
+    expect(JSON.parse(rows[0].card).must).toEqual(["edits in CapCut", "has a reel portfolio", "delivers in 2 days"]);
+    // a draft can be removed; an open role cannot be removed this way
+    expect((await hireCommand(d, "drop 2", TAP)).text).toContain('Removed "Office assistant"');
+    expect((await hireCommand(d, "drop 1", TAP)).text).toBe("No role is waiting for its scorecard.");
+    expect((await q(d, "SELECT COUNT(*) AS n FROM hr_roles"))[0].n).toBe(1);
+  });
+  it("the usual scorecards name work only", () => {
+    for (const t of ["Sales agent", "Video editor", "Office assistant", "Driver", "Accountant"]) expect(parseCard(usualCard(t), t), t).not.toHaveProperty("error");
   });
   it("refuses criteria that name a personal trait, and keeps to 3 to 6 points", () => {
     expect(parseCard("must: young and energetic; sells; drives", "Sales")).toMatchObject({ error: expect.stringContaining("young") });

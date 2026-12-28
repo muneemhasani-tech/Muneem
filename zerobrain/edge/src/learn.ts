@@ -490,11 +490,11 @@ export function reportText(r: RunReport): string {
   if (r.rejected) parts.push(`${r.rejected} idea${r.rejected > 1 ? "s" : ""} failed the tests and were dropped.`);
   if (r.before && r.after) parts.push(`Tests: ${r.before[0]}/${r.before[1]} → ${r.after[0]}/${r.after[1]}.`);
   for (const n of r.notes ?? []) parts.push(`Also: ${n}.`);
-  if (learned) parts.push("/learn lessons to see them, /learn undo to take them back.");
+  if (learned) parts.push("See lessons shows them; Undo last change takes them back.");
   return parts.join(" ");
 }
 
 export function lessonsListText(lessons: Lesson[]): string {
-  if (!lessons.length) return "No lessons yet. 👎 or /fix on a wrong answer is how I start learning.";
+  if (!lessons.length) return "No lessons yet. Tapping 👎 or Wrong answer on a wrong answer is how I start learning.";
   return [`🧠 ${lessons.length} lesson${lessons.length > 1 ? "s" : ""} (used when a message is about them):`, ...lessons.map((l) => `• ${l.topic.replace(/-/g, " ")}: ${l.text.split(" | e.g.")[0]}`)].join("\n");
 }

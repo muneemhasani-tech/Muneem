@@ -138,7 +138,7 @@ export function registrationCost(i: CostInput, r: Rates): { lines: CostLine[]; t
 export function parseCost(arg: string): CostInput | { error: string } {
   const w = words(arg.toLowerCase());
   const { amount, rest } = takeTaka(w);
-  if (!Number.isFinite(amount) || amount < 10000) return { error: "Give the deed value, for example: /cost 1.2cr flat 1450 sqft developer" };
+  if (!Number.isFinite(amount) || amount < 10000) return { error: "Give the deed value, for example: 1.2cr flat 1450 sqft developer" };
   const sqIdx = rest.findIndex((x) => /^(sqft|sft|sq\.?ft|ft)$/.test(x));
   const inline = rest.map((x) => x.match(/^(\d{3,5})(sqft|sft)$/)).find(Boolean);
   const sqft = inline ? Number(inline[1]) : sqIdx > 0 ? num(rest[sqIdx - 1]) : undefined;
@@ -162,7 +162,7 @@ export async function costCommand(d: PropDeps, arg: string): Promise<Reply> {
   const tail = [
     changed
       ? `_The seller usually pays the source (gain) tax. Rates as you set them on ${changed.slice(0, 10)}._`
-      : "_The seller usually pays the source (gain) tax. Rates are the 2026 defaults; your deed writer confirms them. /cost rates shows them._",
+      : "_The seller usually pays the source (gain) tax. Rates are the 2026 defaults; your deed writer confirms them._",
   ];
   return { text: [head, "", ...lines, "", ...tail].join("\n") };
 }
@@ -216,7 +216,7 @@ export function emiCommand(arg: string): Reply {
     const i = rest.findIndex((x) => /^(y|yr|yrs|year|years)$/.test(x));
     return i > 0 ? [rest[i - 1], rest[i - 1]] : null;
   })();
-  if (!Number.isFinite(amount) || !rate || !yrs) return { text: "Give the price, the yearly rate and the years, for example: /emi 80 lakh 11% 20y down 20%" };
+  if (!Number.isFinite(amount) || !rate || !yrs) return { text: "Give the price, the yearly rate and the years, for example: 80 lakh 11% 20y down 20%" };
   if (downText) down = downText.endsWith("%") ? (amount * num(downText)) / 100 : parseTaka(downText);
   if (!Number.isFinite(down) || down < 0 || down >= amount) return { text: "The down payment must be less than the price, for example: down 20% or down 15 lakh" };
   const years = Number(yrs[1]), r = Number(rate[1]);
@@ -254,7 +254,7 @@ export function yieldCommand(arg: string): Reply {
   };
   const service = pick("service"), vacant = pick("vacant");
   const a = takeTaka(w), b = takeTaka(a.rest);
-  if (!Number.isFinite(a.amount) || !Number.isFinite(b.amount) || b.amount >= a.amount) return { text: "Give the price, then the monthly rent, for example: /yield 1.2cr 45k service 5k vacant 1" };
+  if (!Number.isFinite(a.amount) || !Number.isFinite(b.amount) || b.amount >= a.amount) return { text: "Give the price, then the monthly rent, for example: 1.2cr 45k" };
   if (!Number.isFinite(service) || !Number.isFinite(vacant) || vacant > 11) return { text: "service is a monthly amount, vacant is months a year (0 to 11)." };
   const y = rentalYield(a.amount, b.amount, service, vacant);
   return {
@@ -280,7 +280,7 @@ export function unitOf(s: string): string | null {
 export function unitsCommand(arg: string): Reply {
   const m = arg.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([a-z.²0-9]+)$/);
   const u = m ? unitOf(m[2]) : null;
-  if (!m || !u) return { text: "Give a number and a unit, for example: /units 5 katha (katha, decimal, bigha, acre, sqft, sqm)" };
+  if (!m || !u) return { text: "Give a number and a unit, for example: 5 katha (katha, decimal, bigha, acre, sqft, sqm)" };
   const sqft = Number(m[1]) * SQFT_PER[u];
   const show = (unit: string, label: string, d: number) => `• ${Number((sqft / SQFT_PER[unit]).toFixed(d)).toLocaleString("en-IN")} ${label}`;
   return {
@@ -305,7 +305,7 @@ export function rateCommand(arg: string): Reply {
   const { amount, rest } = takeTaka(w);
   const ui = rest.findIndex((x) => unitOf(x));
   const size = ui > 0 ? num(rest[ui - 1]) : NaN;
-  if (!Number.isFinite(amount) || !(size > 0)) return { text: "Give the price and the size, for example: /rate 1.2cr 1450 sqft bashundhara, or /rate 3.8cr 5 katha purbachal" };
+  if (!Number.isFinite(amount) || !(size > 0)) return { text: "Give the price and the size, for example: 1.2cr 1450 sqft bashundhara, or 3.8cr 5 katha purbachal" };
   const unit = unitOf(rest[ui])!;
   const sqft = size * SQFT_PER[unit];
   const perSqft = amount / sqft, perKatha = amount / (sqft / 720);
@@ -329,7 +329,7 @@ export function rateCommand(arg: string): Reply {
 export function feeCommand(arg: string): Reply {
   const w = words(arg.toLowerCase());
   const { amount, rest } = takeTaka(w);
-  if (!Number.isFinite(amount)) return { text: "Give the deal value, for example: /fee 1.2cr, or /fee 1.2cr nrb" };
+  if (!Number.isFinite(amount)) return { text: "Give the deal value, for example: 1.2cr (or 1.2cr nrb)" };
   const nrb = rest.includes("nrb");
   const lines = nrb
     ? [`💼 NRB Concierge bundle at 3% to 3.5%: ${taka(amount * 0.03)} to ${taka(amount * 0.035)} on ${taka(amount)}.`]
@@ -407,9 +407,10 @@ except the bullets, no claims like "best" or "guaranteed".`;
 
 export async function listingCommand(d: PropDeps, arg: string): Promise<Reply> {
   const facts = arg.trim();
-  if (facts.length < 12) return { text: "Give the facts in one line, for example: /listing 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing, 2 parking" };
+  if (facts.length < 12) return { text: "Give the facts in one line, for example: 3 bed flat, Bashundhara Block D, 1,650 sqft, 1.4cr, south facing, 2 parking" };
   if (facts.length > 800) return { text: "That's long for one listing: give the main facts in under 800 characters." };
   if (!d.write) return { text: "Writing listings isn't set up here." };
-  const out = (await d.write(LISTING_SYSTEM, `Facts: ${facts}`)).trim();
+  // every free engine busy or down: say so, instead of failing silently and being retried behind his back
+  const out = (await d.write(LISTING_SYSTEM, `Facts: ${facts}`).catch(() => "")).trim();
   return { text: out ? `${out}\n\n_Written from your facts only. Check each line before you post._` : "No engine answered just now. Try again in a minute." };
 }
