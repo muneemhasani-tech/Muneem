@@ -71,6 +71,12 @@ struct EdFonts {
 impl Kit {
     /// The fonts and logo built into the program; `logo_file` (a PNG) replaces the built-in logo.
     pub fn bundled(logo_file: Option<&Path>) -> Result<Kit> {
+        Kit::bundled_style(logo_file, &std::env::var("ZB_DESIGN_STYLE").unwrap_or_default())
+    }
+
+    /// The built-in fonts and logo in one look: "clear" (the default since 28 Dec, Abdul's pick), "editorial" (the
+    /// look of MRA's posted carousels) or "classic" (the older navy pages).
+    pub fn bundled_style(logo_file: Option<&Path>, style: &str) -> Result<Kit> {
         let logo = match logo_file {
             Some(p) => std::fs::read(p).map_err(|e| anyhow!("logo file {}: {e}", p.display()))?,
             None => include_bytes!("../../assets/design/mra-logo.png").to_vec(),
@@ -81,17 +87,17 @@ impl Kit {
             include_bytes!("../../assets/design/Poppins-SemiBold.ttf").to_vec(),
             Some(logo),
         )?;
-        // the look of MRA's own posted carousels is the default; ZB_DESIGN_STYLE=classic keeps the older navy pages
-        // and ZB_DESIGN_STYLE=clear draws the clear look
-        let style = std::env::var("ZB_DESIGN_STYLE").unwrap_or_default();
-        if style.trim() != "classic" {
+        // the clear look is the default; ZB_DESIGN_STYLE=editorial draws the posted-carousel look and
+        // ZB_DESIGN_STYLE=classic the older navy pages
+        let style = style.trim().to_lowercase();
+        if style != "classic" {
             k.add_editorial(
                 include_bytes!("../../assets/design/Newsreader.ttf").to_vec(),
                 include_bytes!("../../assets/design/Newsreader-Italic.ttf").to_vec(),
                 include_bytes!("../../assets/design/WorkSans.ttf").to_vec(),
             )?;
         }
-        if style.trim() == "clear" {
+        if style != "classic" && style != "editorial" {
             k.clear = true;
         }
         Ok(k)
@@ -1558,7 +1564,7 @@ mod tests {
     }
 
     fn kit() -> Kit {
-        Kit::bundled(None).unwrap()
+        Kit::bundled_style(None, "editorial").unwrap()
     }
 
     #[test]
@@ -1656,9 +1662,16 @@ mod tests {
     }
 
     fn clear_kit() -> Kit {
-        let mut k = Kit::bundled(None).unwrap();
-        k.use_clear();
-        k
+        Kit::bundled_style(None, "").unwrap()
+    }
+
+    #[test]
+    fn the_clear_look_is_the_default_and_the_others_stay_one_word_away() {
+        assert!(Kit::bundled_style(None, "").unwrap().clear);
+        assert!(Kit::bundled_style(None, "clear").unwrap().clear);
+        assert!(!Kit::bundled_style(None, "editorial").unwrap().clear);
+        let classic = Kit::bundled_style(None, "Classic").unwrap();
+        assert!(!classic.clear && classic.ed.is_none());
     }
 
     fn clear_carousel() -> Copy {
