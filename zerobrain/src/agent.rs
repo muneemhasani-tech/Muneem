@@ -464,7 +464,13 @@ impl Agent {
                             }
                             Verdict::Deny(why) => format!(
                                 "denied by policy: {why}{}",
-                                if tainted { " (this turn already read untrusted web/email content; ask the owner to send a fresh message for that action)" } else { "" }
+                                if tainted && call.name == "browser_act" {
+                                    " (you read a web page in this message, so clicking waits for his next one. Tell the owner, in plain words, to send the same request again; then call browser_act at once, without browser_open, naming the button's exact words)"
+                                } else if tainted {
+                                    " (this turn already read untrusted web/email content; ask the owner to send a fresh message for that action)"
+                                } else {
+                                    ""
+                                }
                             ),
                             Verdict::NeedsApproval { id, .. } if t.precheck(&args).is_err() => {
                                 let why = t.precheck(&args).err().map(|e| e.to_string()).unwrap_or_default();

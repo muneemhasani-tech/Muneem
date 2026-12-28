@@ -149,10 +149,10 @@ def same_page(a, b):
 
 
 def check_step(page, step):
-    n = step.get("el")
+    n = step.get("el", 0)  # optional: without it, the one element whose words are exactly `expect`
     expect = (step.get("expect") or "").strip().lower()
-    if not isinstance(n, int) or n < 1:
-        fail("each step needs el (an element number from the last look)")
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        fail("el, when given, is an element number from the last look")
     if not expect:
         fail("each step needs expect (words on that element), so a changed page is caught")
     loc = page.locator(f'[data-zb-el="{n}"]')
@@ -167,7 +167,7 @@ def check_step(page, step):
             if len(hrefs) == 1 and "" not in hrefs:
                 same = same[:1]  # the same link shown twice (menu and footer): one action
         if len(same) != 1:
-            fail(f"element {n} doesn't say '{expect}', and {'no' if not same else 'more than one'} element says exactly that; look again")
+            fail(f"no element on the page says exactly '{expect}'; look again" if not same else f"more than one element says '{expect}' and they do different things; look again")
         loc = page.locator(f'[data-zb-el="{same[0]}"]')
         n = int(same[0])
     info = loc.evaluate(

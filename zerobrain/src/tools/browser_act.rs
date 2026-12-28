@@ -185,13 +185,13 @@ impl Tool for BrowserActTool {
         ToolSpec {
             name: "browser_act".into(),
             description: format!(
-                "Click or type on the page open in ZeroBrain's own browser. Needs the owner's /approve. url = the open page; steps = 1-{MAX_STEPS} of {{\"do\":\"click\"|\"type\",\"el\":<number from browser_open>,\"expect\":\"<words on that element>\",\"text\":\"<for type>\",\"enter\":true to press Enter after typing}}. Never on login, payment or CAPTCHA pages; never into password/card/code fields."
+                "Click or type on the page open in ZeroBrain's own browser. Needs the owner's /approve. Call it straight away when the owner asks for a click: do NOT call browser_open first in the same message, because reading a page blocks acting until his next message. url = the open page; steps = 1-{MAX_STEPS} of {{\"do\":\"click\"|\"type\",\"expect\":\"<the exact words on that button or field>\",\"el\":<its number, only if you saw it>,\"text\":\"<for type>\",\"enter\":true to press Enter after typing}}. Without el, the one element whose words are exactly `expect` is used. Never on login, payment or CAPTCHA pages; never into password/card/code fields."
             ),
             parameters: json!({"type":"object","properties":{
                 "url":{"type":"string"},
                 "steps":{"type":"array","items":{"type":"object","properties":{
                     "do":{"type":"string","enum":["click","type"]},"el":{"type":"integer"},"expect":{"type":"string"},"text":{"type":"string"},"enter":{"type":"boolean"}},
-                    "required":["do","el","expect"]}}},
+                    "required":["do","expect"]}}},
                 "required":["url","steps"]}),
         }
     }
@@ -208,12 +208,12 @@ impl Tool for BrowserActTool {
         }
         for s in steps {
             let ok_do = matches!(s["do"].as_str(), Some("click") | Some("type"));
-            let ok_el = s["el"].as_u64().is_some_and(|n| n >= 1);
+            let ok_el = s["el"].is_null() || s["el"].as_u64().is_some_and(|n| n >= 1);
             let ok_expect = s["expect"].as_str().is_some_and(|e| !e.trim().is_empty() && e.len() <= 80);
             let ok_text = s["do"] != json!("type") || s["text"].as_str().is_some_and(|t| t.chars().count() <= 500);
             let ok_enter = s["enter"].is_null() || (s["do"] == json!("type") && s["enter"].is_boolean());
             if !(ok_do && ok_el && ok_expect && ok_text && ok_enter) {
-                bail!("each step needs do (click/type), el (number), expect (words on it), and text for type (max 500 chars)");
+                bail!("each step needs do (click/type), expect (the words on it), el only as a number from 1, and text for type (max 500 chars)");
             }
         }
         Ok(())
@@ -266,6 +266,7 @@ mod tests {
             json!({"url":"https://example.com/","steps":[{"do":"eval","el":1,"expect":"x"}]}),
             json!({"url":"https://example.com/","steps":[{"do":"type","el":1,"expect":"x"}]}),
             json!({"url":"https://example.com/","steps":[{"do":"click","el":0,"expect":"x"}]}),
+            json!({"url":"https://example.com/","steps":[{"do":"click","el":"2","expect":"x"}]}),
             json!({"url":"https://example.com/","steps":[{"do":"click","el":1,"expect":"x","enter":true}]}),
         ] {
             assert!(t.precheck(&bad).is_err(), "{bad}");
