@@ -14,7 +14,9 @@ Input: one JSON object as argv[1]. Env: ZB_BROWSER_PROFILE, ZB_BROWSER_STATE, ZB
 import json
 import os
 import re
+import signal
 import sys
+import time
 from urllib.parse import urlparse
 
 MAX_ELEMENTS = 40
@@ -28,9 +30,23 @@ PAYMENT_TEXT = re.compile(r"card number|cvv|cvc|expiry date|bkash pin|nagad pin|
 CAPTCHA_SRC = re.compile(r"recaptcha|hcaptcha|turnstile|captcha", re.I)
 
 
+_T0 = time.time()
+
+
+def stage(msg):
+    if os.environ.get("ZB_BROWSER_DEBUG"):
+        print(f"{time.time() - _T0:5.1f}s {msg}", file=sys.stderr, flush=True)
+
+
 def out(obj):
-    print(json.dumps(obj, ensure_ascii=False))
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
     sys.exit(0)
+
+
+def watchdog(_sig, _frm):
+    # always an answer before the bot's 60 s kill; an act that ran out of time is never reported as done
+    print(json.dumps({"ok": False, "error": "the page took too long (over 50 s); nothing is confirmed, look again later"}), flush=True)
+    os._exit(0)
 
 
 def fail(msg):
@@ -84,8 +100,13 @@ def page_flags(page, elements):
     if "cc-" in metas or PAYMENT_TEXT.search(body):
         flags.append("payment")
     frames = " ".join(f.url for f in page.frames)
-    if CAPTCHA_SRC.search(frames) or re.search(r"\bcaptcha\b|verify you are human|are you a robot", body, re.I):
-        flags.append("captcha")
+    try:
+        title = page.title()
+    except Exception:
+        title = ""
+    bot_wall = re.search(r"just a moment|attention required|access denied|are you a robot|security check", title, re.I)
+    if bot_wall or CAPTCHA_SRC.search(frames) or re.search(r"\bcaptcha\b|verify you are human|are you a robot|checking your browser", body, re.I):
+        flags.append("captcha")  # bot checks included: ZeroBrain never tries to get past them
     return flags, body
 
 
@@ -171,9 +192,12 @@ def main():
 
     from playwright.sync_api import sync_playwright
 
+    signal.signal(signal.SIGALRM, watchdog)
+    signal.alarm(50)
+
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(
-            profile, headless=True, accept_downloads=False, java_script_enabled=True,
+            profile, headless=True, accept_downloads=False, java_script_enabled=False,  # no site code runs: safer, and pages read fast
             viewport={"width": 1280, "height": 900}, locale="en-US", service_workers="block",
         )
         try:
@@ -183,14 +207,23 @@ def main():
                 if request.is_navigation_request() and request.frame == request.frame.page.main_frame and not allowed(request.url, domains):
                     blocked.append(request.url)
                     return route.abort()
+                if request.resource_type in ("image", "media", "font"):
+                    return route.abort()  # text only: faster, and nothing is downloaded that isn't read
                 return route.continue_()
 
             ctx.route("**/*", guard)
             ctx.on("page", lambda pg: pg.close() if len(ctx.pages) > 1 else None)  # no pop-ups
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.on("dialog", lambda d: d.dismiss())
-            page.goto(url, wait_until="domcontentloaded", timeout=NAV_TIMEOUT_MS)
-            page.wait_for_timeout(1200)
+            stage("launched")
+            page.goto(url, wait_until="commit", timeout=NAV_TIMEOUT_MS)
+            stage("commit")
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=20000)
+            except Exception:
+                pass  # a slow page is described as far as it has loaded
+            page.wait_for_timeout(1500)
+            stage("loaded")
             if op == "act":
                 d0 = describe(page)
                 if d0["stop"]:
@@ -204,7 +237,14 @@ def main():
                                 loc.press("Enter", timeout=5000, no_wait_after=True)
                                 page.wait_for_timeout(2500)
                         else:
-                            loc.click(timeout=5000, no_wait_after=True)
+                            href = loc.evaluate("e => e.tagName === 'A' && e.href ? e.href : ''")
+                            if href:
+                                # a plain link: open its address (same site checks), as reliable as a click
+                                if not allowed(href, domains):
+                                    fail(f"step {i} links to {href[:120]}, which is not an allowed site; nothing more was done")
+                                page.goto(href, wait_until="commit", timeout=NAV_TIMEOUT_MS)
+                            else:
+                                loc.click(timeout=5000, no_wait_after=True)
                             page.wait_for_timeout(2000)
                     except Exception as e:
                         done = f"steps 1-{i - 1} were done; " if i > 1 else "nothing was done; "
@@ -218,6 +258,7 @@ def main():
             if not allowed(page.url, domains):
                 fail(f"the page tried to go to {page.url[:120]}, which is not allowed; nothing more done")
             res = describe(page)
+            stage("described")
             json.dump({"url": page.url}, open(state_file, "w"))
             out(res)
         finally:

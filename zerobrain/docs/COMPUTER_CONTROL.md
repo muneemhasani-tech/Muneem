@@ -87,6 +87,23 @@ applications in my particular computer, like using the Instagram edits tool".
   - an off-list site never starts the browser;
   - an action in a new message waits for /approve, its card shows the typed text, and it runs exactly once.
 
+## Live settings (2026-12-28, chosen and tested by Claude Code at the owner's request)
+
+- **Allowed sites:** `BROWSER_ACT_DOMAINS=mrarealestatebd.com,bproperty.com,wikipedia.org`.
+- **Left out after testing:**
+  - bikroy.com: a Cloudflare bot check, which ZeroBrain never tries to get past;
+  - rajuk.gov.bd: over 50 seconds to load;
+  - eporcha.gov.bd: the address doesn't resolve.
+- **Page scripts are off.** With them on, every site hung in this headless browser (mrarealestatebd.com never
+  finished). With them off, pages read in 6 to 12 seconds, and no site code runs at all.
+  - Drawback: buttons that need scripts do nothing. Bproperty's search box is one; open Bproperty listing pages by
+    address instead.
+  - Plain links and plain HTML forms work. Wikipedia search with Enter works.
+- **Links are opened by their address** (the same site checks apply), because covered menu links can't be clicked.
+- **Images, video and fonts aren't loaded.**
+- **A 50-second watchdog** inside the helper always answers before the bot's 60-second kill. Running out of time is
+  reported as "nothing is confirmed", never as done.
+
 ## Go-live gate
 
 Each phase is built and proven in a zero-token simulation first, with the setting off on the live bot. Switching
