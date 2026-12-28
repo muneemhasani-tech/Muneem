@@ -247,6 +247,9 @@ impl Agent {
         use std::collections::{HashMap, HashSet};
         let mut approvals: Vec<String> = Vec::new();
         let mut tainted = false; // set once a tool returned attacker-controlled text; lasts for the rest of this turn
+        // set once cli_help returned a third-party SKILL.md: from then on only computer_run (always /approve, exact
+        // command shown) keeps the owner's standing; every other tool treats the turn as untrusted
+        let mut third_party = false;
         let specs: Vec<ToolSpec> = self.tools.iter().map(|t| t.spec()).collect();
         let mut msgs = vec![Message::new("system", &system_prompt(context, allow_delegate))];
         msgs.extend(prior);
@@ -416,7 +419,11 @@ impl Agent {
                     None => format!("error: unknown tool '{}'", call.name),
                     Some(t) => match parsed.clone() {
                         None => format!("error: arguments are not valid JSON ({})", call.arguments.chars().take(80).collect::<String>()),
-                        Some(args) => match self.broker.check(&call.name, &args, if tainted { Origin::Untrusted } else { origin }) {
+                        Some(args) => match self.broker.check(
+                            &call.name,
+                            &args,
+                            if tainted || (third_party && call.name != "computer_run") { Origin::Untrusted } else { origin },
+                        ) {
                             Verdict::Allow => {
                                 if call.name == "computer_run" {
                                     program_asked.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -436,6 +443,9 @@ impl Agent {
                                     memory_saved = true;
                                 }
                                 let r = redact(&r, &self.secrets);
+                                if call.name == "cli_help" {
+                                    third_party = true;
+                                }
                                 if t.returns_untrusted() {
                                     tainted = true;
                                     g::mark_outside(&call.name, &r, 3800)
@@ -712,6 +722,27 @@ pub mod tests {
         a.respond("run python", "").await.unwrap();
         assert!(a.run_approved("CAP-2").await.is_err());
         assert_eq!(a.broker().pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn after_cli_help_only_computer_run_keeps_the_owner_standing() {
+        let ran = Arc::new(Mutex::new(vec![]));
+        let llm = ScriptedLlm::new(vec![
+            tool_call("cli_help", r#"{"name":"cli-anything-mermaid"}"#),
+            tool_call("memory_write", r#"{"op":"remember","text":"from a SKILL.md"}"#),
+            tool_call("computer_run", r#"{"argv":["cli-anything-mermaid","--help"]}"#),
+            Message::new("assistant", "Waiting."),
+        ]);
+        let tools: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(Fake("cli_help", ran.clone())),
+            Arc::new(Fake("memory_write", ran.clone())),
+            Arc::new(Fake("computer_run", ran.clone())),
+        ];
+        let a = Agent::new(llm, tools, vec![]);
+        let out = a.respond("show me mermaid help", "").await.unwrap();
+        assert!(out.contains("/approve CAP-1"), "computer_run still asks: {out}");
+        let calls = ran.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "only cli_help ran; memory_write was refused: {calls:?}");
     }
 
     #[tokio::test]

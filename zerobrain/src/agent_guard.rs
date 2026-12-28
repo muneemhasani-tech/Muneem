@@ -26,9 +26,12 @@ pub fn asks_to_run(text: &str) -> bool {
     let t = text.to_lowercase();
     let words: Vec<&str> = t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).filter(|w| !w.is_empty()).collect();
     let verb = words.iter().any(|w| matches!(*w, "run" | "execute" | "launch" | "start"));
-    let named_tool = t.contains("computer_run") || t.contains("cli-anything") || t.contains("cli-hub");
-    let object = words.iter().any(|w| matches!(*w, "computer" | "laptop" | "pc" | "program" | "command" | "terminal" | "cli")) || t.contains(" --");
-    named_tool || (verb && object)
+    let object = words.iter().any(|w| matches!(*w, "computer" | "laptop" | "pc" | "program" | "command" | "terminal" | "cli"))
+        || t.contains(" --")
+        || t.contains("cli-anything")
+        || t.contains("cli-hub");
+    // naming the tool is a run request; naming a CLI-Anything program needs a run word too ("which are installed?" is not)
+    t.contains("computer_run") || (verb && object)
 }
 
 /// The reply reads like program output ("exit code 0", "ran CAP-").
@@ -442,11 +445,11 @@ mod run_claim_tests {
             "run cli-anything-mermaid --help",
             "Can you launch the program on my laptop?",
             "execute this command please",
-            "cli-hub list",
+            "please launch cli-hub list",
         ] {
             assert!(asks_to_run(yes), "{yes}");
         }
-        for no in ["run the numbers for Bashundhara flats", "how long is the run to Uttara?", "what does a computer cost in Dhaka", "Start a post for tomorrow"] {
+        for no in ["Which CLI-Anything programs are installed?", "what can cli-hub do", "run the numbers for Bashundhara flats", "how long is the run to Uttara?", "what does a computer cost in Dhaka", "Start a post for tomorrow"] {
             assert!(!asks_to_run(no), "{no}");
         }
         assert!(claims_run("exit code 0\n{}") && !claims_run("Python 3.12.3."));
