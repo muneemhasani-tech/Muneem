@@ -202,8 +202,8 @@ class Stop(L.Stop):
 def check(ask):
     """What he still has to send, in one list, before anything is looked up."""
     need = []
-    if not (ask.get("mouza") or "").strip():
-        need.append("the mouza (from the deed's schedule, তফসিল)")
+    if not (ask.get("mouza") or "").strip() and not ask.get("mouzas"):
+        need.append("the plot's own mouza, from its own deed or allotment papers, not a neighbour's (or mouza unknown)")
     if not ask.get("dags") and ask.get("plot") in (None, "") and not ask.get("plan_dags"):
         need.append("at least one dag number from a deed in the same block (city survey dag)")
     if not ask.get("size_katha") and not ask.get("plan_dags"):
@@ -306,8 +306,8 @@ def find_by_plot(site, ask, placed):
         across |= {n for n in range(d - 4, d + 5) if not (lo <= n <= hi) and n not in anchor}
     window = [n for n in range(max(1, lo - reach), hi + reach + 1) if n not in across]
     window.sort(key=lambda n: (0 if lo <= n <= hi else min(abs(n - lo), abs(n - hi)), n))
-    window = window[:MAX_SEARCHES]
-    picked = L.place(site, ask.get("district", ""), ask.get("upazila", ""), "", ask["mouza"], "mutation", wait=ask.get("_wait", 4.0))
+    window = window[: ask.get("_budget", MAX_SEARCHES)]
+    picked = L.place(site, ask.get("district", ""), circle_for(ask, ask["mouza"]), "", ask["mouza"], "mutation", wait=ask.get("_wait", 4.0))
     info, searched = {}, 0
     for n in sorted(window):
         rs = site.search_dag(str(n).translate(L.BN_DIGITS))
@@ -339,7 +339,7 @@ def find_by_plan(site, ask):
     plan = [n for n in (_num(x) for x in ask["plan_dags"]) if n is not None][:MAX_SEARCHES]
     if not plan:
         raise Stop("The dag numbers from the plan should be digits, like 19058.")
-    picked = L.place(site, ask.get("district", ""), ask.get("upazila", ""), "", ask["mouza"], "mutation", wait=ask.get("_wait", 4.0))
+    picked = L.place(site, ask.get("district", ""), circle_for(ask, ask["mouza"]), "", ask["mouza"], "mutation", wait=ask.get("_wait", 4.0))
     info = {}
     for n in plan:
         rs = site.search_dag(str(n).translate(L.BN_DIGITS))
@@ -355,6 +355,197 @@ def find_by_plan(site, ask):
     return picked, info, len(plan), plan, set(), reasons
 
 
+# The revenue circle DLRMS lists a mouza under, where it differs from the project's (checked on DLRMS, 28 Dec:
+# Joar Sahara is mouza 3 under Cantonment, not Gulshan, though United City straddles both).
+MOUZA_CIRCLE = {"Joar Sahara": "Cantonment", "জোয়ার সাহারা": "Cantonment", "Boro Kathaldia": "Gulshan", "বড় কাঠালদিয়া": "Gulshan"}
+NAME_TITLES = ("মোঃ", "মোছাঃ", "মোসাঃ", "মোসাম্মৎ", "মোহাম্মদ", "মিসেস", "ডাঃ", "আলহাজ্ব", "মরহুম", "md.", "md", "mrs.", "mrs", "dr.")
+NAME_TAILS = ("গং", "ও অন্যান্য", "গংদের", "এবং অন্যান্য", "and others", "others")
+OWNER_HITS_MAX = 15  # an owner search with more rows than this is a common name: it can't point to one place
+NAME_TRIES = 3
+
+
+def circle_for(ask, mouza):
+    """The circle to pick for this mouza: a known exception, else the one in the ask."""
+    key = L.squash(L.latin_target(re.sub(r"^[\s0-9০-৯]+-\s*", "", L.bare(mouza or ""))))
+    for name, circle in MOUZA_CIRCLE.items():
+        if L.squash(L.latin_target(name)) == key:
+            return circle
+    return ask.get("upazila", "")
+
+
+def full_name(owner: str) -> str:
+    """An owner line as a full name to search: titles and "and others" taken off. Empty when it is a company,
+    the government, or a single word (a single word matches hundreds of records)."""
+    if L.kind_of(owner) in ("company", "government"):
+        return ""
+    t = re.sub(r"\s+", " ", owner).strip()
+    for tail in NAME_TAILS:
+        if t.endswith(tail):
+            t = t[: -len(tail)].strip()
+    words = [w for w in t.split(" ") if w.lower() not in NAME_TITLES]
+    return " ".join(words) if len(words) >= 2 else ""
+
+
+def rare_names(rows_by_dag):
+    """Full names from the neighbouring deeds' records, rarest first (on the fewest dags), longest first on a tie."""
+    seen = {}
+    for rows in rows_by_dag.values():
+        for n in {full_name(L.split_row(r)[1]) for r in rows} - {""}:
+            seen[n] = seen.get(n, 0) + 1
+    return sorted(seen, key=lambda n: (seen[n], -len(n), n))
+
+
+def find_across_line(site, ask, mouza, neighbours, placed, budget):
+    """The plot's own mouza has no deed in this row, so its dags can't be counted from a neighbour's. Rule 0b
+    (plot thread, 28 Dec): search a rare full owner name from the neighbouring deeds' records in the plot's own
+    mouza; the record that comes back names a dag near the mouza line, and the plot is searched around it.
+    It is a name match only, so the confidence is very low. Owner names go in his reply only."""
+    used = 0
+    nb_mouza = neighbours[0].get("mouza") or ask.get("mouza") or ""
+    nb_dags = [d for k in neighbours for d in (_num(x) for x in k.get("dags", [])) if d is not None][:4]
+    L.place(site, ask.get("district", ""), circle_for(ask, nb_mouza), "", nb_mouza, "mutation", wait=ask.get("_wait", 4.0))
+    rows = {}
+    for d in nb_dags:
+        rows[d] = site.search_dag(str(d).translate(L.BN_DIGITS))
+        used += 1
+    names = rare_names(rows)
+    picked = L.place(site, ask.get("district", ""), circle_for(ask, mouza), "", mouza, "mutation", wait=ask.get("_wait", 4.0))
+    tried, hit = [], None
+    for n in names[:NAME_TRIES]:
+        if not hasattr(site, "search_owner") or used >= budget - 4:
+            break
+        rs = site.search_owner(n)
+        used += 1
+        tried.append(n)
+        if 0 < len(rs) <= OWNER_HITS_MAX:
+            hit = (n, rs)
+            break
+    if not hit:
+        return None, used, tried
+    name, rs = hit
+    first = []
+    for r in rs[:2]:
+        pv = L.read_preview(site, r)
+        if pv.get("first_dag", "").isdigit():
+            first.append(int(pv["first_dag"]))
+    if not first:
+        return None, used, tried
+    centre = first[0]
+    reach = max(3, min(2 * placed["steps"], 6))
+    window = sorted(range(max(1, centre - reach), centre + reach + 1), key=lambda n: (abs(n - centre), n))[: max(4, budget - used - 3)]
+    info = {}
+    for n in sorted(window):
+        res = site.search_dag(str(n).translate(L.BN_DIGITS))
+        used += 1
+        ks = []
+        for r in res[:25]:
+            num, owner = L.split_row(r)
+            ks.append({"khatian": num or "", "owner": owner, "kind": L.kind_of(owner), "more_owners": L.more_owners(owner)})
+        kinds = [x["kind"] for x in ks]
+        info[n] = {"dag": str(n), "count": len(res), "khatians": ks, "developer": "company" in kinds,
+                   "only_developer": bool(ks) and set(kinds) == {"company"}, "government": "government" in kinds}
+    cands = [n for n in sorted(info, key=lambda n: (abs(n - centre), n)) if info[n]["count"]][:6]
+    deeds = ", ".join(f"plot {k.get('plot')}" for k in neighbours)
+    reasons = [placed["text"],
+               f"Plot {placed['plot']} is in mouza {mouza}, but the deeds you sent ({deeds}) are in mouza {nb_mouza}, and each mouza "
+               f"numbers its dags on its own. So I searched {mouza} for a rare full owner name from those deeds' records: "
+               f"{name} is on {len(rs)} record{'s' if len(rs) != 1 else ''} there, starting at dag {centre}.",
+               f"The plot likely sits in {mouza} dags near {centre}, by the mouza line. This is a name match only: "
+               "the same name can be another person.",
+               f"I searched dags {min(info)}-{max(info)} around {centre}."]
+    return (picked, info, used, cands, set(), reasons), used, tried
+
+
+def _same_mouza(a, b) -> bool:
+    a, b = (a or "").strip(), (b or "").strip()
+    if not a or not b:
+        return False
+    return L.squash(L.bare(a)) == L.squash(L.bare(b)) or L.squash(L.latin_target(a)) == L.squash(L.latin_target(b))
+
+
+def find_plot_by_mouza(site, ask):
+    """Plot-number mode, one mouza at a time. Each mouza numbers its dags on its own, so a deed plot only helps in
+    its own mouza: a neighbour's dags never carry over into another mouza (28 Dec: plot 12 is in Joar Shahara while
+    plots 04 and 34 next to it are in Boro Kathaldia)."""
+    target = (ask.get("mouza") or "").strip()
+    mouzas = [target] if target else [m for m in ask.get("mouzas", []) if m.strip()]
+    known = ask.get("known", [])
+    for k in known:
+        if not (k.get("mouza") or "").strip() and target:
+            k["mouza"] = target  # a deed with no mouza named is taken to be in the plot's own mouza
+    placed_any = place_plot(ask)  # the row and the count come from the layout, whatever the mouza
+    runs, cut = [], []
+    for m in mouzas:
+        here = [k for k in known if _same_mouza(k.get("mouza"), m)]
+        if not here:
+            cut.append(m)
+            continue
+        try:
+            placed = place_plot(dict(ask, known=here))
+        except L.Stop:
+            cut.append(m)
+            continue
+        runs.append((m, placed))
+    other = sorted({k.get("mouza") for k in known if k.get("mouza") and not any(_same_mouza(k.get("mouza"), m) for m in mouzas)})
+    deeds = ", ".join(f"plot {k.get('plot')}" for k in known if k.get("plot"))
+    # a mouza with no deed in this row: search across the mouza line by a rare owner name from the neighbours
+    neighbours = [k for k in known if k.get("mouza") and k.get("dags") and k.get("face") == (ask.get("faces") or [""])[0]
+                  and str(k.get("road", "")) == str(ask.get("road", ""))]
+    line, line_tried = {}, {}
+    parts = len(runs) + (len(cut) if neighbours else 0)
+    budget = max(6, MAX_SEARCHES // max(1, parts))
+    for m in list(cut):
+        if not neighbours:
+            break
+        res, _, tried = find_across_line(site, dict(ask, mouza=m), m, neighbours, placed_any, budget)
+        line_tried[m] = tried
+        if res:
+            line[m] = res
+            cut.remove(m)
+    if not runs and not line:
+        where = f"mouza {target}" if target else "mouza " + " or ".join(mouzas)
+        msg = (placed_any["text"] + f" Plot {placed_any['plot']} is in {where}, but the deeds you sent ({deeds}) are in "
+               + ("mouza " + ", ".join(other) if other else "another mouza")
+               + ". Each mouza numbers its dags on its own, so their dags can't point to plot " + placed_any["plot"] + "'s dag. "
+               + (f"I also searched {where} for {len(sum(line_tried.values(), []))} rare owner name"
+                  f"{'s' if len(sum(line_tried.values(), [])) != 1 else ''} from those deeds and found none I could use. "
+                  if sum(line_tried.values(), []) else "")
+               + f"To find it, send one deed of a plot in this row from {where} "
+               + f"(known 06 dags ... north {placed_any.get('road', '') or ask.get('road', '')} in {target or mouzas[0]}), "
+               + "or the dags the layout plan draws for it (plan dag ...), or check the mouza map.")
+        raise L.Stop(msg)
+    note = ""
+    if not target:
+        note = (f"I don't know plot {placed_any['plot']}'s own mouza, so I looked at " + " and ".join(mouzas) + ". "
+                + ("Only " + ", ".join(m for m, _ in runs) + " could be searched, from the deeds you sent there. " if cut and runs else "")
+                + (f"For {', '.join(cut)} I need a deed from that mouza in this row: each mouza numbers its dags on its own." if cut else "")
+                + (f" In {', '.join(line)} I searched by an owner name from the neighbours' deeds instead (a name match only)." if line else ""))
+    outs = []
+    for m, placed in runs:
+        a = dict(ask, mouza=m, _budget=budget)
+        picked, info, searched, ranked, excluded, reasons = find_by_plot(site, a, placed)
+        if not target:
+            reasons.append(f"These dags are in mouza {m}: right only if plot {placed['plot']} is in {m} too.")
+        outs.append(_finish(site, a, picked, info, searched, ranked, excluded, reasons, [str(n) for n in sorted(info)], "low", placed))
+    for m, res in line.items():
+        picked, info, searched, ranked, excluded, reasons = res
+        a = dict(ask, mouza=m, upazila=circle_for(ask, m), brs=False)
+        outs.append(_finish(site, a, picked, info, searched, ranked, excluded, reasons, [str(n) for n in sorted(info)],
+                            "very low (an owner name match across the mouza line)", placed_any))
+    if target:
+        outs.sort(key=lambda o: 0 if _same_mouza(o["mouza"], target) or _same_mouza(L.latin_target(o["mouza"]), target) else 1)
+    out = outs[0]
+    if note:
+        out["mouza_note"] = note.strip()
+    if target and other and not line:
+        out["mouza_note"] = (f"Plot {placed_any['plot']}'s own mouza is {target}. Deeds in {', '.join(other)} were not used to count "
+                             "its dags: their dags are numbered in another mouza.")
+    if len(outs) > 1:
+        out["also"] = [{"mouza": o["mouza"], "candidates": o["candidates"], "searched": o["searched"]} for o in outs[1:]]
+        out["searched"] = sum(o["searched"] for o in outs)
+    return out
+
+
 def find(site, ask):
     if ask.get("plan_dags"):
         if not (ask.get("mouza") or "").strip():
@@ -364,14 +555,11 @@ def find(site, ask):
         return _finish(site, ask, picked, info, searched, ranked, excluded, reasons, [str(n) for n in sorted(info)],
                        "high for the dag (from the plan)", None)
     if ask.get("plot") not in (None, ""):
-        placed = place_plot(ask)
-        if not (ask.get("mouza") or "").strip():
-            raise Stop("To find the plot I still need: the mouza (from the deed's schedule, তফসিল).")
+        if not (ask.get("mouza") or "").strip() and not ask.get("mouzas"):
+            raise Stop("To find the plot I still need: the plot's own mouza, from its own deed or allotment papers, not a neighbour's (or mouza unknown).")
         if not ask.get("size_katha"):
             raise Stop("To find the plot I still need: the plot size in katha.")
-        picked, info, searched, ranked, excluded, reasons = find_by_plot(site, ask, placed)
-        return _finish(site, ask, picked, info, searched, ranked, excluded, reasons, [str(n) for n in sorted(info)],
-                       "low", placed)
+        return find_plot_by_mouza(site, ask)
     need = check(ask)
     if need:
         raise Stop("To find the plot I still need: " + "; ".join(need) + ".")
@@ -379,7 +567,7 @@ def find(site, ask):
     if not center:
         raise Stop("The dag numbers should be digits, like 19066.")
     reach = max(3, min(int(ask.get("reach", 6)), 10))
-    picked = L.place(site, ask.get("district", ""), ask.get("upazila", ""), "", ask["mouza"], "mutation",
+    picked = L.place(site, ask.get("district", ""), circle_for(ask, ask["mouza"]), "", ask["mouza"], "mutation",
                      wait=ask.get("_wait", 4.0))
     rows, searched = sweep(site, ask, center, reach)
     info = {}
@@ -452,7 +640,7 @@ def _finish(site, ask, picked, info, searched, ranked, excluded, reasons, run_ou
     brs = {}
     if ranked and ask.get("brs", True) and searched < MAX_SEARCHES:
         try:
-            L.place(site, ask.get("district", ""), ask.get("upazila", ""), "BRS", ask["mouza"], "survey", wait=ask.get("_wait", 4.0))
+            L.place(site, ask.get("district", ""), circle_for(ask, ask["mouza"]), "BRS", ask["mouza"], "survey", wait=ask.get("_wait", 4.0))
             for n in ranked[: max(0, min(3, MAX_SEARCHES - searched))]:
                 rs = site.search_dag(str(n).translate(L.BN_DIGITS))
                 searched += 1

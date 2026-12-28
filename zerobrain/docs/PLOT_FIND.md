@@ -39,6 +39,14 @@ What it does:
    OpenStreetMap), the one free fact that would settle it, and the proof needed (developer's layout with dags,
    the mouza map, or the Tk 120 copy, which he orders himself).
 
+The plot's own mouza (28 Dec: plot 12 is in Joar Sahara, while plots 04 and 34 next to it are in Boro Kathaldia):
+it asks for the plot's own mouza and never carries a neighbour's mouza or dags over, because each mouza numbers
+its dags on its own. A deed's own mouza goes after its dags ("known 04 dags 19056 north 113 in Boro Kathaldia").
+When the plot's mouza has no deed in the row, it searches a rare full owner name from the neighbouring deeds'
+records in the plot's own mouza; the record that comes back names a dag near the mouza line, and it searches
+around that dag (very low confidence: a name match only). "mouza unknown" searches the project's mouzas and says
+which it could and couldn't search. Joar Sahara is listed under the Cantonment revenue circle on DLRMS.
+
 Rules it keeps (from the run's mistakes): deeds and sketches before maps; never name a road from a pin; ask which
 end and which neighbours to exclude up front; a developer-only dag may be road land; owner names are "name match
 only"; a check counts only if it uses a number not taken from the answer.

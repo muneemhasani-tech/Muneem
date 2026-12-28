@@ -471,6 +471,18 @@ class Browser:
         time.sleep(1.0)
         return self._rows()
 
+    def search_owner(self, name):
+        """The same free form as search_dag, with the owner box filled instead of the dag box."""
+        time.sleep(PAUSE_SECONDS)
+        self.page.get_by_role("button", name="অধিকতর অনুসন্ধান", exact=True).first.click()
+        time.sleep(0.6)
+        self.page.get_by_role("textbox", name="দাগ নংঃ").fill("")
+        box = self.page.get_by_role("textbox", name="মালিকের নামঃ")
+        box.fill(name)
+        box.locator("xpath=ancestor::*[2]").get_by_role("button", name="খুজুন").first.click()
+        time.sleep(1.0)
+        return self._rows()
+
     def preview(self, row):
         """Double-click opens the free preview. Read its label: value lines, then close it with its back arrow.
         The two buttons in NEVER_PRESS are only read, never clicked."""

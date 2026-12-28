@@ -88,3 +88,16 @@ an empty frontier area; a pin in the sea at 20.8, 89.0 read "doesn't cover this 
 | P33 | 7 katha (no legend), or a typed depth | Falls back to the depth | pytest p33 |
 | P34 | Dags read off the layout plan | Only those dags searched; high confidence for the dag; "only what the plan draws counts" | pytest p34, cargo f10 |
 | P35 | Plan dags with no mouza | Asks for the mouza | pytest p35 |
+| P36 | Plot 12 in Joar Sahara, deeds in Boro Kathaldia (28 Dec ground truth) | Picks Joar Sahara under Cantonment; searches a rare full owner name from plot 04's records there; dags near the hit (40627 in the fake); never searches Boro Kathaldia numbers in Joar Sahara; "name match only", very low confidence | pytest p36, cargo f05 |
+| P37 | A deed from the plot's own mouza in the row | Counts from that deed; neighbours in the other mouza are not used | pytest p37 |
+| P38 | Mouza unknown | Searches both mouzas (deed count in Boro Kathaldia, owner name in Joar Sahara) and says so | pytest p38, cargo f05 f12 |
+| P39 | Mouza unknown, deeds in both mouzas | Searches both from their own deeds; one shared search budget | pytest p39 |
+| P40 | No mouza at all | Asks for the plot's own mouza first, and says not to borrow a neighbour's | pytest p40, cargo f12 |
+| P41 | Deeds with no mouza named | Taken to be in the plot's own mouza (the old behaviour) | pytest p41 |
+| P42 | Mouza names typed loosely | Same mouza matches; two mouzas never do | pytest p42 |
+| P43 | Owner lines to full names | Titles and "and others" dropped; single words, companies and the government never searched | pytest p43 |
+| P44 | Which name first | The rarest full name (fewest dags), longest on a tie | pytest p44 |
+| P45 | A common name (more than 15 records) | Skipped for the next name | pytest p45 |
+| P46 | No name hit | Says what it searched and what to send; lists no dags | pytest p46 |
+| P47 | A site without the owner search | Falls back to asking for a deed from that mouza | pytest p47 |
+| P48 | Each mouza's revenue circle | Joar Sahara under Cantonment, Boro Kathaldia under Gulshan, any spelling | pytest p48 |
