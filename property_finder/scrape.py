@@ -74,7 +74,7 @@ def may_fetch(url: str) -> tuple[bool, str]:
     if state == "ok":
         if not rp.can_fetch(UA, url):
             return False, "disallowed by robots.txt"
-        if os.environ.get("CLAUDECODE") and not all(rp.can_fetch(a, url) for a in AI_AGENTS):
+        if (os.environ.get("CLAUDECODE") or os.environ.get("MRA_AI_AGENT")) and not all(rp.can_fetch(a, url) for a in AI_AGENTS):
             return False, "robots.txt bans AI crawlers (run it on your own computer)"
         return True, "allowed by robots.txt"
     return False, {"unreachable": "robots.txt unreachable", "blocked": "site refuses robots.txt", "error": "robots.txt server error"}[state]
