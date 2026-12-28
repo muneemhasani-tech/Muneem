@@ -71,3 +71,24 @@ def test_http_keeps_the_error_body(monkeypatch):
     monkeypatch.setattr(w.urllib.request, "urlopen", boom)
     code, body = w._http("https://google.serper.dev/search", b"{}", {})
     assert code == 400 and w.out_of_credit(code, body)
+
+
+def test_claude_web_search_file_is_the_last_resort(monkeypatch, tmp_path):
+    import json
+    f = tmp_path / "hits.json"
+    f.write_text(json.dumps({"q1": [{"title": "10 katha plot sale Bashundhara", "url": "https://bikroy.com/a.html"},
+                                    {"title": "bad", "url": "javascript:x"}]}))
+    calls = setup(monkeypatch, {"serper": (400, {"message": "Not enough credits"}), "brightdata": (200, BD_OK), "brave": (200, BRAVE_OK)},
+                  keys=("SERPER_API_KEY",))
+    monkeypatch.setenv("SEARCH_HITS_FILE", str(f))
+    assert w.provider_from_env() == ("auto", "serper,claude")
+    code, hits = w.run_query("auto", "", "q1")
+    assert code == 200 and [h["url"] for h in hits] == ["https://bikroy.com/a.html"] and calls == ["serper"]
+    assert w.run_query("auto", "", "not in file") == (200, [])
+
+
+def test_bangla_bikroy_ad_counts_but_category_does_not():
+    ad = "https://bikroy.com/bn/gulshan/houses-apartments-for-sale/4100-sft-exvlusive-4-bed-shanta-built-flat-sale-gulshan-2-ko3cHaJWTzcuxU9RBjl6BHaf.html"
+    assert w.is_listing(ad, "4100 sft 4 bed flat sale gulshan 2", False, True)
+    for cat in ("https://bikroy.com/bn/gulshan/43-flats-for-sale", "https://bikroy.com/bn/gulshan/43-flats-for-sale/3-bedrooms"):
+        assert not w.is_listing(cat, "flats", False, True)

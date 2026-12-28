@@ -107,7 +107,21 @@ def _env_keys() -> list[tuple[str, str]]:
            "brightdata": os.environ.get("BRIGHTDATA_API_KEY", "") if os.environ.get("BRIGHTDATA_ZONE") else "",
            "brave": os.environ.get("BRAVE_API_KEY", "")}
     order = [p.strip().lower() for p in os.environ.get("SEARCH_ORDER", "").split(",") if p.strip().lower() in env] or list(ORDER)
-    return [(p, env[p]) for p in order if env[p]]
+    keys = [(p, env[p]) for p in order if env[p]]
+    hits_file = os.environ.get("SEARCH_HITS_FILE", "")
+    if hits_file and Path(hits_file).is_file():  # the last resort, needs no account: results the routine's own Claude web search saved
+        keys.append(("claude", hits_file))
+    return keys
+
+
+def _file_hits(path: str, q: str) -> list[dict]:
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = d.get(q, []) if isinstance(d, dict) else []
+    return [{"title": str(r.get("title", ""))[:300], "url": str(r.get("url", "")), "snippet": str(r.get("snippet", ""))[:600],
+             "date": "", "via": ""} for r in rows if isinstance(r, dict) and str(r.get("url", "")).startswith("http")][:20]
 
 
 def cap(prov: str) -> int:
@@ -171,6 +185,8 @@ def run_query(prov: str, key: str, q: str, tbs: str = "", page: int = 1) -> tupl
 
 
 def _one(prov: str, key: str, q: str, tbs: str = "", page: int = 1) -> tuple[int, list[dict], dict]:
+    if prov == "claude":
+        return 200, (_file_hits(key, q) if page == 1 else []), {}
     if prov == "brightdata":
         params = {"q": q, "gl": "bd", "num": 10, "brd_json": 1}
         if tbs:
@@ -239,7 +255,7 @@ def expand(areas: list[str]) -> list[tuple[dict, str, str]]:
 CRAWLED = re.compile(r"(?:^|\.)(bproperty\.com|bdhousing\.com|aabason\.com|homefairbd\.com|propertyfinderbd\.com|concordcps\.com)$")
 NOT_A_LISTING = re.compile(
     r"youtube\.com|youtu\.be|wikipedia\.org|/(?:areas?|locations?|service-area|types?|phases?|category|categories|"
-    r"pages|tags?|blog|news|search)(?:/|$)|bikroy\.com/(?:bn|en)/(?!ad/)[^/]+/[^/]*for-(?:sale|rent)|[?&]q=", re.I)
+    r"pages|tags?|blog|news|search)(?:/|$)|bikroy\.com/(?:bn|en)/(?!ad/)[^/]+/[^/]*for-(?:sale|rent)/?(?:$|[?#]|/[^/]{1,19}/?(?:$|[?#]))|[?&]q=", re.I)
 
 
 FOREIGN = re.compile(r"purvanchal|purvanchal\s*express|lucknow|varanasi|gorakhpur|prayagraj|allahabad|noida|ghaziabad|uttar pradesh|bihar|patna|karachi|lahore|islamabad|pakistan|kolkata|calcutta|india\b|₹|\brs\.?\s?\d|gulshan[\s-]*e[\s-]*(?:iqbal|maymar|mehran)|bilawal|\b\d+\s*(?:sq\.?\s*)?yards?\b|maymar|rajarhat|new town,? kol|\d?\s?bhk\b|\bgaz\b|\bandal\b|kanker|\bmumbai\b|\bdelhi\b|\bkarachi\b", re.I)

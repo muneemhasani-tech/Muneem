@@ -6,6 +6,7 @@
    | desk leads.csv --routes associates.json --out desk.json   (today's no-number leads for the shared Lead Desk)
    | mail --routes associates.json leads-*.csv --out DIR   (one email per associate, their areas only)
    | send --manifest DIR/manifest.json [--png onepager.png]   (send through the owner's Gmail Apps Script, MRA_MAILER_URL)
+   | queries [--sites sites.json] [--max 20] --out queries.json   (today's searches, for the no-account fallback)
    | weekly leads-*.csv stats-*.json --out DIR   (the associates' weekly one-pager email)"""
 import getpass
 import json
@@ -46,6 +47,14 @@ elif cmd == "scout":
           f"leads: {info['leads']}\ndigest: {info['digest']}\nseen: {info['seen']}")
     if info.get("playbook"):
         print(f"playbook: {info['playbook']}" + "".join(f"\nlearned: {l}" for l in info["lessons"]))
+elif cmd == "queries":  # today's planned searches, for the routine to run with its own web search when every engine is dry
+    import datetime as dt
+    from . import scout, sites as site_dir
+    opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
+    qs = [s["q"] for s in scout.plan(dt.date.today(), None, site_dir.active(opt("--sites")))][:int(opt("--max", "20"))]
+    out = opt("--out", "queries.json")
+    open(out, "w", encoding="utf-8").write(json.dumps(qs, ensure_ascii=False, indent=1))
+    print(f"{len(qs)} queries -> {out}")
 elif cmd == "learn":
     from . import learn
     opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
