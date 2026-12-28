@@ -104,6 +104,19 @@ applications in my particular computer, like using the Instagram edits tool".
 - **A 50-second watchdog** inside the helper always answers before the bot's 60-second kill. Running out of time is
   reported as "nothing is confirmed", never as done.
 
+## Live test from Telegram (2026-12-28, 20:53 to 21:39)
+
+1. "Open mrarealestatebd.com…" → the real menu was listed; the browser's saved page confirms it opened.
+2. A click after the page was read in the same message → refused, by design.
+3. The model once copied an earlier card into its own words (a "CAP-5" that didn't exist; Approve did nothing).
+   Fixed: only cards the broker really made can appear (`strip_fake_cards`).
+4. "Click the Services link on mrarealestatebd.com" → a real card (exact words, no element number). Approved → it
+   landed on services.html; the reply is now short.
+5. "Type Purbachal into the Search Wikipedia box…" → a card showing the typed text. The model's element number was
+   wrong, but the exact words matched one field. Approved → the Purbachal article opened.
+6. "Open facebook.com" → refused as not an allowed site.
+7. Also checked by hand: Wikipedia's "Donate" link is refused as a payment button, even without an element number.
+
 ## Go-live gate
 
 Each phase is built and proven in a zero-token simulation first, with the setting off on the live bot. Switching
