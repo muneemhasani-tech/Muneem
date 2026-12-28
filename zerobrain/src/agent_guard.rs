@@ -18,6 +18,25 @@ pub const FINAL_NUDGE: &str = "You have not replied yet. Give your final answer 
 pub const NO_ANSWER: &str = "Sorry, I couldn't put an answer together just now. Please ask again, or say it another way.";
 pub const NOT_RUN: &str = "I tried to use one of my tools, but the step didn't go through. Please ask me again.";
 pub const CUT_OFF_NOTE: &str = "(My reply was cut off by the length limit. Say \"continue\" for the rest.)";
+pub const NOTHING_RAN: &str = "(Correction: nothing was run on your computer in this reply, so any program result above is not real. Every real run shows a ⏳ approval card first, then a \"ran CAP-...\" message.)";
+
+/// He asks for a program to be run on his computer ("run python3 --version on my computer", "use computer_run",
+/// "launch cli-anything-mermaid"). Words only: used to correct a reply that ran nothing.
+pub fn asks_to_run(text: &str) -> bool {
+    let t = text.to_lowercase();
+    let words: Vec<&str> = t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).filter(|w| !w.is_empty()).collect();
+    let verb = words.iter().any(|w| matches!(*w, "run" | "execute" | "launch" | "start"));
+    let named_tool = t.contains("computer_run") || t.contains("cli-anything") || t.contains("cli-hub");
+    let object = words.iter().any(|w| matches!(*w, "computer" | "laptop" | "pc" | "program" | "command" | "terminal" | "cli")) || t.contains(" --");
+    named_tool || (verb && object)
+}
+
+/// The reply reads like program output ("exit code 0", "ran CAP-").
+pub fn claims_run(answer: &str) -> bool {
+    let a = answer.to_lowercase();
+    a.contains("exit code") || a.contains("ran cap-") || a.contains("command output")
+}
+
 pub const MEMORY_CORRECTION: &str = "(Correction: that was not saved to memory. Say \"remember ...\" and I'll save it.)";
 
 pub const ANNOUNCE_NUDGE: &str = "You said you would do something but made no tool call. If one of your tools can do it, call it now; otherwise give the owner the answer now.";
@@ -413,6 +432,27 @@ pub fn summarize_findings(found: &[(String, String)]) -> Option<String> {
 
 /// A reply that says it saved something to memory ("I've saved that", "I'll remember"). Narrow on purpose:
 /// "I don't remember" or "do you want me to remember it?" are not claims.
+#[cfg(test)]
+mod run_claim_tests {
+    use super::*;
+    #[test]
+    fn asks_to_run_spots_run_requests_only() {
+        for yes in [
+            "Use computer_run to run python3 --version on my computer.",
+            "run cli-anything-mermaid --help",
+            "Can you launch the program on my laptop?",
+            "execute this command please",
+            "cli-hub list",
+        ] {
+            assert!(asks_to_run(yes), "{yes}");
+        }
+        for no in ["run the numbers for Bashundhara flats", "how long is the run to Uttara?", "what does a computer cost in Dhaka", "Start a post for tomorrow"] {
+            assert!(!asks_to_run(no), "{no}");
+        }
+        assert!(claims_run("exit code 0\n{}") && !claims_run("Python 3.12.3."));
+    }
+}
+
 pub fn claims_memory_save(answer: &str) -> bool {
     let a = answer.to_lowercase().replace('’', "'");
     if a.contains('?') && !a.contains("saved") {

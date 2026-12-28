@@ -260,8 +260,14 @@ impl Agent {
         let mut memory_saved = false;
         let mut rounds = 0usize; // tool rounds
         let mut model_calls = 0usize;
+        // computer_run was asked for in this turn (queued for approval or run); see NOTHING_RAN below
+        let can_run = self.tools.iter().any(|t| t.spec().name == "computer_run");
+        let program_asked = std::sync::atomic::AtomicBool::new(false);
         let finish = |answer: String, approvals: &[String], memory_saved: bool, cut: bool| -> String {
             let mut answer = redact(answer.trim(), &self.secrets);
+            if can_run && !program_asked.load(std::sync::atomic::Ordering::Relaxed) && (g::asks_to_run(user_text) || g::claims_run(&answer)) {
+                answer.push_str(&format!("\n\n{}", g::NOTHING_RAN));
+            }
             if !memory_saved && g::claims_memory_save(&answer) {
                 answer.push_str(&format!("\n\n{}", g::MEMORY_CORRECTION));
             }
@@ -412,6 +418,9 @@ impl Agent {
                         None => format!("error: arguments are not valid JSON ({})", call.arguments.chars().take(80).collect::<String>()),
                         Some(args) => match self.broker.check(&call.name, &args, if tainted { Origin::Untrusted } else { origin }) {
                             Verdict::Allow => {
+                                if call.name == "computer_run" {
+                                    program_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
                                 let res = match early.remove(&ci) {
                                     Some(r) => r,
                                     None => t.call(args.clone()).await,
@@ -439,6 +448,9 @@ impl Agent {
                                 if tainted { " (this turn already read untrusted web/email content; ask the owner to send a fresh message for that action)" } else { "" }
                             ),
                             Verdict::NeedsApproval { id, summary } => {
+                                if call.name == "computer_run" {
+                                    program_asked.store(true, std::sync::atomic::Ordering::Relaxed);
+                                }
                                 approvals.push(redact(&format!("⏳ needs your approval: {summary}\n/approve {id} | /deny {id}"), &self.secrets));
                                 format!("queued for owner approval as {id}; it has NOT run. Tell the owner it is waiting for their /approve.")
                             }
@@ -695,6 +707,30 @@ pub mod tests {
         a.respond("run python", "").await.unwrap();
         assert!(a.run_approved("CAP-2").await.is_err());
         assert_eq!(a.broker().pending_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_made_up_program_result_is_corrected() {
+        let ran = Arc::new(Mutex::new(vec![]));
+        let tools = || -> Vec<Arc<dyn Tool>> { vec![Arc::new(Fake("computer_run", ran.clone()))] };
+        // no tool call at all: the reply invents a result
+        let a = Agent::new(ScriptedLlm::new(vec![Message::new("assistant", "Python 3.12.3.")]), tools(), vec![]);
+        let out = a.respond("Use computer_run to run python3 --version on my computer.", "").await.unwrap();
+        assert!(out.starts_with("Python 3.12.3.") && out.contains(crate::agent_guard::NOTHING_RAN), "{out}");
+        // a real request queued for approval: no correction
+        let a = Agent::new(
+            ScriptedLlm::new(vec![tool_call("computer_run", r#"{"argv":["cli-anything-mermaid","--help"]}"#), Message::new("assistant", "Waiting.")]),
+            tools(),
+            vec![],
+        );
+        let out = a.respond("run cli-anything-mermaid --help", "").await.unwrap();
+        assert!(out.contains("/approve CAP-1") && !out.contains(crate::agent_guard::NOTHING_RAN), "{out}");
+        // an ordinary question: no correction
+        let a = Agent::new(ScriptedLlm::new(vec![Message::new("assistant", "About 1.2 crore.")]), tools(), vec![]);
+        assert!(!a.respond("run the numbers for a Bashundhara flat", "").await.unwrap().contains("nothing was run"));
+        // without computer_run installed the line never appears
+        let a = Agent::new(ScriptedLlm::new(vec![Message::new("assistant", "exit code 0")]), vec![], vec![]);
+        assert!(!a.respond("run ls on my computer", "").await.unwrap().contains("nothing was run"));
     }
 
     #[tokio::test]
