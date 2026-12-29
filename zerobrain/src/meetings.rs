@@ -111,6 +111,12 @@ pub fn notes_text(c: &MeetingsConfig) -> &'static str {
     if backend(c) == Backend::None { NO_BACKEND } else { NOTES_USAGE }
 }
 
+/// The transcript was made and no engine may write notes from it: the owner chose transcripts only
+/// (2026-12-29), so this is a finished meeting, not a failure.
+pub fn transcript_only(err: &str) -> bool {
+    err.contains("No engine that keeps meeting text private")
+}
+
 /// A failed meeting's reason in plain words (the full error stays in error.txt and the log).
 pub fn plain_failure(err: &str) -> &'static str {
     let e = err.to_lowercase();
@@ -983,6 +989,11 @@ pub fn meetings_list_out(c: &MeetingsConfig) -> crate::menu::Out {
     let mut rows = rows;
     for (stamp, err) in failed.iter().take(5) {
         let when = stamp_label(stamp);
+        if transcript_only(err) && c.out_dir.join(stamp).join("transcript.md").exists() {
+            s.push_str(&format!("• Transcript from {when}\n"));
+            rows.push(vec![(format!("📄 Transcript ({when})"), format!("/meetings full {stamp}"))]);
+            continue;
+        }
         s.push_str(&format!("• The recording from {when} didn't work: {}\n", plain_failure(err)));
         if backend(c) != Backend::None {
             rows.push(vec![(format!("🔁 Try again ({when})"), format!("/meetings retry {stamp}"))]);
@@ -1102,6 +1113,16 @@ impl Daemon {
             let _ = std::fs::write(out.join("error.txt"), format!("{e:#}"));
             eprintln!("meeting {stamp}: {}", crate::config::redact(&format!("{e:#}"), &self.cfg.secrets()));
             let what = title.unwrap_or_else(|| format!("recording {stamp}"));
+            let transcript = out.join("transcript.md");
+            if transcript_only(&format!("{e:#}")) && transcript.exists() {
+                // transcripts only: send the text itself, no error and no Try again
+                let cap = format!("📄 Transcript saved for {what}.");
+                if self.notifier.send_file(&transcript, &cap).await.is_err() {
+                    let keyboard = crate::menu::keyboard(vec![vec![("📄 Transcript".to_string(), format!("/meetings full {stamp}"))]]);
+                    self.send_out(&crate::menu::Out { text: cap, keyboard }).await;
+                }
+                return r;
+            }
             let why = plain_failure(&format!("{e:#}"));
             let keyboard = crate::menu::keyboard(vec![vec![("🔁 Try again".to_string(), format!("/meetings retry {stamp}"))]]);
             self.send_out(&crate::menu::Out { text: format!("❌ Meeting notes for {what} didn't work: {why}."), keyboard }).await;
@@ -1206,7 +1227,12 @@ impl Daemon {
         if file.size.is_some_and(|s| s > crate::telegram::MAX_DOWNLOAD_BYTES) {
             return self.reply_pub("That file is over 20 MB, and Telegram doesn't let bots download bigger files. Send it in parts, or record at a lower (voice) quality.").await;
         }
-        self.reply_pub("📝 Got it. I'll transcribe it and send the notes when they're ready (a few minutes for a long call).").await;
+        let writes_notes = self.meeting_llm().is_ok_and(|l| {
+            let e = l.engines();
+            private_exclude(&e, self.cfg.meetings.allow_gemini).len() < e.len()
+        });
+        let what = if writes_notes { "the notes" } else { "the transcript" };
+        self.reply_pub(&format!("📝 Got it. I'll transcribe it and send {what} when it's ready (a few minutes for a long call).")).await;
         let d = self.clone();
         tokio::spawn(async move {
             let _ = d.process_telegram_audio(&file, title).await;
@@ -1225,7 +1251,11 @@ impl Daemon {
                 let file = [dir.join("notes.md"), dir.join("transcript.md")].into_iter().find(|p| p.exists());
                 match file {
                     Some(f) => {
-                        let cap = format!("Meeting notes {} (the transcript is in transcript.md on the laptop)", clean_stamp(stamp));
+                        let cap = if f.ends_with("transcript.md") {
+                            format!("Transcript {}", clean_stamp(stamp))
+                        } else {
+                            format!("Meeting notes {} (the transcript is in transcript.md on the laptop)", clean_stamp(stamp))
+                        };
                         if let Err(e) = self.notifier.send_file(&f, &cap).await {
                             self.reply_pub(&format!("❌ couldn't send the notes: {e}")).await;
                         }
@@ -1589,5 +1619,26 @@ not a line [x --> y] at all\n";
         assert_eq!(backend(&c), Backend::WhisperCpp, "local first");
         assert!(c.allow_gemini);
         assert_eq!(MeetingsConfig::from_map(&env(&[]), data, &env(&[("GROQ_API_KEY", "g")])).groq_model, "whisper-large-v3-turbo");
+    }
+
+    #[test]
+    fn a_transcript_only_meeting_offers_the_transcript_not_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let env: HashMap<String, String> = [("WHISPER_CPP_BIN", "whisper-cli"), ("WHISPER_MODEL", "/m/ggml-base.bin")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let c = MeetingsConfig::from_map(&env, dir.path(), &HashMap::new());
+        let (t, f) = (c.out_dir.join("tg-20261229-183926"), c.out_dir.join("tg-20261229-190000"));
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::create_dir_all(&f).unwrap();
+        std::fs::write(t.join("transcript.md"), "# Transcript\n").unwrap();
+        std::fs::write(t.join("error.txt"), NO_PRIVATE_ENGINE).unwrap();
+        std::fs::write(f.join("error.txt"), "boom").unwrap();
+        assert!(transcript_only(NO_PRIVATE_ENGINE) && !transcript_only("boom"));
+        let out = meetings_list_out(&c);
+        assert!(out.text.contains("• Transcript from 29 Dec 6:39 PM"), "{}", out.text);
+        assert!(!out.text.contains("6:39 PM didn't work"), "{}", out.text);
+        assert!(out.text.contains("7:00 PM didn't work: something went wrong"), "a real failure still says so: {}", out.text);
+        let kb = serde_json::to_string(&out.keyboard).unwrap();
+        assert!(kb.contains("/meetings full tg-20261229-183926") && !kb.contains("/meetings retry tg-20261229-183926"), "{kb}");
+        assert!(kb.contains("/meetings retry tg-20261229-190000"), "{kb}");
     }
 }
