@@ -171,6 +171,7 @@ fn route_order_matches_the_workers_test_vectors() {
                             calls_today: s["callsToday"].as_u64().unwrap_or(0) as u32,
                             median_ms: s["medianMs"].as_f64(),
                             quota_last_hour: s["quotaErrLastHour"].as_bool().unwrap_or(false),
+                            busy_recent: s["busyRecent"].as_bool().unwrap_or(false),
                         };
                         (id.clone(), st)
                     })
