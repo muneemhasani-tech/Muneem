@@ -576,3 +576,57 @@ describe("429s: a day's quota and a per-minute limit are not the same", () => {
   });
 });
 
+describe("busy engines: Google's 503 'high demand' and hangs (measured 29 Dec)", () => {
+  it("an engine whose last 2 calls were busy or hung is skipped for 15 minutes; one bad call is not enough", async () => {
+    const { BUSY_PAUSE_MS } = await import("../src/engines");
+    expect(BUSY_PAUSE_MS).toBe(15 * 60_000);
+    const min = 60_000;
+    // gemini-flash: a 503 then a hang, both recent -> paused
+    await row({ engine: "gemini-flash", ok: 0, err: "http5xx", at: T - 5 * min });
+    await row({ engine: "gemini-flash", ok: 0, err: "timeout", at: T - 2 * min });
+    // gemini-flash-lite: one hang, then it answered -> not paused
+    await row({ engine: "gemini-flash-lite", ok: 0, err: "timeout", at: T - 4 * min });
+    await row({ engine: "gemini-flash-lite", ok: 1, err: "", at: T - 3 * min });
+    // gemma: a single 503 -> not paused
+    await row({ engine: "gemma", ok: 0, err: "http5xx", at: T - 1 * min });
+    // glm-flash: two hangs, but long ago -> not paused any more
+    await row({ engine: "glm-flash", ok: 0, err: "timeout", at: T - 40 * min });
+    await row({ engine: "glm-flash", ok: 0, err: "timeout", at: T - 30 * min });
+    // groq-qwen: two refusals of another kind (bad request) -> not this pause
+    await row({ engine: "groq-qwen", ok: 0, err: "http4xx", at: T - 2 * min });
+    await row({ engine: "groq-qwen", ok: 0, err: "http4xx", at: T - 1 * min });
+    const s = await engineStats(DB, "plan", T, 60, T - (T % 86_400_000));
+    expect(s["gemini-flash"].busyRecent).toBe(true);
+    expect(s["gemini-flash-lite"].busyRecent).toBeUndefined();
+    expect(s.gemma.busyRecent).toBeUndefined();
+    expect(s["glm-flash"].busyRecent).toBeUndefined();
+    expect(s["groq-qwen"].busyRecent).toBeUndefined();
+    const engines = [{ id: "gemini-flash", daily_requests: 20, strengths: ["plan"], vision: false }, { id: "gemini-flash-lite", daily_requests: 500, strengths: [], vision: false }];
+    expect(routeOrder(engines, "plan", s, ROUTER)).toEqual(["gemini-flash-lite"]);
+    // 15 minutes after its last failure it is tried again
+    const later = await engineStats(DB, "plan", T + 14 * min, 60, T - (T % 86_400_000));
+    expect(later["gemini-flash"].busyRecent).toBeUndefined();
+  });
+  it("an ask skips the busy engine and answers from the next one without waiting on it", async () => {
+    const env = { DB, LLM_API_KEY: "k" };
+    const min = 60_000;
+    await row({ engine: "gemini-flash", ok: 0, err: "http5xx", at: T - 3 * min });
+    await row({ engine: "gemini-flash", ok: 0, err: "http5xx", at: T - 2 * min });
+    const flash = ENGINES.find((e) => e.id === "gemini-flash")!.model;
+    const lite = ENGINES.find((e) => e.id === "gemini-flash-lite")!.model;
+    const seen = stubFetch({ [flash]: () => new Response("busy", { status: 503 }), [lite]: () => okJson("hello") });
+    const a = await askEngines(env, [{ role: "user", content: "plan my week" }], { kind: "plan", now: () => T });
+    expect(a.engine.id).toBe("gemini-flash-lite");
+    expect(seen).not.toContain(flash);
+  });
+  it("when every engine is busy they are still tried rather than no answer at all", async () => {
+    const env = { DB, LLM_API_KEY: "k" };
+    for (const id of ["gemini-flash", "gemini-flash-lite", "gemma"]) {
+      await row({ engine: id, ok: 0, err: "timeout", at: T - 3 * 60_000 });
+      await row({ engine: id, ok: 0, err: "http5xx", at: T - 2 * 60_000 });
+    }
+    const order = await orderFor(env, { kind: "chat", now: () => T });
+    expect(order.length).toBeGreaterThan(0);
+  });
+});
+
