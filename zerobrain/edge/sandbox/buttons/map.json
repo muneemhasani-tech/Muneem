@@ -243,14 +243,13 @@
    "id": "places_m",
    "symbol": "📍",
    "label": "Saved places",
-   "intro": "Places and tours.",
+   "intro": "Nearby places and saved pins.",
    "groups": [
     {
      "title": "",
      "jobs": [
       "place",
-      "pins",
-      "tour"
+      "pins"
      ]
     }
    ]
@@ -275,14 +274,13 @@
    "id": "designs_m",
    "symbol": "🎬",
    "label": "Post designs",
-   "intro": "Designs and videos.",
+   "intro": "Picture posts and photos.",
    "groups": [
     {
      "title": "",
      "jobs": [
       "design",
-      "library",
-      "edit"
+      "library"
      ]
     }
    ]
@@ -1551,16 +1549,9 @@
   {
    "id": "pins",
    "label": "Saved places",
-   "does": "Places you saved, on a map",
+   "does": "Places you saved, each with a map link; tap Save a place to add one",
    "where": "cloud",
    "command": "/pins"
-  },
-  {
-   "id": "tour",
-   "label": "3D tours",
-   "does": "3D tours made from floor plans",
-   "where": "cloud",
-   "command": "/tour"
   },
   {
    "id": "work_new",
@@ -1997,13 +1988,6 @@
    "does": "Post drafts in your voice",
    "where": "laptop",
    "command": "write 3 posts"
-  },
-  {
-   "id": "edit",
-   "label": "Video edits",
-   "does": "Premiere edits on the Mac",
-   "where": "mac",
-   "command": "/edit"
   },
   {
    "id": "hire",

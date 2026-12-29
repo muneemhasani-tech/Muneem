@@ -105,10 +105,9 @@ Tap what you need. You can also just type, or send a voice note.
 [ ‹ Back ]             [ ⌂ Home ]            
 
 == 📍 Saved places ==
-📍 Places and tours.
+📍 Nearby places and saved pins.
 [ Nearby places ]
 [ Saved places ] 
-[ 3D tours ]     
 [ ‹ Back ]        [ ⌂ Home ]       
 
 == ✍ Sell ==
@@ -119,10 +118,9 @@ Tap what you need. You can also just type, or send a voice note.
 [ ‹ Back ]           [ ⌂ Home ]          
 
 == 🎬 Post designs ==
-🎬 Designs and videos.
+🎬 Picture posts and photos.
 [ Make a picture post ]
 [ Picture library ]    
-[ Video edits ]        
 [ ‹ Back ]              [ ⌂ Home ]             
 
 == 📣 MRA ==
@@ -289,9 +287,9 @@ Runs: /cost 1cr flat developer
 
 == After a photo with no caption ==
 Got your photo. What should I do with it?
-[ What is this? ]   
-[ Floor plan to 3D ]
-[ More… ]           
+[ What is this? ]    
+[ Read a floor plan ]
+[ More… ]            
 
 == A loose typed message: "khatian check" ==
 I'm not sure what you mean. Is it one of these?
@@ -300,4 +298,4 @@ I'm not sure what you mean. Is it one of these?
 [ Papers needed ]     
 [ ⌂ Home ]            
 
-Screens reachable: 345. Jobs: 75.
+Screens reachable: 343. Jobs: 73.

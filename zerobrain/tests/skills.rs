@@ -484,6 +484,37 @@ fn phrase_matching() {
     assert!(reg.match_phrase("what's the weather").is_none());
 }
 
+#[test]
+fn plain_words_design_requests() {
+    let p = visual::plain_request;
+    assert_eq!(p("Make a carousel on why plot buyers should check the khatian").as_deref(), Some("carousel why plot buyers should check the khatian"));
+    assert_eq!(p("Can you create an MRA carousel about mutation papers?").as_deref(), Some("carousel mutation papers?"));
+    assert_eq!(p("please make a 5-slide carousel on papers to check before buying a flat").as_deref(), Some("carousel 5 slides: papers to check before buying a flat"));
+    assert_eq!(p("make a carousel of 4 slides on khas land").as_deref(), Some("carousel 4 slides: khas land"));
+    assert_eq!(p("make 5 slides on flat handover").as_deref(), Some("carousel 5 slides: flat handover"));
+    assert_eq!(p("Make a carousel: why plot buyers should check the khatian").as_deref(), Some("carousel why plot buyers should check the khatian"));
+    assert_eq!(p("make a carousel why the khatian matters").as_deref(), Some("carousel why the khatian matters"));
+    assert_eq!(p("make a carousel post for instagram about rent in Gulshan").as_deref(), Some("carousel rent in Gulshan"));
+    assert_eq!(p("Make a static post about our new office").as_deref(), Some("static our new office"));
+    assert_eq!(p("give me a picture post on flat prices in Bashundhara").as_deref(), Some("static flat prices in Bashundhara"));
+    assert_eq!(p("I need a carousel on khatian\nFacts: CS, RS and BS records").as_deref(), Some("carousel khatian\nFacts: CS, RS and BS records"));
+    for chat in [
+        "What is a carousel?",
+        "make the carousel shorter",
+        "make a carousel",
+        "make a carousel on",
+        "is a carousel better than a static?",
+        "design a carousel component for the website",
+        "build a carousel on the homepage",
+        "make a post about the khatian",
+        "fix the carousel code in the repo",
+        "/skill mra-visual-posts make carousel khatian",
+        "remind me to make a carousel on khatian at 5pm",
+    ] {
+        assert_eq!(p(chat), None, "{chat}");
+    }
+}
+
 // ---------- daemon wiring ----------
 
 #[derive(Default)]
@@ -567,7 +598,8 @@ async fn phrase_trigger_runs_posts_without_triage() {
 async fn skill_commands_list_show_enable_lessons() {
     let e = env_with(|_| {});
     e.daemon.handle_text("/skills").await;
-    assert!(e.said().last().unwrap().contains("mra-written-posts") && e.said().last().unwrap().contains("off"));
+    let l = e.said().last().unwrap().clone();
+    assert!(l.contains("Written posts: off") && !l.contains("mra-written-posts") && !l.contains("for X"), "{l}");
     e.daemon.handle_text("/skill enable mra-written-posts").await;
     assert!(e.said().last().unwrap().contains("scheduled"));
     assert!(e.daemon.skill_state.lock().unwrap().is_enabled("mra-written-posts"));
@@ -792,6 +824,102 @@ async fn designs_are_written_checked_drawn_changed_and_handed_over() {
             std::fs::copy(f, Path::new(&dir).join(f.file_name().unwrap())).unwrap();
         }
     }
+}
+
+/// A channel that keeps what a person would see: texts, picture sets and button cards.
+#[derive(Default)]
+struct Shown {
+    said: Mutex<Vec<String>>,
+    photos: Mutex<Vec<Vec<PathBuf>>>,
+    cards: Mutex<Vec<(String, serde_json::Value)>>,
+}
+#[async_trait]
+impl Notifier for Shown {
+    async fn send(&self, text: &str) -> Result<()> {
+        self.said.lock().unwrap().push(text.to_string());
+        Ok(())
+    }
+    async fn send_with_buttons(&self, text: &str, keyboard: &serde_json::Value) -> Result<()> {
+        self.cards.lock().unwrap().push((text.to_string(), keyboard.clone()));
+        Ok(())
+    }
+    async fn send_photos(&self, files: &[PathBuf]) -> Result<()> {
+        self.photos.lock().unwrap().push(files.to_vec());
+        Ok(())
+    }
+}
+
+fn khatian_json() -> String {
+    serde_json::json!({
+        "eyebrow": "Plot buyers",
+        "headline": "Check the khatian before you pay",
+        "gold": "khatian",
+        "body": "",
+        "slides": [
+            {"headline": "Who owns it on record", "gold": "owns", "body": "The khatian shows the owner on government record. The name must match the seller."},
+            {"headline": "Follow the chain", "gold": "chain", "body": "Trace the owner from the old CS and RS records to today's record."},
+            {"headline": "Watch for khas land", "gold": "khas", "body": "Government land can never be sold to you, whatever the papers say."},
+            {"headline": "Check the mutation", "gold": "mutation", "body": "The land office must have moved the plot into the seller's name."}
+        ],
+        "end": {"headline": "Not sure about a plot?", "gold": "plot", "body": "Send us the dag and mouza and we will tell you what to check."},
+        "caption": "The khatian tells you who really owns a plot.\nSave this before your next site visit.\nQuestions? Message MRA or visit mrarealestatebd.com"
+    })
+    .to_string()
+}
+
+/// Live test 7 of docs/GO_LIVE_2026-12-28.md (29 Dec 2026): the owner asked in plain words and got a chat answer
+/// with a slide outline, no pictures and no buttons. Plain words must reach the design the same way the button does.
+#[tokio::test]
+async fn a_plain_words_carousel_request_draws_the_slides_and_waits_for_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (ws, mem, data) = (root.join("ws"), root.join("mem").join("AGENT_MEMORY.md"), root.join("data"));
+    for p in [&ws, mem.parent().unwrap(), &data] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let mut m: HashMap<String, String> = HashMap::new();
+    for (k, v) in [("TELEGRAM_BOT_TOKEN", "1234567890:TOKEN-SECRET"), ("TELEGRAM_USER_ID", "42"), ("LLM_BASE_URL", "http://127.0.0.1:1"), ("LLM_MODEL", "m")] {
+        m.insert(k.into(), v.into());
+    }
+    m.insert("AGENT_MEMORY_PATH".into(), mem.display().to_string());
+    m.insert("DATA_DIR".into(), data.display().to_string());
+    m.insert("ENABLE_HEADLESS_CLAUDE".into(), "false".into());
+    m.insert("DEFAULT_WORKSPACE".into(), ws.display().to_string());
+    m.insert("CLAUDE_WORKSPACE_ALLOWLIST".into(), ws.display().to_string());
+    let cfg = Arc::new(Config::from_map(&m).unwrap());
+    let bridge = Arc::new(FsBridge::new(&mem).unwrap());
+    let sched = Arc::new(Scheduler::load(&data, 0, 10).unwrap());
+    let state = Arc::new(Mutex::new(State::in_memory()));
+    let shown = Arc::new(Shown::default());
+    let llm = Scripted::new(vec![], &khatian_json());
+    let agent = Arc::new(Agent::new(llm.clone(), vec![], cfg.secrets()));
+    let daemon = Daemon::new(cfg, bridge, llm, agent, shown.clone(), sched, state);
+
+    // questions and changes about a carousel stay chat: nothing is drawn
+    for q in ["What is a carousel?", "make the carousel shorter"] {
+        daemon.handle_text(q).await;
+        assert!(shown.photos.lock().unwrap().is_empty() && shown.cards.lock().unwrap().is_empty(), "{q} drew a design");
+    }
+
+    daemon.handle_text("Make a carousel on why plot buyers should check the khatian").await;
+    let photos = shown.photos.lock().unwrap().clone();
+    assert_eq!(photos.len(), 1, "one set of slides is shown; said: {:?}", shown.said.lock().unwrap());
+    assert_eq!(photos[0].len(), 6, "cover, 4 slides, end");
+    assert!(photos[0].iter().all(|f| std::fs::read(f).unwrap()[..2] == [0xff, 0xd8]), "every slide is a JPEG");
+    let cards = shown.cards.lock().unwrap().clone();
+    assert_eq!(cards.len(), 1, "one card with buttons");
+    let (text, kb) = &cards[0];
+    assert!(text.starts_with("🖼 Design ") && text.contains("a carousel of 6 slides"), "{text}");
+    assert!(text.contains("Nothing is posted yet") && text.contains("each post still waits for your ✅ Approve"), "{text}");
+    let use_it = kb["inline_keyboard"][0][0]["callback_data"].as_str().unwrap();
+    assert!(use_it.starts_with("/skill mra-visual-posts use "), "{kb}");
+    assert_eq!(kb["inline_keyboard"][1][0]["callback_data"], "p:designedit");
+    // drawn and saved, never handed over or posted
+    let d = zerobrain::skills::design::load_draft(&data.join("skills").join("mra-visual-posts"), "last").unwrap();
+    assert_eq!(d.format, zerobrain::skills::design::Format::Carousel);
+    assert!(d.topic.contains("why plot buyers should check the khatian"), "{}", d.topic);
+    assert!(!d.used, "nothing goes to the post buttons before he taps Use these, and nothing posts before Approve");
+    assert!(!shown.said.lock().unwrap().iter().any(|s| s.contains("ready to post")), "{:?}", shown.said.lock().unwrap());
 }
 
 #[tokio::test]

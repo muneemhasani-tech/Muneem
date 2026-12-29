@@ -137,7 +137,7 @@ export interface Parsed {
   all?: true;
 }
 export const SCHEDULE_USAGE =
-  "Usage: /schedule <when> <platforms> then the caption.\nExamples:\n/schedule tomorrow 9am ig fb New listing in Bashundhara\n/schedule fri 18:30 all\nYour caption here\n/schedule in 2h threads li Short text post\nSend a photo or video with this as its caption, or put a public media link on its own line. Platforms: ig, fb, threads, li, x, tiktok, yt (one video), all.";
+  "Usage: /schedule <when> <platforms> then the caption.\nExamples:\n/schedule tomorrow 9am ig fb New listing in Bashundhara\n/schedule fri 18:30 all\nYour caption here\n/schedule in 2h threads li Short text post\nSend a photo or video with this as its caption, or put a public media link on its own line. Platforms: ig, fb, threads, li, tiktok, yt (one video), all.";
 
 export const urlKind = (u: string): MediaKind => (/\.(mp4|mov|m4v)(\?|#|$)/i.test(u) ? "video" : "image");
 const isMediaUrl = (s: string) => /^https:\/\/\S+$/i.test(s);
@@ -516,17 +516,18 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
     const on = await testModeOn(d.DB);
     return {
       text: on
-        ? `${TEST_LINE}\nPosts you already approved keep their setting. Send /queue test off to post for real again.`
-        : "Test mode is off: approved posts go out for real. Send /queue test on to try posts without anything going public.",
+        ? `${TEST_LINE}\nPosts you already approved keep their setting. Tap Post for real to post publicly again.`
+        : "Test mode is off: approved posts go out for real.",
+      markup: on ? kb([[["Post for real", "t:j:test_off"]]]) : kb([[cmdBtn("🧪 Turn test mode on", "/queue test on")]]), // Post for real asks "sure?" first
     };
   }
   if (word === "pause" || word === "stop") {
     await setPaused(d.DB, true);
-    return { text: "⏸ Everything is paused: no posts (even approved ones) and no replies go out until you send /queue resume.", markup: kb([[cmdBtn("▶️ Resume", "/queue resume")]]) };
+    return { text: "⏸ Everything is paused: no posts (even approved ones) and no replies go out until you tap Resume.", markup: kb([[cmdBtn("▶️ Resume", "/queue resume")]]) };
   }
   if (word === "resume" || word === "start") {
     await setPaused(d.DB, false);
-    return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig)." };
+    return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting." };
   }
   const m = arg.trim().match(/^(now|move|del|delete|cancel|retry|ok|approve|yes)?\s*#?(\d+)?\s*([\s\S]*)$/i);
   const op = (m?.[1] ?? "").toLowerCase();
@@ -550,7 +551,7 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
       const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?), test = ? WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), test, id).first<Post>();
       if (!r) return { text: `Post #${id} can't be approved now.` };
       const when = late ? "within a minute (its time had passed)" : `${exactWhen(r.due_at, d.off)} (your time)`;
-      const stop = (await paused(d.DB)) ? "\n⏸ Everything is paused, so it waits until you send /queue resume." : "";
+      const stop = (await paused(d.DB)) ? "\n⏸ Everything is paused, so it waits until you tap Start again (Social > All platforms)." : "";
       const t = test ? "\n🧪 As a test: nothing goes public (Facebook unpublished, Instagram and Threads stop before publishing, YouTube private, TikTok a draft)." : "";
       return { text: `✅ Approved. Post #${id} goes out ${when} on ${platformsOf(r).map((x) => NAMES[x]).join(", ")}.${t}${stop}`, markup: queueButtons(id) };
     }
@@ -563,7 +564,7 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
       if (post.state !== "queued" && post.state !== "review") return { text: `Post #${id} is not waiting (it is ${post.state}).` };
       if (!rest)
         return {
-          text: `🕓 When should #${id} go out instead? It is set for ${exactWhen(post.due_at, d.off)}. Tap one, or type /queue move ${id} fri 18:30`,
+          text: `🕓 When should #${id} go out instead? It is set for ${exactWhen(post.due_at, d.off)}. Tap one.`,
           markup: kb([[cmdBtn("+1 hour", `/queue move ${id} in 1h`), cmdBtn("Tonight 20:00", `/queue move ${id} tonight 20:00`), cmdBtn("Tomorrow 09:00", `/queue move ${id} tomorrow 9:00`)]]),
         };
       const w = parseWhen(`${rest} \u0001`, d.now(), d.off);
@@ -592,18 +593,20 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
 
 async function queueList(d: SchedDeps): Promise<Out> {
   const rows = (await d.DB.prepare("SELECT * FROM sched_posts WHERE state IN ('review','queued','publishing') ORDER BY due_at LIMIT 10").all<Post>()).results;
-  const stop = (await paused(d.DB)) ? "⏸ Everything is paused (/queue resume turns it on).\n" : "";
-  if (!rows.length) return { text: `${stop}Nothing is queued. ${SCHEDULE_USAGE.split("\n")[2]}` };
+  const isPaused = await paused(d.DB);
+  const stop = isPaused ? "⏸ Everything is paused.\n" : "";
+  const resume = isPaused ? [[cmdBtn("▶️ Resume", "/queue resume")]] : [];
+  if (!rows.length) return { text: `${stop}Nothing is waiting. To post, send me the video or photo here, then tap where and when.`, markup: kb(resume) };
   const lines = [`${stop}🗓 Queued (your time):`];
   const btns = [];
   for (const p of rows) {
     const media = await mediaOfPost(d.DB, p.id);
     lines.push(`#${p.id} ${exactWhen(p.due_at, d.off)} · ${platformsOf(p).map((x) => NAMES[x]).join(", ")} · ${postKind(media)}${p.state === "publishing" ? " · publishing now" : p.state === "review" ? " · waiting for your OK" : ""}\n   "${p.caption.slice(0, 90)}${p.caption.length > 90 ? "..." : ""}"`);
-    if (p.state === "review") btns.push([cmdBtn(`✅ OK #${p.id}`, `/queue ok ${p.id}`), cmdBtn("🕓 Move", `/queue move ${p.id}`), cmdBtn("🗑", `/queue del ${p.id}`)]);
-    if (p.state === "queued") btns.push([cmdBtn(`▶️ #${p.id} now`, `/queue now ${p.id}`), cmdBtn("🕓 Move", `/queue move ${p.id}`), cmdBtn("🗑", `/queue del ${p.id}`)]);
+    if (p.state === "review") btns.push([cmdBtn(`✅ OK #${p.id}`, `/queue ok ${p.id}`), cmdBtn("🕓 Move", `/queue move ${p.id}`), cmdBtn("🗑", `/queue del ${p.id}`), cmdBtn("📄 Text", `/queue ${p.id}`)]);
+    if (p.state === "queued") btns.push([cmdBtn(`▶️ #${p.id} now`, `/queue now ${p.id}`), cmdBtn("🕓 Move", `/queue move ${p.id}`), cmdBtn("🗑", `/queue del ${p.id}`), cmdBtn("📄 Text", `/queue ${p.id}`)]);
   }
-  lines.push("", "/queue <number> shows a post's full text.");
-  return { text: lines.join("\n"), markup: kb(btns.slice(0, 8)) };
+  lines.push("", "📄 Text shows a post's full text.");
+  return { text: lines.join("\n"), markup: kb([...resume, ...btns.slice(0, 8)]) };
 }
 
 // ---------- publishing ----------
@@ -1131,10 +1134,10 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
   }
 
   lines.push(await ytCheckLine(d.DB, env));
-  if (ttStarted(env)) {
-    lines.push("📋 X: I send you the text at the time, and you post it yourself.");
-    lines.push(await ttCheckLine(d, (ms) => exactWhen(ms, d.off)));
-  } else lines.push("📋 X and TikTok: I send you the text at the time, and you post it yourself.");
+  // X was dropped on 24 Dec 2026 (free only), so it is no longer offered here; a post already queued for X still
+  // comes to him ready to copy (isManual)
+  if (ttStarted(env)) lines.push(await ttCheckLine(d, (ms) => exactWhen(ms, d.off)));
+  else lines.push("📋 TikTok: I send you the text at the time, and you post it yourself.");
   lines.push("", `🔒 Every post waits for your ✅ Approve tap.${(await paused(d.DB)) ? " ⏸ Everything is paused now." : ""}`);
   return lines.join("\n");
 }
@@ -1143,4 +1146,4 @@ export async function postingCheck(d: SchedDeps): Promise<string> {
 const sealKeySet = (env: SchedEnv) => !!(env.SOCIAL_KEY?.trim() || env.WEBHOOK_SECRET?.trim());
 
 export const SOCIAL_HELP =
-  "\n\n📸 Instagram replies (laptop on or off):\n/ig: status; /ig rules; /ig add <keyword> | <reply> | <link>; /ig off <keyword>; /ig leads; /ig drafts\n🗓 Post queue:\n/schedule <when> <platforms> <caption>: send a photo or video with this as its caption, or put a public media link on its own line (ig, fb, threads, li, x, tiktok, yt, all; yt takes one video, the first caption line is its title)\n/queue: what's waiting, with Approve, Post now, Move and Delete\n/queue check: tests the keys, posts nothing\n/queue youtube: private, unlisted or public for new YouTube videos (private until you choose)\n/queue pause, /queue resume: stop or restart all posting";
+  "\n\n📸 Instagram replies (laptop on or off):\n/ig: status; /ig rules; /ig add <keyword> | <reply> | <link>; /ig off <keyword>; /ig leads; /ig drafts\n🗓 Post queue:\n/schedule <when> <platforms> <caption>: send a photo or video with this as its caption, or put a public media link on its own line (ig, fb, threads, li, tiktok, yt, all; yt takes one video, the first caption line is its title)\n/queue: what's waiting, with Approve, Post now, Move and Delete\n/queue check: tests the keys, posts nothing\n/queue youtube: private, unlisted or public for new YouTube videos (private until you choose)\n/queue pause, /queue resume: stop or restart all posting";

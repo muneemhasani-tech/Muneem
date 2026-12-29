@@ -68,7 +68,7 @@ describe("plot file: one plot on both sites", () => {
     expect(t).toMatch(/one paper is still missing/);
     expect(t).toMatch(/caption "dap mouza Badda dag 3381"/);
     expect((await plotCommand(d, "mouza Gulshan dag 1", null, parseLandAsk)).text).toMatch(/I don't have any papers for this plot yet/);
-    expect((await plotCommand(d, "", null, parseLandAsk)).text).toMatch(/\/plot mouza Badda dag 3381/);
+    expect((await plotCommand(d, "", null, parseLandAsk)).text).toMatch(/like: mouza Badda dag 3381/);
     expect(parseCloudCommand("/plot mouza Badda dag 3381")).toEqual({ op: "plot", arg: "mouza Badda dag 3381" });
   });
 });

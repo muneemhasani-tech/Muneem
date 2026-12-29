@@ -34,6 +34,12 @@ DIVISION, DISTRICT, UPAZILA, SURVEY, MOUZA, KHATIANS = "বিভাগ", "জ�
 # The two tabs: survey records (CS, SA, RS, BS...) and mutation records (namjari, today's owners after a sale)
 TABS = {"survey": "সার্ভে খতিয়ান", "mutation": "নামজারি খতিয়ান"}
 # Buttons on the free preview that this program must never press
+# The owner/dag form's button. It can carry extra words ("অধিকতর অনুসন্ধান রিসেট"), so match the start.
+MORE_SEARCH = re.compile(r"^\s*অধিকতর অনুসন্ধান")
+# The ✕ icon (Material "Close") on the button that clears a filtered khatian list.
+CLEAR_ICON = "M19 6.41 17.59 5 12 10.59"
+# The preview's back arrow icon (Material "ArrowUpward" path, which the site turns to point left).
+BACK_ICON = "m4 12 1.41 1.41L11 7.83"
 NEVER_PRESS = ("ঝুড়িতে রাখুন", "সংশোধন প্রয়োজন")
 # Dhaka's upazila list names revenue circles ("গুলশান রাজস্ব সার্কেল"); people type just "Gulshan"
 CIRCLE = ("রাজস্ব সার্কেল", "সার্কেল")
@@ -81,6 +87,10 @@ def same_text(s: str) -> str:
     for one, two in _SPELLINGS.items():
         s = s.replace(one, two)
     return s
+
+
+# What DLRMS puts in the khatian list when a search finds nothing ("খতিয়ান খুঁজে পাওয়া যায়নি", seen 29 Dec 2026).
+NOT_FOUND = same_text("খুঁজে পাওয়া যায়নি")
 
 
 def site_text(s: str) -> str:
@@ -455,12 +465,23 @@ class Browser:
         title = either(name + "ের তথ্য")
         tabs = self.page.get_by_text(either(name))
         for i in range(min(tabs.count(), 4)):
-            tabs.nth(i).click()
+            self._press(tabs.nth(i))
             time.sleep(1.0)
             if self.page.get_by_text(title).count():
                 self._column(DIVISION).locator("li").first.wait_for(timeout=30000)
                 return
         raise Stop(f"I couldn't switch DLRMS to {name}. The site's page may have changed; check the laptop's lookup program.")
+
+    @staticmethod
+    def _press(loc, double: bool = False):
+        """One click (or double-click) on loc. DLRMS's page sometimes keeps shifting for a while after it loads, and
+        Playwright then waits up to 30 s for the element to stand still. Wait 5 s at most, then click it where it is:
+        still one real click on the same element. Nothing here is ever pressed that a normal click wouldn't press."""
+        act = loc.dblclick if double else loc.click
+        try:
+            act(timeout=5000)
+        except Exception:
+            act(timeout=10000, force=True)
 
     @staticmethod
     def _label(label):
@@ -482,7 +503,7 @@ class Browser:
 
     def choose(self, label, text):
         # one click on the list item: the same as a person choosing it
-        self._column(label).locator("li").filter(has_text=text).first.click()
+        self._press(self._column(label).locator("li").filter(has_text=text).first)
         time.sleep(0.6)
 
     def _rows(self, wait=25.0):
@@ -491,6 +512,8 @@ class Browser:
         rows = []
         while time.time() < end:
             rows = [t.strip() for t in col.locator("li").all_inner_texts() if t.strip()]
+            if rows and all(NOT_FOUND in same_text(r) for r in rows):
+                return []  # the site's "khatian not found" line, not a khatian
             if rows:
                 break
             time.sleep(0.5)
@@ -499,7 +522,7 @@ class Browser:
     def search_khatian(self, number):
         box = self.page.get_by_placeholder(either("খতিয়ান নং"))
         box.fill(number)
-        self.page.get_by_role("button", name="খুজুন").first.click()
+        self._press(self.page.get_by_role("button", name="খুজুন").first)
         rows = self._rows()
         if self.shot:
             try:
@@ -508,28 +531,54 @@ class Browser:
                 pass
         return rows
 
+    def _more_form(self):
+        """Open the owner/dag form ("অধিকতর অনুসন্ধান") unless its dag box is already showing, and return that box."""
+        box = self.page.get_by_role("textbox", name="দাগ নংঃ")
+        if box.is_visible():
+            return box
+        more = self.page.get_by_role("button", name=MORE_SEARCH).first
+        if not more.is_visible():
+            # After a filtered search DLRMS hides that button and shows a small ✕ under the khatian list that clears
+            # the filter (seen 29 Dec 2026). Pressing it only resets the list on screen.
+            self._press(self.page.locator(f"button:has(svg path[d^='{CLEAR_ICON}'])").last)
+            more.wait_for(state="visible", timeout=15000)
+            self._rows()  # the full list reloads first; a press before that is lost
+            time.sleep(1.0)
+        for _ in range(2):
+            self._press(more)
+            try:
+                box.wait_for(state="visible", timeout=6000)
+                return box
+            except Exception:
+                time.sleep(1.0)
+        raise Stop("DLRMS's owner/dag search form did not open.")
+
+    def _search(self, box, value):
+        """Fill one box of the form, press its search button, and return the khatian rows. The list from the previous
+        search stays on screen until the new one arrives, so wait up to 8 s for it to change (neighbouring dags can
+        share a khatian, so an unchanged list is accepted after that)."""
+        before = self._rows(wait=0.5)
+        box.fill(value)
+        self._press(box.locator("xpath=ancestor::*[2]").get_by_role("button", name="খুজুন").first)
+        time.sleep(1.0)
+        end = time.time() + 8
+        rows = self._rows()
+        while before and rows == before and time.time() < end:
+            time.sleep(0.5)
+            rows = self._rows(wait=0.5)
+        return rows
+
     def search_dag(self, number):
         time.sleep(PAUSE_SECONDS)
-        # "অধিকতর অনুসন্ধান" opens the owner/dag form; after a result the same button reopens it
-        self.page.get_by_role("button", name="অধিকতর অনুসন্ধান", exact=True).first.click()
-        time.sleep(0.6)
-        box = self.page.get_by_role("textbox", name="দাগ নংঃ")
-        box.fill(number)
-        box.locator("xpath=ancestor::*[2]").get_by_role("button", name="খুজুন").first.click()
-        time.sleep(1.0)
-        return self._rows()
+        box = self._more_form()
+        self.page.get_by_role("textbox", name="মালিকের নামঃ").fill("")
+        return self._search(box, number)
 
     def search_owner(self, name):
         """The same free form as search_dag, with the owner box filled instead of the dag box."""
         time.sleep(PAUSE_SECONDS)
-        self.page.get_by_role("button", name="অধিকতর অনুসন্ধান", exact=True).first.click()
-        time.sleep(0.6)
-        self.page.get_by_role("textbox", name="দাগ নংঃ").fill("")
-        box = self.page.get_by_role("textbox", name="মালিকের নামঃ")
-        box.fill(name)
-        box.locator("xpath=ancestor::*[2]").get_by_role("button", name="খুজুন").first.click()
-        time.sleep(1.0)
-        return self._rows()
+        self._more_form().fill("")
+        return self._search(self.page.get_by_role("textbox", name="মালিকের নামঃ"), name)
 
     def preview(self, row):
         """Double-click opens the free preview. Read its label: value lines, then close it with its back arrow.
@@ -538,7 +587,7 @@ class Browser:
         if any(same_text(w) in same_text(target.inner_text() or "") for w in NEVER_PRESS):
             return {"pressed": True}
         time.sleep(PAUSE_SECONDS)
-        target.dblclick()
+        self._press(target, double=True)
         head = self.page.get_by_text(re.compile("^" + either("খতিয়ান নং - ", whole=False).pattern)).first
         head.wait_for(timeout=20000)
         box = head.locator("xpath=..")
@@ -547,9 +596,32 @@ class Browser:
             parts = [p.strip() for p in line.locator("xpath=./*").all_inner_texts()]
             if len(parts) == 3 and parts[1] == ":":
                 fields[parts[0]] = parts[2] or (line.locator("xpath=./*[3]").get_attribute("title") or "")
-        box.locator("xpath=preceding-sibling::*[1]").first.click()  # the back arrow
-        time.sleep(0.8)
+        self._close_preview(head)
         return fields
+
+    def _close_preview(self, head):
+        """Press the preview's back arrow: the arrow icon just before the preview card. DLRMS moves it between
+        layouts (on 29 Dec 2026 it sat one level higher than before, and in the survey view it shares its row with a
+        "হালসাবেক দেখুন" link), so look in the nearest earlier sibling, at any level, for the arrow-shaped icon
+        (Material "ArrowUpward", turned to point back). The cart and correction buttons are never pressed here."""
+        path = f".//*[local-name()='path'][starts-with(@d,'{BACK_ICON}')]"
+        icon = head.locator(f"xpath=ancestor::*[preceding-sibling::*[1][{path}]][1]/preceding-sibling::*[1]"
+                            f"{path[1:]}/ancestor::*[local-name()='svg'][1]/..").first
+        if not icon.count():
+            raise Stop("Could not find the preview's back arrow on DLRMS.")
+        if any(same_text(w) in same_text(icon.inner_text() or "") for w in NEVER_PRESS):
+            raise Stop("DLRMS's back arrow sits with a button this tool never presses; stopped.")
+        self._press(icon)
+        try:
+            head.wait_for(state="hidden", timeout=5000)
+        except Exception:
+            # the site's sticky header can cover the icon; send the same single click to the icon directly
+            icon.dispatch_event("click")
+            try:
+                head.wait_for(state="hidden", timeout=8000)
+            except Exception:
+                raise Stop("DLRMS's preview did not close.")
+        time.sleep(0.8)
 
 
 def main(argv=None, make_browser=None):

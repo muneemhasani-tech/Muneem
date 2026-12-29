@@ -157,7 +157,6 @@ describe("typing still works, and loose messages get 'Did you mean' buttons", ()
     ["that's wrong", "bad"],
     ["near schools gulshan 2", "place"],
     ["rent or buy 1.4cr", "invest"],
-    ["edit the video", "edit"],
     ["stop", "stop"],
     ["morning brief", "brief_now"],
   ];

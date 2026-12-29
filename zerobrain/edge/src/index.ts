@@ -675,7 +675,7 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
         if (ctl === "stop") {
           const st = await stopWork(workDeps(env), null);
           await kvSet(env, "paused", String(now()));
-          await tgSend(env, `Stopped.${st.stopped.length ? ` I ended cloud job${st.stopped.length > 1 ? "s" : ""} #${st.stopped.join(", #")}.` : ""}\n\nReminders, the morning brief and new cloud jobs wait until /resume. Your laptop stops too when it's back.`);
+          await tgSend(env, `Stopped.${st.stopped.length ? ` I ended cloud job${st.stopped.length > 1 ? "s" : ""} #${st.stopped.join(", #")}.` : ""}\n\nReminders, the morning brief and new cloud jobs wait until you tap Start again. Your laptop stops too when it's back.`);
         } else {
           await kvSet(env, "paused", "");
           await tgSend(env, "Carrying on. Reminders that came due while I was stopped arrive now.");
@@ -1206,7 +1206,7 @@ async function calendarEvents(env: Env, override?: string) {
 /** /calendar <secret iCal link>: test it, keep it in kv (never in the log), and delete his message holding it. */
 async function linkCalendar(env: Env, arg: string, updateId: number): Promise<string> {
   const a = calendarArg(arg);
-  if (a.kind === "setup") return (await calendarUrl(env)) ? "📅 Your calendar is linked. Try /today or /week. To unlink it, send /calendar off." : CALENDAR_SETUP;
+  if (a.kind === "setup") return (await calendarUrl(env)) ? "📅 Your calendar is linked. Tap My day, then Today or This week." : CALENDAR_SETUP;
   if (a.kind === "off") {
     await env.DB.prepare("DELETE FROM kv WHERE k = 'calendar_ics'").run();
     return env.CALENDAR_ICS_URL ? "I removed the link you sent, but a link set on the computer is still in use." : "📅 Your calendar is unlinked. I deleted the link.";
@@ -1226,7 +1226,7 @@ async function linkCalendar(env: Env, arg: string, updateId: number): Promise<st
     const start = localMidnight(now(), tzOff(env));
     const week = ev ? eventsBetween(ev, start, start + 7 * 86_400_000, tzOff(env)).length : 0;
     await kvSet(env, "calendar_ics", a.url);
-    return `📅 Your calendar is linked. You have ${week} event${week === 1 ? "" : "s"} in the next 7 days. Try /today.\n\nI deleted your message with the link, so it stays private.`;
+    return `📅 Your calendar is linked. You have ${week} event${week === 1 ? "" : "s"} in the next 7 days. Tap My day, then Today.\n\nI deleted your message with the link, so it stays private.`;
   } catch (e) {
     return `I couldn't open that link: ${String((e as Error)?.message ?? e).slice(0, 120)}. Copy the Secret address in iCal format again and send it. I deleted your message.`;
   }
@@ -1240,9 +1240,9 @@ async function agenda(env: Env, from: number, days: number): Promise<string | nu
 
 async function remindersList(env: Env): Promise<string> {
   const rows = await env.DB.prepare("SELECT id, due, text, repeat FROM reminders WHERE done = 0 ORDER BY due LIMIT 30").all<{ id: number; due: number; text: string; repeat: string | null }>();
-  if (!rows.results.length) return "No reminders set. " + REMIND_USAGE.split("\n")[0];
+  if (!rows.results.length) return "No reminders yet. Tap New reminder to add one.";
   const off = tzOff(env);
-  return ["⏰ Your reminders:", ...rows.results.map((r) => `#${r.id} ${fmtWhen(r.due, now(), off)} ${r.text}${r.repeat ? ` (every ${r.repeat})` : ""}`), "", "/unremind <number> removes one."].join("\n");
+  return ["⏰ Your reminders:", ...rows.results.map((r) => `#${r.id} ${fmtWhen(r.due, now(), off)} ${r.text}${r.repeat ? ` (every ${r.repeat})` : ""}`), "", "Tap Remove under a reminder to delete it."].join("\n");
 }
 
 async function findText(env: Env, q: string): Promise<string> {
@@ -1336,13 +1336,13 @@ async function cloudCommandText(env: Env, cmd: CloudCmd, inc: Incoming): Promise
       }
       const want = onOff(cmd.arg, true);
       const hour = Number(env.BRIEF_HOUR || BRIEF_HOUR_DEFAULT);
-      if (want === "show") return `Morning brief is ${(await flag(env, "brief_on", true)) ? "on" : "off"}: calendar, reminders and laptop status at ${hour}:00 each day. /brief on, /brief off or /brief now.`;
+      if (want === "show") return `Morning brief is ${(await flag(env, "brief_on", true)) ? "on" : "off"}: calendar, reminders and laptop status at ${hour}:00 each day.`;
       await kvSet(env, "brief_on", want ? "1" : "0");
-      return want ? `☀️ Morning brief on: every day at ${hour}:00.` : "Morning brief off. /brief now still shows it.";
+      return want ? `☀️ Morning brief on: every day at ${hour}:00.` : "Morning brief off. Morning brief now still shows it any time.";
     }
     case "alerts": {
       const want = onOff(cmd.arg, true);
-      if (want === "show") return `Laptop alerts are ${(await flag(env, "alerts_on", true)) ? "on" : "off"}: a message after ${ALERT_AFTER_MS / 60000} min offline and when it is back (quiet 23:00 to 08:00). /alerts on or /alerts off.`;
+      if (want === "show") return `Laptop alerts are ${(await flag(env, "alerts_on", true)) ? "on" : "off"}: a message after ${ALERT_AFTER_MS / 60000} min offline and when it is back (quiet 23:00 to 08:00).`;
       await kvSet(env, "alerts_on", want ? "1" : "0");
       return want ? "🔔 Laptop alerts on." : "🔕 Laptop alerts off.";
     }
@@ -1424,8 +1424,12 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
         return { text: "I'll read RAJUK's acquired land list again in the next few minutes, and tell you when it's done." };
       }
       return landcheckCommand(cmd.arg, await loadAcquired((k) => kvGet(env, k)));
-    case "calendarlink":
-      return { text: await linkCalendar(env, cmd.arg, updateId) };
+    case "calendarlink": {
+      // Unlink asks "sure?" first: without the link, Today and This week stop showing his meetings
+      if (/^sure\??$/i.test(cmd.arg.trim())) return { text: "Unlink your calendar? Today and This week stop showing your meetings until you link it again.", markup: kb([[cmdBtn("Yes, unlink", "/calendar off"), cmdBtn("No, keep it", "/calendar")]]) };
+      const text = await linkCalendar(env, cmd.arg, updateId);
+      return { text, markup: text.startsWith("📅 Your calendar is linked. Tap") ? kb([[cmdBtn("Unlink calendar", "/calendar sure")]]) : undefined };
+    }
     case "plot":
       return plotCommand(plotDeps(env), cmd.arg, await loadAcquired((k) => kvGet(env, k)), parseLandAsk);
     case "schedule":
@@ -1567,7 +1571,7 @@ async function learnStatus(env: Env, d: LearnDeps): Promise<Out> {
   const tl = await teachLast(env.DB);
   const waiting = (await env.DB.prepare("SELECT COUNT(*) AS n FROM lm_inbox WHERE status = 'wait'").first<{ n: number }>())?.n ?? 0;
   if (tl) lines.push(`🎓 Claude Code last taught on ${localDateKey(tl.at, tzOff(env))}: ${tl.queued} lesson${tl.queued === 1 ? "" : "s"} sent${tl.retired ? `, ${tl.retired} old one${tl.retired === 1 ? "" : "s"} taken back` : ""}${tl.tests ? `, ${tl.tests} new test${tl.tests === 1 ? "" : "s"}` : ""}.`);
-  else lines.push("🎓 Claude Code on your laptop teaches every evening once the laptop's teaching is switched on (TEACH_AT).");
+  else lines.push("🎓 Claude Code on your laptop teaches every evening once teaching is switched on on the laptop.");
   if (waiting) lines.push(`${waiting} lesson${waiting === 1 ? " is" : "s are"} waiting to be tested.`);
   if (ev) {
     const e = JSON.parse(ev);
@@ -1630,7 +1634,7 @@ async function learnCommand(env: Env, cmd: LearnCmd, inc: Incoming): Promise<Out
         case "on":
         case "off":
           await setLearnOn(env.DB, cmd.sub === "on");
-          return { text: cmd.sub === "on" ? "▶️ Learning is on again." : "⏸ Learning paused. Lessons I already have stay in use; /learn undo takes them back.", markup: learnButtons(cmd.sub === "on", !!(await lastChangedRun(env.DB))) };
+          return { text: cmd.sub === "on" ? "▶️ Learning is on again." : "⏸ Learning paused. Lessons I already have stay in use; Undo last change takes them back.", markup: learnButtons(cmd.sub === "on", !!(await lastChangedRun(env.DB))) };
         case "history": {
           const rows = await env.DB.prepare("SELECT at, action, topic, reason FROM lm_changes ORDER BY id DESC LIMIT 10").all<{ at: number; action: string; topic: string; reason: string }>();
           if (!rows.results.length) return { text: "No changes yet." };

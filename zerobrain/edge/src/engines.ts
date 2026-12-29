@@ -440,37 +440,32 @@ export async function askEngines(env: object & { DB: D1Database }, messages: Msg
 
 // ---------- /engines ----------
 
-const k = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
-/** Today's table: one line per engine that has its key, then the engines still waiting for a key. */
+/** Today's table, in plain numbers: one line per engine that can run here. Engines with no key can never answer,
+ *  so they are left out of his view (they stay in ENGINES and come back by themselves once a key is set). */
 export async function enginesText(env: object & { DB: D1Database }, dayStart: number): Promise<string> {
   await engineSchema(env.DB);
   const rows = await env.DB.prepare(
-    "SELECT engine, COUNT(*) AS n, SUM(in_tok) AS i, SUM(out_tok) AS o, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS bad, SUM(CASE WHEN verdict = 1 THEN 1 ELSE 0 END) AS r, SUM(CASE WHEN verdict = 0 THEN 1 ELSE 0 END) AS w, MAX(est) AS est FROM eng_calls WHERE at >= ? GROUP BY engine",
+    "SELECT engine, COUNT(*) AS n, SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS bad, SUM(CASE WHEN verdict = 1 THEN 1 ELSE 0 END) AS r, SUM(CASE WHEN verdict = 0 THEN 1 ELSE 0 END) AS w FROM eng_calls WHERE at >= ? GROUP BY engine",
   )
     .bind(dayStart)
-    .all<{ engine: string; n: number; i: number; o: number; bad: number; r: number; w: number; est: number }>();
+    .all<{ engine: string; n: number; bad: number; r: number; w: number }>();
   const by = new Map(rows.results.map((r) => [r.engine, r]));
   const usable = usableEngines(env);
-  const lines = ["⚙️ Engines today:"];
+  if (!usable.length) return "🤖 AI engines today: none can answer on the cloud right now. Answers wait for the laptop.";
+  const lines = ["🤖 AI engines today:"];
   for (const e of usable) {
     const r = by.get(e.id);
     if (!r) {
-      lines.push(`${e.id}: no calls yet (limit ${e.daily_requests} a day)`);
+      lines.push(`${e.id}: not used yet`);
       continue;
     }
-    const pct = Math.round((100 * Number(r.n)) / Math.max(1, e.daily_requests));
-    const judged = Number(r.r) + Number(r.w) ? `, judged ${r.r} right ${r.w} wrong` : "";
-    lines.push(`${e.id}: ${r.n} calls, ${k(Number(r.i) || 0)} in / ${k(Number(r.o) || 0)} out tokens${r.est ? " (some estimated)" : ""}, ${r.bad} failed${judged}, ${pct}% of today's limit`);
+    const n = Number(r.n);
+    const bad = Number(r.bad);
+    const pct = Math.round((100 * n) / Math.max(1, e.daily_requests));
+    const judged = Number(r.r) + Number(r.w) ? `, you rated ${r.r} right ${r.w} wrong` : "";
+    lines.push(`${e.id}: ${n} ${n === 1 ? "try" : "tries"}, ${bad} failed${judged} (${pct}% of today's free limit)`);
   }
-  if (!usable.length) lines.push("No engine can answer here yet: set LLM_API_KEY (Gemini) first.");
-  const missing = new Map<string, string[]>();
-  for (const e of ENGINES) {
-    if (!e.where.includes("cloud") || usable.some((u) => u.id === e.id)) continue;
-    const need = e.base_url === "binding:AI" ? "the Workers AI binding" : e.key;
-    missing.set(need, [...(missing.get(need) ?? []), e.id]);
-  }
-  if (missing.size) lines.push("", `No key set: ${[...missing.entries()].map(([need, ids]) => `${ids.join(", ")} (${need})`).join("; ")}.`);
   return lines.join("\n");
 }
 

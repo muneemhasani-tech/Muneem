@@ -104,8 +104,9 @@ export const JOBS: Job[] = [
   { id: "listing", label: "Write a listing", does: "A ready-to-post listing", where: "cloud", command: "/listing {beds} bed flat, {area}, {size}, {price}", next: ["post_new"], steps: [{ key: "beds", ask: "How many bedrooms?", chips: [["2", "2"], ["3", "3"], ["4", "4"]] }, { key: "area", ask: "Area?", chips: AREAS, other: true }, { key: "size", ask: "Size?", chips: SIZES, top: [1, 2], other: true }, { key: "price", ask: "Price?", chips: PRICES, top: [1, 2], other: true }] },
   { id: "visits", label: "Plan site visits", does: "The shortest order to visit places", where: "cloud", command: "/visits", prompt: "visits" },
   { id: "place", label: "Nearby places", does: "Schools, hospitals and markets near an area", where: "cloud", command: "/place {area}", steps: [{ key: "area", ask: "Which area?", chips: AREAS, other: true }] },
-  { id: "pins", label: "Saved places", does: "Places you saved, on a map", where: "cloud", command: "/pins" },
-  { id: "tour", label: "3D tours", does: "3D tours made from floor plans", where: "cloud", command: "/tour" },
+  { id: "pins", label: "Saved places", does: "Places you saved, each with a map link; tap Save a place to add one", where: "cloud", command: "/pins" },
+  // 3D tours (/tour) left the menus on 29 Dec 2026: making one needs a phone scan, a file export and your own
+  // hosting, which is not a tap. /tour still answers when typed, and tour pages already shared keep working.
 
   // ---- jobs
   { id: "work_new", label: "New job", does: "Tell me a job; I plan it and do it step by step", where: "cloud", command: "/work {what}", steps: [{ key: "what", ask: "What should I do?", chips: [["Plan next week's visits", "plan next week's site visits"], ["Follow up quiet buyers", "draft follow ups for buyers who went quiet"], ["Weekly market report", "write this week's Dhaka market report"]], other: true }], next: ["work_list"] },
@@ -140,7 +141,8 @@ export const JOBS: Job[] = [
   { id: "ig", label: "Replies overview", does: "Each channel's replies, keywords and drafts", where: "cloud", command: "/ig", next: ["ig_leads"] },
   { id: "ig_leads", label: "Leads", does: "People who asked about a property", where: "cloud", command: "/ig leads" },
   { id: "posts", label: "Post ideas", does: "Post drafts in your voice", where: "laptop", command: "write 3 posts" },
-  { id: "edit", label: "Video edits", does: "Premiere edits on the Mac", where: "mac", command: "/edit" },
+  // Video edits (/edit) left the menus on 29 Dec 2026: they need the Mac worker, which is not connected. /edit still
+  // answers when typed; put the line back when the Mac connects.
 
   // ---- hiring
   { id: "hire", label: "Hiring", does: "Open roles, applicants and links", where: "cloud", command: "/hire", next: ["hire_digest"] },
@@ -194,9 +196,9 @@ export const MENUS: Area[] = [
   { id: "land_m", symbol: "📜", label: "Land", intro: "Land and plots.", groups: [{ title: "", jobs: ["checkplot_m", "papers_m", "places_m"] }] },
   { id: "checkplot_m", symbol: "🔎", label: "Check a plot", intro: "Which check?", groups: [{ title: "", jobs: ["landlook", "plotfind", "plot"] }] },
   { id: "papers_m", symbol: "📑", label: "Papers needed", intro: "Papers and free checks.", groups: [{ title: "", jobs: ["docs", "landcheck"] }] },
-  { id: "places_m", symbol: "📍", label: "Saved places", intro: "Places and tours.", groups: [{ title: "", jobs: ["place", "pins", "tour"] }] },
+  { id: "places_m", symbol: "📍", label: "Saved places", intro: "Nearby places and saved pins.", groups: [{ title: "", jobs: ["place", "pins"] }] },
   { id: "sell_m", symbol: "✍", label: "Sell", intro: "Selling.", groups: [{ title: "", jobs: ["listing", "designs_m", "visits"] }] },
-  { id: "designs_m", symbol: "🎬", label: "Post designs", intro: "Designs and videos.", groups: [{ title: "", jobs: ["design", "library", "edit"] }] },
+  { id: "designs_m", symbol: "🎬", label: "Post designs", intro: "Picture posts and photos.", groups: [{ title: "", jobs: ["design", "library"] }] },
   { id: "mra", symbol: "📣", label: "MRA", intro: "MRA. To post, just send me the video or photo. Or tap one.", groups: [{ title: "", jobs: ["post_m", "people_m", "platforms_m"] }] },
   { id: "post_m", symbol: "✏", label: "Post", intro: "Posting.", groups: [{ title: "", jobs: ["post_new", "captions", "postmore_m"] }] },
   { id: "postmore_m", symbol: "🗂", label: "Waiting posts", intro: "Waiting posts, ideas and test mode.", groups: [{ title: "", jobs: ["queue", "posts", "test_off"] }] },
@@ -226,7 +228,7 @@ export const MAX_CHOICES = 3;
 /** After a file arrives with no caption: what to do with it, as buttons. */
 export const AFTER_FILE: Record<"photo" | "document", Array<[label: string, caption: string]>> = {
   // the first two show, then More… for the rest (at most 3 choices on a screen)
-  photo: [["What is this?", ""], ["Floor plan to 3D", "floor plan"], ["Khatian", "khatian"], ["RAJUK report", "dap"]],
+  photo: [["What is this?", ""], ["Read a floor plan", "floor plan"], ["Khatian", "khatian"], ["RAJUK report", "dap"]],
   document: [["Sum it up", ""], ["Pull out the numbers", "List every number in this file with what it is."], ["Khatian", "khatian"], ["RAJUK report", "dap"]],
 };
 

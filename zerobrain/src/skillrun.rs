@@ -64,10 +64,7 @@ impl Daemon {
             None => (arg, ""),
         };
         match sub {
-            "" | "list" => {
-                let msg = self.skill_list();
-                self.say(&msg).await
-            }
+            "" | "list" => self.send_out(&self.routines_out(true)).await,
             "show" => {
                 let msg = match self.skill_named(rest) {
                     Ok(s) => format!("{} (v{}, {})\n{}\n\n{}", s.meta.name, s.meta.version, s.meta.kind, s.meta.desc, s.body.chars().take(1800).collect::<String>()),
@@ -77,17 +74,20 @@ impl Daemon {
             }
             "enable" | "disable" => {
                 let msg = match self.skill_named(rest) {
-                    Ok(s) if s.meta.schedule.is_none() => format!("{} has no schedule; run it with /skill {}", s.meta.name, s.meta.name),
+                    Ok(s) if s.meta.schedule.is_none() => format!("{} doesn't run on a schedule. It runs when you ask.", crate::menu::routine_name(&s.meta.name)),
                     Ok(s) => {
                         let on = sub == "enable";
                         let mut st = self.skill_state.lock().unwrap();
                         st.enabled.insert(s.meta.name.clone(), on);
                         st.save();
                         let sc = s.meta.schedule.as_ref().unwrap();
+                        let name = crate::menu::routine_name(&s.meta.name);
                         if on {
-                            format!("✅ {} scheduled {} {} (UTC{:+}). It will not run twice a day.", s.meta.name, sc.days, sc.time, sc.tz_offset_minutes as f64 / 60.0)
+                            let now = Utc::now();
+                            let next = crate::menu::next_run(sc, now, st.last(&s.meta.name)).map(|t| format!(" Next: {}.", crate::menu::when(t, sc.local(now).date()))).unwrap_or_default();
+                            format!("✅ {name} is scheduled again. It runs at most once a day.{next}")
                         } else {
-                            format!("⏸ {} schedule off", s.meta.name)
+                            format!("⏸ {name} is off. It won't run by itself until you turn it back on.")
                         }
                     }
                     Err(e) => e.to_string(),
@@ -183,7 +183,7 @@ impl Daemon {
     pub async fn run_skill_and_reply(self: &Arc<Self>, name: &str, args: &str, from_phrase: bool) {
         let msgs = match self.run_skill_replies(name, args, from_phrase).await {
             Ok(m) => m,
-            Err(e) => plain![format!("❌ {name}: {e}")],
+            Err(e) => plain![format!("❌ {} didn't work: {e}", crate::menu::routine_name(name))],
         };
         for m in &msgs {
             self.say_reply(m).await;
@@ -364,10 +364,10 @@ impl Daemon {
                             let mut st = d.skill_state.lock().unwrap();
                             st.last_run.remove(&name);
                             st.save();
-                            plain![format!("❌ scheduled {name} failed: {e}\nRetrying in {RETRY_AFTER_MINUTES} min (try {attempts} of {MAX_RETRIES}).")]
+                            plain![format!("❌ {} didn't work this time: {e}\nI'll try again in {RETRY_AFTER_MINUTES} minutes (try {attempts} of {MAX_RETRIES}).", crate::menu::routine_name(&name))]
                         } else {
                             d.skill_retry.lock().unwrap().remove(&name);
-                            plain![format!("❌ scheduled {name} failed {MAX_RETRIES} times: {e}\nGiving up for today. Run it by hand: /skill {name}")]
+                            plain![format!("❌ {} didn't work {MAX_RETRIES} times: {e}\nI'm stopping for today. Jobs > Skills runs it by hand.", crate::menu::routine_name(&name))]
                         }
                     }
                 };

@@ -206,7 +206,7 @@ export async function plotCommand(d: Pick<PlotDeps, "kvGet">, arg: string, acqui
   if (!a.mouza || !a.dag) {
     return {
       text: [
-        "Send the mouza and the dag, like: /plot mouza Badda dag 3381",
+        "Send the mouza and the dag, like: mouza Badda dag 3381",
         "",
         "I keep what I read from the khatian (DLRMS) and the DAP report (RAJUK) for each plot. With both, I check them against each other.",
       ].join("\n"),

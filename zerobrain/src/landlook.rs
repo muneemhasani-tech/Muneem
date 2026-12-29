@@ -65,7 +65,7 @@ pub fn parse(arg: &str) -> Result<Ask, String> {
         if let Some((lat, lon)) = pin(arg) {
             return Err(format!("📍 Got the pin {lat:.6}, {lon:.6}. A pin alone can't name a dag: the free maps don't show dag lines, so I won't guess one.\n\n{DEED_HELP}"));
         }
-        if low.contains("road") || low.contains("rd ") || low.contains("সড়ক") || low.contains("রোড") {
+        if low.contains("road") || low.contains("rd ") || low.contains("সড়ক") || low.contains("সড়ক") || low.contains("রোড") {
             return Err(format!("🛣 Road numbers alone can't name a plot: private projects' road numbers aren't on the free maps, and roads don't say which dag a plot is on.\n\n{DEED_HELP}"));
         }
         if low.contains("deed") || low.contains("দলিল") {

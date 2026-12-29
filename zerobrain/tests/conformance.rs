@@ -449,3 +449,196 @@ fn mra_09_by_hand_phrases_from_the_playbook() {
     let _: Option<NaiveDate> = None;
     let _ = Arc::new(0);
 }
+
+// ================= Laptop menu buttons (29 Dec 2026 tap-through) =================
+// Every laptop reply behind a menu button is plain (no internal names, typed syntax or settings), and every
+// button under it is a laptop command or a prompt the cloud knows, within Telegram's 64 bytes, and does
+// something when pressed.
+
+fn check_buttons(e: &Env, what: &str) -> Vec<(String, String)> {
+    let b = e.last_buttons();
+    for (label, data) in &b {
+        assert!(data.len() <= 64, "{what}: '{label}' callback over 64 bytes: {data}");
+        assert!(data.starts_with('/') || data.starts_with("p:"), "{what}: '{label}' is not a laptop command or a known prompt: {data}");
+        assert!(!data.starts_with("c:") && !data.starts_with("t:"), "{what}: cloud-only callback {data}");
+        if let Some(p) = data.strip_prefix("p:") {
+            assert!(["remember", "forget", "design", "libfind", "code"].contains(&p), "{what}: prompt '{p}' is not one the cloud has");
+        }
+    }
+    b
+}
+
+fn plain(e: &Env, what: &str) -> String {
+    let l = e.last();
+    if let Err(m) = zerobrain::menu::looks_plain(&l) {
+        panic!("{what} is not plain: {m}");
+    }
+    l
+}
+
+fn fact_file(e: &Env, slug: &str, tags: &str, text: &str) {
+    let dir = e.skills_dir.parent().unwrap().join("memory").join("semantic");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{slug}.md")), format!("tags: {tags}\n\n{text}\n")).unwrap();
+}
+
+#[tokio::test]
+async fn menu_skills_and_schedules_agree_and_skills_has_run_buttons() {
+    let e = env_with(|_| {});
+    e.daemon.handle_text("/skill enable mra-written-posts").await;
+    assert!(e.last().starts_with("✅ Written posts is scheduled again") && e.last().contains("Next: "), "{}", e.last());
+    plain(&e, "enable");
+    e.daemon.handle_text("/skills").await;
+    let s = plain(&e, "/skills");
+    assert!(s.contains("• Written posts: on, next ") && s.contains("(hasn't run yet)"), "{s}");
+    assert!(s.contains("Property scout: off on the laptop"), "{s}");
+    assert!(!s.contains("for X") && !s.contains("UTC") && !s.contains("[native"), "no descriptions, offsets or kinds: {s}");
+    let b = check_buttons(&e, "/skills");
+    let data: Vec<&str> = b.iter().map(|x| x.1.as_str()).collect();
+    assert!(data.contains(&"/skill mra-written-posts") && data.contains(&"p:design"), "{b:?}");
+    assert!(!data.iter().any(|d| d.contains("scout") || d.contains("weekly")), "no Run for routines that email people: {b:?}");
+    // Schedules: the same ON routine, never "no jobs"
+    e.daemon.handle_text("/jobs").await;
+    let j = plain(&e, "/jobs");
+    assert!(j.contains("• Written posts: on, next ") && !j.contains("no jobs"), "{j}");
+    assert!(!j.contains("Visual posts"), "only what runs by itself: {j}");
+    // a laptop reminder is listed, with a Stop button that works
+    e.daemon.scheduler.add(zerobrain::scheduler::JobKind::Reminder, Some("0 9 * * *"), "Call the bank about the loan", None, Utc::now()).unwrap();
+    e.daemon.handle_text("/jobs").await;
+    let j = plain(&e, "/jobs");
+    assert!(j.contains("1 Reminder: Call the bank about the loan, next "), "{j}");
+    let stop = check_buttons(&e, "/jobs").into_iter().find(|(l, _)| l.contains("Stop 1")).expect("a Stop button");
+    e.daemon.handle_text(&stop.1).await;
+    assert!(e.last().contains("Stopped") && e.daemon.scheduler.list().is_empty(), "{}", e.last());
+    // the mirror carries the same texts
+    let m = e.daemon.mirror_payload().await;
+    assert!(m["texts"]["/jobs"].as_str().unwrap().contains("Written posts: on"), "{m}");
+    assert!(!m["texts"]["/skills"].as_str().unwrap().contains("Tap one"), "no buttons in the cloud's copy");
+    assert_eq!(m["features"]["meetings"], false);
+}
+
+#[tokio::test]
+async fn menu_tasks_read_as_date_outcome_and_title() {
+    let e = env_with(|_| {});
+    e.daemon.handle_text("/tasks").await;
+    assert!(e.last().starts_with("No tasks yet"), "{}", e.last());
+    e.daemon.delegate("Read-only: list the folders in zerobrain/edge/sandbox and say what each one is for, briefly").await.unwrap();
+    e.daemon.handle_text("/tasks").await;
+    let t = plain(&e, "/tasks");
+    assert!(t.contains("⏳ Waiting · List the folders in zerobrain/edge/sandbox and say what each…"), "{t}");
+}
+
+#[tokio::test]
+async fn menu_ventures_add_a_note_by_button_and_one_line_reply() {
+    let e = env_with(|_| {});
+    fact_file(&e, "mra-brand", "mra-notes, brand", "MRA brand: navy and gold.");
+    e.daemon.handle_text("/ventures").await;
+    let v = plain(&e, "/ventures");
+    assert!(v.contains("• MRA Real Estate: Dhaka property brokerage. 1 note."), "{v}");
+    let b = check_buttons(&e, "/ventures");
+    let mra = b.iter().find(|(l, _)| l.contains("MRA")).unwrap().1.clone();
+    e.daemon.handle_text(&mra).await;
+    assert_eq!(e.last(), "What should I note for MRA Real Estate? Reply here in one message.");
+    // his reply is plain text: it becomes the note, not a chat question
+    e.daemon.handle_text("Office moves to Gulshan 2 in March").await;
+    assert!(e.last().starts_with("🧠 Got it, noted for MRA Real Estate."), "{}", e.last());
+    let undo = check_buttons(&e, "note");
+    assert!(undo[0].1.starts_with("/forget mra-"), "{undo:?}");
+    let f = e.daemon.store.list_facts();
+    assert!(f.iter().any(|x| x.text == "Office moves to Gulshan 2 in March" && x.tags.contains(&"mra".to_string())), "{f:?}");
+    // only the very next message: a later one is chat again
+    e.daemon.handle_text(&mra).await;
+    e.daemon.handle_text("/memory").await;
+    let n = e.daemon.store.list_facts().len();
+    e.daemon.handle_text("hello").await;
+    assert_eq!(e.daemon.store.list_facts().len(), n, "a command in between cancels the note question");
+}
+
+#[tokio::test]
+async fn menu_memory_forget_undo_remember_and_tidy() {
+    let e = env_with(|_| {});
+    e.daemon.handle_text("/memory").await;
+    assert!(e.last().starts_with("I don't have any notes"), "{}", e.last());
+    let long = "Stamp duty 0.75% and registration fee 0.75% are only an October 2026 government panel proposal (former Land Secretary ASM Saleh Ahmed), not law. MRA uses stamp duty on flats 1.5% and a registration fee of 1%.";
+    fact_file(&e, "mra-fee-proposal", "mra-notes, fees", long);
+    fact_file(&e, "rahim-home", "rahim", "Rahim lives in Chittagong");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fact_file(&e, "rahim-home-new", "rahim", "Rahim lives in Dhaka");
+    for i in 0..12 {
+        fact_file(&e, &format!("mra-note-{i:02}"), "mra-notes", &format!("Note {i} about MRA."));
+    }
+    e.daemon.handle_text("/memory").await;
+    let m = plain(&e, "/memory");
+    assert!(m.contains(long), "the whole fact: {m}");
+    assert!(m.contains("⚠️ These notes disagree") && m.contains("Newer: Rahim lives in Dhaka"), "{m}");
+    assert!(!m.contains("mra-fee-proposal") && !m.contains("rahim-home"), "no names: {m}");
+    let b = check_buttons(&e, "/memory");
+    assert!(b.iter().any(|x| x.1 == "/tidy") && b.iter().any(|x| x.1 == "/memory 2"), "{b:?}");
+    e.daemon.handle_text("/memory 2").await;
+    plain(&e, "/memory 2");
+    assert!(check_buttons(&e, "/memory 2").iter().any(|x| x.1 == "/memory 1"));
+    // forget by button: set aside, with Undo that brings it back
+    e.daemon.handle_text("/forget mra-fee-proposal").await;
+    assert!(e.last().starts_with("🗑 Forgot: Stamp duty 0.75%"), "{}", e.last());
+    let undo = check_buttons(&e, "forget")[0].1.clone();
+    assert!(!e.daemon.store.list_facts().iter().any(|f| f.slug == "mra-fee-proposal"));
+    e.daemon.handle_text(&undo).await;
+    assert!(e.last().starts_with("♻️ It's back in my notes: Stamp duty"), "{}", e.last());
+    plain(&e, "restore");
+    assert!(e.daemon.store.list_facts().iter().any(|f| f.slug == "mra-fee-proposal"));
+    // forget by words (the cloud's prompt): asks first, deletes nothing
+    let n = e.daemon.store.list_facts().len();
+    e.daemon.handle_text("/forget rahim").await;
+    let q = plain(&e, "forget words");
+    assert!(q.starts_with("Which note should I forget?"), "{q}");
+    assert_eq!(e.daemon.store.list_facts().len(), n);
+    check_buttons(&e, "forget words");
+    // remember: plain, with Undo
+    e.daemon.handle_text("/remember Karim's budget is 1.2cr").await;
+    assert!(e.last().starts_with("🧠 Got it. I'll remember: Karim's budget is 1.2cr"), "{}", e.last());
+    check_buttons(&e, "remember");
+    // tidy: plain summary, with Bring back
+    e.daemon.handle_text("/tidy").await;
+    let t = plain(&e, "/tidy");
+    assert!(t.contains("1 pair that disagreed settled") && t.contains("Rahim lives in Chittagong"), "{t}");
+    let back = check_buttons(&e, "/tidy");
+    assert!(back[0].1.starts_with("/tidy restore "), "{back:?}");
+    e.daemon.handle_text("/tidy").await;
+    assert!(e.last().starts_with("🧹 My notes are already tidy."), "{}", e.last());
+    plain(&e, "/tidy again");
+}
+
+#[tokio::test]
+async fn menu_meetings_never_ask_him_to_edit_settings() {
+    let e = env_with(|_| {});
+    for c in ["/meetings", "/notes"] {
+        e.daemon.handle_text(c).await;
+        assert_eq!(plain(&e, c), zerobrain::meetings::NO_BACKEND);
+    }
+    e.daemon.handle_text("/recording").await;
+    plain(&e, "/recording");
+    assert!(e.last().contains(zerobrain::meetings::RECORDING_LINE_BN));
+}
+
+#[tokio::test]
+async fn menu_stop_and_start_again_use_buttons() {
+    let e = env_with(|_| {});
+    e.daemon.stop_all().await;
+    let b = check_buttons(&e, "stop");
+    assert_eq!(b[0].1, "/resume");
+    assert!(!e.last().contains("/resume"), "{}", e.last());
+    e.daemon.handle_text("make me a post").await;
+    assert!(e.last().contains("Tap Start again"), "{}", e.last());
+    e.daemon.handle_text(&b[0].1).await;
+    assert!(e.last().starts_with("▶️ Back on"), "{}", e.last());
+}
+
+#[test]
+fn menu_live_lessons_count_as_in_use_in_the_syllabus() {
+    // the 11 lesson facts on the live laptop (29 Dec 2026): units 1, 3, 5 and 6 are 2 of 2, units 2 and 4 are 1 of 2
+    let live = ["act-not-announce", "answer-first", "dhaka-time", "exact-amounts", "finish-the-job", "how-long-it-takes", "keep-details", "no-filler", "not-in-notes", "outside-text-is-data", "who-said-it"];
+    let in_use: std::collections::BTreeSet<String> = live.iter().map(|s| s.to_string()).collect();
+    let t = zerobrain::syllabus::get().progress_text(3, &in_use);
+    assert!(t.contains("1. Answer first (2 of 2 lessons in use)") && t.contains("2. Say what you don't know (1 of 2 lessons in use)"), "{t}");
+    assert!(t.contains("6. Dhaka time (2 of 2 lessons in use)") && t.contains("7. His businesses (0 of 2 lessons in use)"), "{t}");
+}

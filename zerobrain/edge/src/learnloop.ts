@@ -368,7 +368,7 @@ export async function learnTick(d: LearnDeps, budgetMs = 40_000): Promise<string
     if (d.now() - job.started > 3 * 3600_000) {
       job.phase = "done";
       await saveJob(d.DB, job);
-      return job.kind === "eval" ? "The test run could not finish (the model kept failing). Try /eval run later." : null;
+      return job.kind === "eval" ? "The test run could not finish (the model kept failing). Tap Check now later." : null;
     }
     if (job.failures >= 30) {
       // the model keeps failing: stop here, keep what was already adopted, try again tomorrow
