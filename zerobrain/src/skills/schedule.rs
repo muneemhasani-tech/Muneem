@@ -190,4 +190,16 @@ mod tests {
         let s2 = SkillState::load(d.path());
         assert!(s2.is_enabled("x") && s2.last("x") == NaiveDate::from_ymd_opt(2026, 12, 7));
     }
+    #[test]
+    fn written_posts_still_run_when_the_laptop_wakes_late_but_not_at_night() {
+        // the laptop was asleep at 3 PM on 25-29 Dec and woke later: the posts must still come that day, before 10 PM
+        let j: serde_json::Value = serde_json::from_str(include_str!("../../skills/mra-written-posts/skill.json")).unwrap();
+        let s: ScheduleSpec = serde_json::from_value(j["schedule"].clone()).unwrap();
+        s.validate().unwrap();
+        assert!(!s.is_due(dhaka(7, 14, 59), None));
+        assert!(s.is_due(dhaka(7, 15, 40), None), "woke at 3:40 PM");
+        assert!(s.is_due(dhaka(7, 21, 55), None), "woke at 9:55 PM");
+        assert!(!s.is_due(dhaka(7, 22, 5), None), "nothing after 10 PM");
+        assert!(!s.is_due(dhaka(7, 18, 0), Some(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap())), "once a day");
+    }
 }
