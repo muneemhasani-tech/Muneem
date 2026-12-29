@@ -409,9 +409,17 @@ export function fileOf(update: any): FileRef | null {
   return null;
 }
 
-/** Voice notes and audio files are typed out before anything else sees them. */
-export function isSpeech(inc: Incoming | null): boolean {
-  return !!inc && !inc.forwarded && (inc.media === "voice" || inc.media === "audio");
+/** A file whose type or name says it is a recording (same rule as the laptop's telegram.rs audio_file). */
+export function isAudioFile(f: FileRef | null): boolean {
+  return !!f && (/^audio\//i.test(f.mime) || /\.(wav|mp3|m4a|ogg|oga|opus|flac|aac|amr|wma|webm)$/i.test(f.name));
+}
+
+/** Voice notes and audio files are typed out before anything else sees them. A recording sent "as a file"
+ *  (Telegram Desktop sends a .wav as a document) counts too when the update is given. */
+export function isSpeech(inc: Incoming | null, update?: any): boolean {
+  if (!inc || inc.forwarded) return false;
+  if (inc.media === "voice" || inc.media === "audio") return true;
+  return inc.media === "document" && update !== undefined && isAudioFile(fileOf(update));
 }
 
 /** The update rewritten as if the owner had typed the transcript (voice removed, caption kept after it). */
@@ -422,6 +430,7 @@ export function withTranscript(update: any, transcript: string): any {
   const caption = typeof m.caption === "string" && m.caption.trim() ? `\n${m.caption.trim()}` : "";
   delete m.voice;
   delete m.audio;
+  if (m.document && isAudioFile(fileOf(u))) delete m.document;
   delete m.caption;
   m.text = `🎤 ${transcript.trim()}${caption}`;
   return u;

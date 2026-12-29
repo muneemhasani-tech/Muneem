@@ -774,6 +774,9 @@ async function enrichSpeech(env: Env, updateId: number, body: any) {
   try {
     const f = fileOf(body);
     if (!f) throw new Error("no file");
+    // a recording with the caption "notes" while the laptop is on: the laptop makes the meeting notes from the
+    // recording itself (its own whisper), so it gets the file as it came, not a transcript
+    if (wantsNotes(body) && (await isOnline(env))) throw new Error("notes: the laptop takes the recording");
     const text = await transcribe(env, await tgFile(env, f, MAX_VOICE_BYTES));
     if (!text) throw new Error("nothing heard");
     // a recording with the caption "notes" while the laptop is off: meeting notes made here
@@ -2004,7 +2007,7 @@ async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise
   const inc = extractOwner(u, Number(env.TELEGRAM_USER_ID));
   // voice notes are typed out first ('enriching' is invisible to the laptop); cloud-only commands, photos and
   // documents are answered here whether or not the laptop is on ('cloud' is invisible to the laptop too)
-  const speech = isSpeech(inc) && !!env.AI;
+  const speech = isSpeech(inc, u) && !!env.AI;
   const cloud = !!inc && !speech && !!cloudRoute(inc);
   const state = !inc ? "ignored" : speech ? "enriching" : cloud ? "cloud" : "queued";
   const ins = await env.DB.prepare("INSERT OR IGNORE INTO updates (update_id, body, state, received_at) VALUES (?, ?, ?, ?)")
@@ -2120,8 +2123,9 @@ async function sweep(env: Env) {
   // a background answer that was cut off (Worker stopped) goes back to the queue (the laptop or the cloud takes it)
   const stale = await env.DB.prepare("SELECT update_id, body FROM updates WHERE state = 'edge_working' AND received_at < ? LIMIT 50").bind(now() - 120_000).all<{ update_id: number; body: string }>();
   for (const r of stale.results) {
-    const inc = extractOwner(JSON.parse(r.body), Number(env.TELEGRAM_USER_ID));
-    await env.DB.prepare("UPDATE updates SET state = ? WHERE update_id = ? AND state = 'edge_working'").bind(inc && cloudRoute(inc) ? "cloud" : "queued", r.update_id).run();
+    const body = JSON.parse(r.body);
+    const inc = extractOwner(body, Number(env.TELEGRAM_USER_ID));
+    await env.DB.prepare("UPDATE updates SET state = ? WHERE update_id = ? AND state = 'edge_working'").bind(inc && !isSpeech(inc, body) && cloudRoute(inc) ? "cloud" : "queued", r.update_id).run();
   }
   // a voice note whose transcription was cut off goes on as it came (the laptop or the cloud says it can't hear it)
   await env.DB.prepare("UPDATE updates SET state = 'queued' WHERE state = 'enriching' AND received_at < ?").bind(now() - 120_000).run();
