@@ -337,13 +337,12 @@
    "id": "people_m",
    "symbol": "💼",
    "label": "People",
-   "intro": "Leads, hiring and meetings.",
+   "intro": "Leads and meetings.",
    "groups": [
     {
      "title": "",
      "jobs": [
       "leads_m",
-      "hiring",
       "meetings_m"
      ]
     }

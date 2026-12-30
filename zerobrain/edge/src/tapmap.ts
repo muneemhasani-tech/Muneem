@@ -58,6 +58,9 @@ const AREAS: Array<[string, string]> = [["Bashundhara", "bashundhara"], ["Gulsha
 const SIZES: Array<[string, string]> = [["1,200 sqft", "1200 sqft"], ["1,450 sqft", "1450 sqft"], ["1,650 sqft", "1650 sqft"], ["2,000 sqft", "2000 sqft"], ["2,500 sqft", "2500 sqft"]];
 const WHEN: Array<[string, string]> = [["In 1 hour", "in 1h"], ["In 3 hours", "in 3h"], ["Tonight 9 PM", "at 21:00"], ["Tomorrow 9 AM", "tomorrow 9:00"], ["Every day 8 AM", "every day 8:00"]];
 
+/** Jobs the owner switched off (30 Dec: no hiring for now). They stay in the code, out of the menus. */
+export const PARKED = new Set(["hire", "hire_new", "hire_digest"]);
+
 export const JOBS: Job[] = [
   // ---- my day
   { id: "today", label: "Today", does: "Today's meetings and reminders", where: "cloud", command: "/today", next: ["tomorrow", "remind_new"] },
@@ -202,7 +205,7 @@ export const MENUS: Area[] = [
   { id: "mra", symbol: "📣", label: "MRA", intro: "MRA. To post, just send me the video or photo. Or tap one.", groups: [{ title: "", jobs: ["post_m", "people_m", "platforms_m"] }] },
   { id: "post_m", symbol: "✏", label: "Post", intro: "Posting.", groups: [{ title: "", jobs: ["post_new", "captions", "postmore_m"] }] },
   { id: "postmore_m", symbol: "🗂", label: "Waiting posts", intro: "Waiting posts, ideas and test mode.", groups: [{ title: "", jobs: ["queue", "posts", "test_off"] }] },
-  { id: "people_m", symbol: "💼", label: "People", intro: "Leads, hiring and meetings.", groups: [{ title: "", jobs: ["leads_m", "hiring", "meetings_m"] }] },
+  { id: "people_m", symbol: "💼", label: "People", intro: "Leads and meetings.", groups: [{ title: "", jobs: ["leads_m", "meetings_m"] }] },
   { id: "leads_m", symbol: "📸", label: "Replies and leads", intro: "Replies and leads.", groups: [{ title: "", jobs: ["ig", "ig_leads", "auto_replies"] }] },
   { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "", jobs: ["hire", "hire_new", "hire_digest"] }] },
   { id: "meetings_m", symbol: "🎙", label: "Meetings", intro: "Meetings.", groups: [{ title: "", jobs: ["meetings", "notes_how", "recording"] }] },

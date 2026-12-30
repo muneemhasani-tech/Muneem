@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { d1 } from "./d1";
 import { tapScreen, tapShortcut, didYouMean, commandFor, jobButton, homeScreen, type TapResult } from "../src/tapmenu";
-import { JOBS, AREAS_HOME, MAX_CHOICES } from "../src/tapmap";
+import { JOBS, AREAS_HOME, MAX_CHOICES, PARKED } from "../src/tapmap";
 import { MENU_KEYBOARD, rewriteTaps, tapData, isPromptKind } from "../src/buttons";
 import { plainLook } from "../src/style";
 import { cloudRoute, parseCloudCommand } from "../src/extras";
@@ -48,6 +48,7 @@ describe("the tap menu", () => {
       }
     }
     for (const j of JOBS) {
+      if (PARKED.has(j.id)) { expect(seen.has(j.id), `${j.id} is switched off and must not be in the menus`).toBe(false); continue; }
       expect(seen.has(j.id), j.id).toBe(true);
       expect(seen.get(j.id)!, j.id).toBeLessThanOrEqual(4 + (j.steps?.length ?? 0) + 1); // a question with no typing may page once
     }

@@ -61,7 +61,7 @@ export const MENU_TEXT = [
   "",
   "• *My day:* your calendar, reminders, and jobs I do for you",
   "• *Property:* money, land and selling",
-  "• *MRA:* posts, leads, hiring and meetings",
+  "• *MRA:* posts, leads and meetings",
   "",
   "*Settings* (laptop, memory, learning): type settings, or tap Home on any screen.",
   "Every screen has 3 choices or fewer. When I ask a question, tap an answer, or tap Type or say it.",
@@ -165,7 +165,7 @@ export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
 
 // ---------- inline buttons for each kind of answer ----------
 
-export const AGENDA_BUTTONS = kb([[cmdBtn("📅 Today", "/today"), cmdBtn("🌅 Tomorrow", "/tomorrow"), cmdBtn("🗓 This week", "/week")]]);
+export const AGENDA_BUTTONS = kb([[cmdBtn("Today", "/today"), cmdBtn("Tomorrow", "/tomorrow"), cmdBtn("This week", "/week")]]);
 export const BRIEF_BUTTONS = kb([[cmdBtn("🗓 This week", "/week"), cmdBtn("⏰ Reminders", "/reminders"), cmdBtn("🧠 What I learned", "/learn")]]);
 export const ALERT_BUTTONS = kb([[cmdBtn("💻 Laptop on?", "/status"), cmdBtn("🔔 Stop laptop alerts", "/alerts off")]]);
 export const FEEDBACK_FIX_BUTTONS = kb([[promptBtn("Tell me the right answer", "fix")]]);

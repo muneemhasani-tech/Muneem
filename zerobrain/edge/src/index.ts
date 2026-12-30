@@ -1050,6 +1050,7 @@ async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, update
       await kvSet(env, "tap_wait", "null");
       const c = r.command;
       let out: Out;
+      const isAgenda = parseCloudCommand(c)?.op === "agenda";
       if (/^\/status\b/i.test(c)) out = await cloudCommand(env, { op: "status" }, inc, updateId);
       else {
         const cc = parseCloudCommand(c);
@@ -1058,7 +1059,9 @@ async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, update
         else if (lc) out = await learnCommand(env, lc, { ...inc, text: c });
         else out = { text: `Tap to send: ${c}` };
       }
-      return okm(c, { ...out, markup: afterMarkup(r.after, out.markup) });
+      // the calendar's own day buttons repeat the menu's next steps, so a tapped calendar answer shows only those
+      const own = isAgenda && r.after.length ? undefined : out.markup;
+      return okm(c, { ...out, markup: afterMarkup(r.after, own) });
     }
   }
 }

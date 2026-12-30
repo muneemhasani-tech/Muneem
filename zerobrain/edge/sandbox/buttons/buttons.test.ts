@@ -7,6 +7,7 @@ import { rewriteTaps } from "../../src/buttons";
 import { readingGrade } from "../messages";
 import { d1 } from "../../test/d1";
 import { AFTER_FILE, AREAS_HOME, JOBS } from "./map";
+import { PARKED } from "../../src/tapmap";
 import { areaOf, choices, commandFor, didYouMean, fileScreen, homeScreen, jobScreen, tap, understood, walk } from "./sim";
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -34,6 +35,7 @@ describe("every ZeroBrain job is a few taps away, and no screen has more than 3 
 
   it("every job opens within 4 taps of Home", () => {
     for (const j of JOBS) {
+      if (PARKED.has(j.id)) { expect(reached.has(j.id), `${j.id} is switched off and must not be in the menus`).toBe(false); continue; }
       expect(reached.has(j.id), j.id).toBe(true);
       expect(reached.get(j.id)!, j.id).toBeLessThanOrEqual(4);
     }

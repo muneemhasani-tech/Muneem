@@ -145,9 +145,8 @@ Waiting posts, ideas and test mode.
 [ ‹ Back ]        [ ⌂ Home ]       
 
 == 💼 People ==
-Leads, hiring and meetings.
+Leads and meetings.
 [ Replies and leads › ]
-[ Hiring › ]           
 [ Meetings › ]         
 [ ‹ Back ]              [ ⌂ Home ]             
 
@@ -163,7 +162,7 @@ Hiring. Tap one.
 [ Hiring ]        
 [ Open a role ]   
 [ New applicants ]
-[ ‹ Back ]         [ ⌂ Home ]        
+[ ⌂ Home ]        
 
 == 🎙 Meetings ==
 Meetings.
@@ -298,4 +297,4 @@ I'm not sure what you mean. Is it one of these?
 [ Papers needed ]     
 [ ⌂ Home ]            
 
-Screens reachable: 343. Jobs: 73.
+Screens reachable: 336. Jobs: 73.
