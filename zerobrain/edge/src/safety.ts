@@ -149,29 +149,32 @@ async function park(g: GovDeps, cls: MsgClass, job: string, text: string, markup
   await g.DB.prepare("INSERT INTO gov_outbox (at, cls, job, text, markup, state) VALUES (?, ?, ?, ?, ?, ?)").bind(g.now(), cls, job, text, markup === undefined ? null : JSON.stringify(markup), state).run();
 }
 
-/** Lines for messages that were over a limit, added under the next digest (and then gone). */
-async function foldedLines(g: GovDeps): Promise<string> {
+/** Lines for messages that were over a limit, added under the next digest; `upTo` is the last row used (deleted once
+ *  the digest went out). */
+async function foldedLines(g: GovDeps): Promise<{ text: string; upTo: number }> {
   await govSchema(g.DB);
   const rows = (await g.DB.prepare("SELECT id, text FROM gov_outbox WHERE state = 'folded' ORDER BY id").all<{ id: number; text: string }>()).results;
-  if (!rows.length) return "";
-  await g.DB.prepare(`DELETE FROM gov_outbox WHERE state = 'folded' AND id <= ?`).bind(rows[rows.length - 1].id).run();
+  if (!rows.length) return { text: "", upTo: 0 };
   const first = (t: string) => {
     const l = t.split("\n").find((x) => x.trim()) ?? "";
     return l.length > 100 ? `${l.slice(0, 99)}…` : l;
   };
   const shown = rows.slice(0, LIMITS.foldLines).map((r) => `• ${first(r.text)}`);
   const more = rows.length > LIMITS.foldLines ? [`• and ${rows.length - LIMITS.foldLines} more`] : [];
-  return `\n\nAlso, held back earlier:\n${[...shown, ...more].join("\n")}`;
+  return { text: `\n\nAlso, held back earlier:\n${[...shown, ...more].join("\n")}`, upTo: rows[rows.length - 1].id };
 }
 
 /** Sends a message an automatic job made, within the limits. true means it is handled (sent, held for 08:00, or
  *  folded into the next digest), so the job never sends it again; false only when Telegram refused it. */
 export async function governedSend(g: GovDeps, cls: MsgClass, job: JobName, text: string, markup?: unknown): Promise<boolean> {
   if (await isStopped(g.DB)) {
-    console.log("stopped: not sent", job, cls);
+    // only a webhook (an inbound message, a finished video) gets here while stopped: kept, sent after /resume
+    await park(g, cls, job, text, markup, "held");
     return true;
   }
-  if (!(await jobOn(g.DB, job))) {
+  // a job switched off sends nothing (its cron tick doesn't run either); inbox messages answer something that came
+  // in (a comment, a failed WhatsApp reply, a finished video) and are never dropped
+  if (cls !== "inbox" && !(await jobOn(g.DB, job))) {
     console.log("job switched off: not sent", job);
     return true;
   }
@@ -194,7 +197,8 @@ export async function governedSend(g: GovDeps, cls: MsgClass, job: JobName, text
     }
     await put(g.DB, mine, "1");
     const extra = await foldedLines(g);
-    const ok = await g.raw(`${text}${extra}`, markup);
+    const ok = await g.raw(`${text}${extra.text}`, markup);
+    if (ok && extra.upTo) await g.DB.prepare("DELETE FROM gov_outbox WHERE state = 'folded' AND id <= ?").bind(extra.upTo).run();
     if (!ok) {
       await del(g.DB, mine);
       await giveSlot(g.DB, `gov:${day}:digests`);

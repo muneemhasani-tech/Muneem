@@ -62,7 +62,11 @@ const NOT_BEFORE_DIGIT = "(?![\\s.\\-]?\\d)";
 const CUE = "(?:\\+?880|tel|phone|mobile|mob|cell|call|contact|whatsapp|whats\\s?app|imo|viber|bkash|nagad|ফোন|মোবাইল|নম্বর|নাম্বার|যোগাযোগ)";
 
 export type Hit = "phone" | "contact" | "email" | "name";
-const RULES: Array<{ hit: Hit; re: RegExp; tag: string }> = [
+/** Places named after people ("Begum Rokeya Sarani", "Sheikh Mujib Road", "Dr. Fakename Hospital") are addresses,
+ *  not names: an honorific match that ends in, or is followed by, one of these words stays. */
+const PLACE_WORD = /^(?:Road|Rd|Sarani|Avenue|Ave|Street|St|Lane|Highway|Bridge|Hall|College|School|University|Hospital|Medical|Stadium|Market|Tower|Complex|Square|Chattar|Chottor|Nagar|Para|Bazar|Park|Mosque|Masjid)\b/;
+const placeName = (match: string, after: string) => PLACE_WORD.test(match.trim().split(/\s+/).pop() ?? "") || PLACE_WORD.test(after.replace(/^\s+/, ""));
+const RULES: Array<{ hit: Hit; re: RegExp; tag: string; keep?: (match: string, after: string) => boolean }> = [
   // links first, so wa.me/8801... becomes one [CONTACT], not a link with a [PHONE] in it
   { hit: "contact", tag: "[CONTACT]", re: /(?:https?:\/\/)?(?:www\.)?(?:wa\.me\/\+?[\d]*|api\.whatsapp\.com\/send\/?\?phone=\+?\d*|chat\.whatsapp\.com\/[\w-]+)[^\s)\]]*/gi },
   { hit: "contact", tag: "[CONTACT]", re: /\b(?:tel|viber|whatsapp|sms):(?:\/\/)?[^\s)\]]+/gi },
@@ -76,7 +80,7 @@ const RULES: Array<{ hit: Hit; re: RegExp; tag: string }> = [
   // a Dhaka landline (02-1234567) only after a phone word
   { hit: "phone", tag: "[PHONE]", re: new RegExp(`(?<=${CUE}[\\s:.\\-]{0,3})0?2[\\s-]?\\d{7,8}${NOT_BEFORE_DIGIT}`, "gi") },
   // names after an English honorific: capitalised words only, at most three
-  { hit: "name", tag: "[NAME]", re: /\b(?:Mr|Mrs|Ms|Miss|Md|MD|Mst|Mohammad|Mohammed|Muhammad|Mohd|Sheikh|Janab|Begum|Dr)\b\.?\s+[A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+){0,2}/g },
+  { hit: "name", tag: "[NAME]", re: /\b(?:Mr|Mrs|Ms|Miss|Md|MD|Mst|Mohammad|Mohammed|Muhammad|Mohd|Sheikh|Janab|Begum|Dr)\b\.?\s+[A-Z][A-Za-z'-]+(?:\s+[A-Z][A-Za-z'-]+){0,2}/g, keep: placeName },
   // names after a Bangla honorific (জনাব, বেগম, মোঃ), at most two words
   { hit: "name", tag: "[NAME]", re: /(?:জনাব|বেগম|মোসাম্মৎ|মোঃ|মো\.)\s*[\u0980-\u09E5\u09F0-\u09FF]+(?:\s+[\u0980-\u09E5\u09F0-\u09FF]+)?/g },
   // a name before a Bangla title (… সাহেব, … ভাই, … আপা)
@@ -107,6 +111,7 @@ export function scrub(text: string, names: string[] = []): { text: string; hits:
     r.re.lastIndex = 0;
     for (const m of n.matchAll(r.re)) {
       if (!m[0]) continue;
+      if (r.keep?.(m[0], n.slice(m.index! + m[0].length, m.index! + m[0].length + 20))) continue;
       const a = map[m.index!];
       const b = map[m.index! + m[0].length - 1] + 1;
       spans.push([a, b]);

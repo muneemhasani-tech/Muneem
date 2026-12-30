@@ -59,6 +59,11 @@ describe("scrub: property figures stay exactly as they were", () => {
   it("Bangla-digit prices stay in Bangla digits", () => same("দাম ১২০০০০০০ টাকা, ১৪৫০ বর্গফুট"));
   it("RS/BS dag and plot numbers", () => same("RS dag 1245/3381, BS plot 00123, holding 17/2"));
   it("a sector, road and house line", () => same("Sector 13, Road 17, House 01, Uttara"));
+  it("roads and places named after people are addresses, not names", () => {
+    same("Flat near Begum Rokeya Sarani, Mirpur");
+    same("2 km from Sheikh Fakename Road");
+    same("opposite Dr. Placeholder Hospital");
+  });
 });
 
 describe("fail closed", () => {

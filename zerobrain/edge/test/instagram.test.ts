@@ -2,6 +2,7 @@
 // call is asserted by URL, method and body, and no token may reach Telegram or the logs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { d1 } from "./d1";
+import { PrivacyBlock } from "../src/privacy";
 import { bodyOf, graphErr, mockFetch, res, type Call } from "./fetchmock";
 import { recordCall, type Msg } from "../src/engines";
 import { tzOffsetMinutes } from "../src/extras";
@@ -28,6 +29,7 @@ import {
   type IgDeps,
   type IgEnv,
   type Rule,
+  NO_DRAFT_LINE,
 } from "../src/instagram";
 
 const TOKEN = "IGTOKEN_test_0001xyz";
@@ -222,6 +224,24 @@ describe("comment to DM, every minute", () => {
     expect((await igCommand(deps(), "send 1")).text).toContain("not waiting any more");
     expect(posts(twice)).toHaveLength(0);
     noLeaks([...calls, ...send]);
+  });
+
+  it("a customer's words go to the engines tagged as customer data; refused, he still gets the card and writes the reply", async () => {
+    world({ comments: [com("c4", "Is the Gulshan flat still available? call 01700-000000", T0 - 60_000, "u3", "asker")] });
+    const seen: any[] = [];
+    const refused: IgDeps = { ...deps(), ask: async (_m, o) => (seen.push(o), Promise.reject(new PrivacyBlock("customer data never goes to a free engine"))) };
+    await igTick(refused);
+    expect(seen.map((o) => o.dataClass)).toEqual(["customer"]);
+    const card = sent.find((s) => s.text.startsWith("✍️ #1"))!;
+    expect(card.text).toContain(NO_DRAFT_LINE);
+    expect(card.markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["c:/ig send 1", "c:/ig edit 1", "c:/ig skip 1"]);
+    // Send with nothing written sends nothing; his own words go out
+    const none = world();
+    expect((await igCommand(deps(), "send 1")).text).toContain("no reply written");
+    expect(posts(none)).toHaveLength(0);
+    const mine = world();
+    await igCommand(deps(), "send 1 Yes, it is. Come by the office.");
+    expect(bodyOf(posts(mine)[0]).message.text).toBe("Yes, it is. Come by the office.");
   });
 
   it("Edit sends his own words (and teaches the engine it was wrong); Skip sends nothing", async () => {

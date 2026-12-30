@@ -682,7 +682,10 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
         await env.DB.prepare("UPDATE updates SET state = 'held' WHERE update_id = ?").bind(updateId).run();
         // the webhook already set the flag (laptop on or off); applying it again changes nothing
         const st = await applyStop(env, ctl, stopAtOf(body) ?? now(), "telegram");
-        if (ctl === "stop") {
+        if (st.stale) {
+          // a newer Stop or Start already came in (from the laptop): say what holds now
+          await tgSend(env, st.state.stopped ? "Everything is stopped now (a newer Stop came in). Tap Start again to carry on." : "Everything is running now (a newer Start came in). Tap Stop everything to stop.");
+        } else if (ctl === "stop") {
           await tgSend(env, `Stopped.${st.ended.length ? ` I ended cloud job${st.ended.length > 1 ? "s" : ""} #${st.ended.join(", #")}.` : ""}\n\nNothing goes out now: no posts, no replies, no reminders, no brief, no cloud jobs, until you tap Start again. Your laptop stops too when it's back.`);
         } else {
           await tgSend(env, "Carrying on. Reminders that came due while I was stopped arrive now.");
@@ -2285,7 +2288,7 @@ export default {
       return (await isStopped(env.DB)) ? json({ job: null }) : onVideoNext({ DB: env.DB, now }); // stopped: no new video job
     }
     if (url.pathname === "/video/done" && req.method === "POST")
-      return videoKeyOk(req, env.VIDEO_KEY) ? onVideoDone(req, { DB: env.DB, now }, (t) => tgSend(env, t)) : unauthorized();
+      return videoKeyOk(req, env.VIDEO_KEY) ? onVideoDone(req, { DB: env.DB, now }, (t) => govSend(env, "inbox", "work")(t)) : unauthorized();
     // media links for scheduled posts (Meta fetches them at publish time)
     if (url.pathname.startsWith("/m/") && req.method === "GET") return serveMedia(env, url.pathname.slice(3));
     // WhatsApp Cloud API webhook: GET is Meta's one-time check, POST must carry Meta's signature (whatsapp.ts)

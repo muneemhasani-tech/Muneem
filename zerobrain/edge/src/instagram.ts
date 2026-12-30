@@ -16,6 +16,7 @@
 // never logged, and every Graph error text is scrubbed of them before he sees it.
 
 import { isStopped } from "./safety";
+import { isPrivacyBlock, type DataClass } from "./privacy";
 import { VOICE_REPLY } from "./voice";
 import type { Answer, Kind, Msg } from "./engines";
 import { setVerdictRow } from "./engines";
@@ -73,7 +74,7 @@ export interface IgDeps {
   off: number;
   send(text: string, markup?: Markup): Promise<boolean>;
   /** The free engines in router order (askEngines); throws when none answered. */
-  ask(messages: Msg[], o: { kind: Kind }): Promise<Answer>;
+  ask(messages: Msg[], o: { kind: Kind; dataClass?: DataClass }): Promise<Answer>;
   /** His remembered facts and lessons that match this message, as prompt text. */
   context(q: string): Promise<string>;
 }
@@ -983,7 +984,8 @@ async function makeDraft(d: IgDeps, ev: Ev) {
   let a: Answer;
   try {
     const context = await d.context(ev.text);
-    a = await d.ask(draftMessages(ev, context), { kind: "chat" });
+    // a customer's own words: never to a free engine (privacy.ts) unless he named a private one
+    a = await d.ask(draftMessages(ev, context), { kind: "chat", dataClass: "customer" });
     const draft = cleanDraft(a.text);
     if (!draft) throw new Error("empty draft");
     const warn = draftWarnings(draft, context).join("; ");
@@ -992,9 +994,19 @@ async function makeDraft(d: IgDeps, ev: Ev) {
     const text = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", "My draft:", draft, warn ? `\n⚠️ Check: ${warn}.` : "", await windowLine(d, ev), "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
     await d.send(text, draftButtons(row!.id));
   } catch (e) {
+    if (isPrivacyBlock(e)) return noDraftCard(d, ev);
     const tries = ev.tries + 1;
     await d.DB.prepare("UPDATE ig_events SET state = ?, tries = ?, err = ? WHERE id = ?").bind(tries >= 3 ? "failed" : "new", tries, "no engine could draft it", ev.id).run();
   }
+}
+
+export const NO_DRAFT_LINE = "Customer messages never go to the free AI engines, so I wrote no draft. Tap Edit to write your reply.";
+/** The free engines may not see a customer's words: he still gets the card, and writes the reply himself. */
+async function noDraftCard(d: IgDeps, ev: Ev) {
+  const row = await d.DB.prepare("INSERT INTO ig_drafts (event_id, draft, warn, row, at) VALUES (?, '', '', 0, ?) RETURNING id").bind(ev.id, d.now()).first<{ id: number }>();
+  await setEv(d, ev.id, "draft");
+  const text = [`✍️ #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", NO_DRAFT_LINE, await windowLine(d, ev), "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
+  await d.send(text, draftButtons(row!.id));
 }
 
 /** One channel's minute: read new comments and DMs, answer or draft what matches. */
@@ -1261,6 +1273,7 @@ async function sendDraft(d: IgDeps, id: number | null, edited: string): Promise<
     await d.DB.prepare("UPDATE ig_drafts SET state = ? WHERE id = ?").bind(state, id).run();
     return { text: msg };
   };
+  if (!text.trim()) return back(`There is no reply written for #${id} yet. Tap Edit and write it.`);
   if (!ev) return back("That conversation is gone.", "skipped");
   const ch = evChannel(ev);
   const name = CH_NAME[ch];

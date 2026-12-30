@@ -137,6 +137,17 @@ describe("the message limiter", () => {
     expect(await governedSend(g, "alert", "rajuk", "x")).toBe(true);
     expect(sent).toEqual(["x"]);
   });
+  it("an inbound message's card arriving while stopped is kept and sent after /resume; inbox cards have no daily cap", async () => {
+    const { g, sent, DB } = gov(at(12));
+    await setStop(DB, true, 1, "telegram", 1);
+    await governedSend(g, "inbox", "replies", "WhatsApp did not deliver your reply");
+    expect(sent).toEqual([]);
+    expect(await flushHeld(g)).toBe(0); // still stopped
+    await setStop(DB, false, 2, "telegram", 2);
+    expect(await flushHeld(g)).toBe(1);
+    for (let i = 0; i < 8; i++) await governedSend(g, "inbox", "replies", `card ${i}`);
+    expect(sent).toHaveLength(9);
+  });
   it("nothing goes out while stopped, or from a job that is switched off", async () => {
     const { g, sent, DB } = gov(at(12));
     await setJob(DB, "brief", false);
@@ -170,6 +181,8 @@ describe("/stop through the Worker", () => {
     vi.unstubAllGlobals();
   });
 
+  /** The secret names set on the live Worker (dummy values), so publishing and replies have keys to run with. */
+  const LIVE = Object.fromEntries(["FB_PAGE_ID", "FB_PAGE_TOKEN", "IG_USER_ID", "THREADS_TOKEN", "THREADS_USER_ID", "WA_APP_SECRET", "WA_PHONE_NUMBER_ID", "WA_TOKEN", "WA_VERIFY_TOKEN"].map((k) => [k, `dummy-${k.toLowerCase()}`]));
   async function worker() {
     vi.resetModules();
     const w = (await import("../src/index")).default;
@@ -182,7 +195,7 @@ describe("/stop through the Worker", () => {
       if (u.startsWith("https://tg.example/")) return new Response(JSON.stringify({ ok: true, result: { message_id: 7, url: "" } }), { status: 200 });
       return new Response(JSON.stringify({ choices: [{ message: { content: "an answer" } }] }), { status: 200 });
     });
-    const env: any = { DB, TELEGRAM_BOT_TOKEN: "t", TELEGRAM_USER_ID: "42", WEBHOOK_SECRET: "s", EDGE_KEY: "k", TELEGRAM_API_BASE: "https://tg.example", LLM_API_KEY: "g", BRIEF_HOUR: "9", TZ_OFFSET: "+06:00" };
+    const env: any = { DB, TELEGRAM_BOT_TOKEN: "t", TELEGRAM_USER_ID: "42", WEBHOOK_SECRET: "s", EDGE_KEY: "k", TELEGRAM_API_BASE: "https://tg.example", LLM_API_KEY: "g", BRIEF_HOUR: "9", LEARN_HOUR: "9", TZ_OFFSET: "+06:00", ...LIVE };
     const ctx = () => {
       const waits: Promise<unknown>[] = [];
       return { c: { waitUntil: (p: Promise<unknown>) => waits.push(p), passThroughOnException() {} } as any, done: () => Promise.all(waits) };
@@ -209,6 +222,9 @@ describe("/stop through the Worker", () => {
       await DB.prepare("INSERT INTO reminders (due, text, repeat, created) VALUES (?, 'call the bank', NULL, ?)").bind(Date.now() - 60_000, Date.now() - 3_600_000).run();
       await DB.prepare("DELETE FROM kv WHERE k = 'brief_date'").run();
       await DB.prepare("INSERT INTO work_jobs (at, update_id, ask, kind, state) VALUES (?, 0, 'plan the week', 'plan', 'queued')").bind(Date.now()).run();
+      // an approved Facebook post that is due, and Facebook replies switched on
+      await DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, created_at, state, approved_at) VALUES (?, 'facebook', 'New flat in Uttara', ?, 'queued', ?)").bind(Date.now() - 60_000, Date.now() - 3_600_000, Date.now() - 1_800_000).run();
+      await DB.prepare("INSERT INTO kv (k, v) VALUES ('inbox_facebook', 'ask') ON CONFLICT(k) DO UPDATE SET v = excluded.v").run();
     };
     // the one-time "your buttons are new" note is the menu's, not a send this test is about
     const sends = () => calls.filter((c) => /sendMessage|sendPhoto|editMessage/.test(c.url) && !c.body.includes("Your buttons are new"));
@@ -219,17 +235,32 @@ describe("/stop through the Worker", () => {
   it("A5: /stop with the laptop on stops the cloud at once; the laptop still gets the message", async () => {
     const h = await worker();
     await h.laptopOn();
+    await h.allDue();
+    calls.length = 0;
     await h.say("/stop");
     expect(await isStopped(h.DB)).toBe(true);
     expect((await h.DB.prepare("SELECT state FROM updates").first()).state).toBe("queued"); // the laptop answers it
     expect(h.sends()).toEqual([]); // the cloud says nothing: the laptop replies
-    await h.allDue();
     calls.length = 0;
+    vi.setSystemTime(at(9, 31));
     await h.cron();
     expect(h.sends()).toEqual([]);
     expect(h.outside()).toEqual([]); // no engine, no Graph, no RAJUK call
-    expect((await h.DB.prepare("SELECT state FROM work_jobs").first()).state).toBe("queued"); // no new jobs start
+    expect((await h.DB.prepare("SELECT state, phase FROM work_jobs").first())).toEqual({ state: "stopped", phase: "plan" }); // ended by /stop, never ran
     expect((await h.DB.prepare("SELECT done FROM reminders").first()).done).toBe(0); // it waits
+  });
+
+  it("the same fixture without a stop does call out (so the empty lists above prove something)", async () => {
+    const h = await worker();
+    await h.laptopOn();
+    await h.allDue();
+    calls.length = 0;
+    vi.setSystemTime(at(9, 31));
+    await h.cron();
+    const hosts = new Set(h.outside().map((c) => new URL(c.url).hostname));
+    expect(hosts.has("graph.facebook.com")).toBe(true); // the post queue and Facebook replies ran
+    expect(h.sends().some((c) => c.body.includes("Reminder: call the bank"))).toBe(true);
+    expect((await h.DB.prepare("SELECT state FROM work_jobs").first()).state).not.toBe("queued");
   });
 
   it("A6: /stop with the laptop off: the cloud says so, then nothing goes out; /resume brings the reminder once", async () => {
