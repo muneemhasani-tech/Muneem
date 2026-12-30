@@ -19,11 +19,17 @@ wallpaper or its own photo by itself, so this is a pack he applies once. The col
 ## Bot texts (BotFather: /mybots, pick the bot, Edit Bot)
 
 - **Name:** ZeroBrain by MRA
-- **About (115 of 120 characters):** ZeroBrain helps MRA Real Estate with Dhaka property: costs, land checks, listings and posts. Tap a button to start.
-- **Description:** Hi, I'm ZeroBrain, MRA Real Estate's helper.
-  I help with Dhaka property: buying costs, loan payments, land records, listings and MRA's posts.
-  Tap Start, then pick one of three buttons: My day, Property or MRA. You can also just type or send a voice note.
+- **About (113 of 120 characters):** Own Dhaka property with certainty. ZeroBrain is MRA Real Estate's helper: costs, land checks, listings and posts.
+- **Description:** Own Dhaka property with certainty.
+  Hi, I'm ZeroBrain, MRA Real Estate's helper. I help with buying costs, loan payments, land records, listings and MRA's posts, and I check the paperwork before you sign.
+  Tap Start, then pick one of three buttons: My day, Property or MRA. You can also type or send a voice note.
   mrarealestatebd.com
+
+## From the website (30 Dec)
+
+mrarealestatebd.com leads with "Own Dhaka property with *certainty*.", plain words with one key word in italics, and
+speaks of verification and paperwork that holds up. The pack carries that: the wallpapers and the description picture
+set the headline with "certainty" in gold Newsreader italic, under the logo, with "Verified property brokerage" below.
 
 ## Messages and buttons
 
