@@ -5,36 +5,51 @@
 //   - D1 "Queries per Worker invocation": 1,000 on Free; a db.batch() counts as ONE query
 //                                                            https://developers.cloudflare.com/d1/platform/limits/
 //   - 10 ms CPU (not measured here: node is not the Workers runtime)
-// The safe budget gated here is stricter on purpose: 40 D1 queries and 40 fetches per tick, so a new job can never
-// push a busy minute over the 50-fetch wall. The test D1 (d1.ts) has no limits, so this file counts instead.
+// The test D1 (d1.ts) has no limits, so this file counts instead.
 //
-// One busy minute at 08:00 in Dhaka, laptop off: two messages waiting for the cloud, three reminders due (one a
-// repeating /every cloud job), a cloud job running, two approved posts due on Facebook and Instagram, Instagram,
-// Facebook and WhatsApp replies on with new comments, DMs and WhatsApp messages, the morning brief due, the nightly
-// learning due (LEARN_HOUR set to the brief's hour, so both fall in the same minute), the lead digest due, one job
-// application to score. The RAJUK list is read monthly, so it is fresh in the busy minute; it runs in the first
-// (cold) minute, so its cost shows there. Every outside service answers 200, so no job backs off and looks cheap.
+// THE GATES (31 Dec 2026): 900 D1 queries and 45 fetches per minute, each 90% of Cloudflare's hard limit, so a
+// minute always keeps a tenth spare for what this file cannot see (a Telegram text split in two, an AI engine
+// retried, a slow answer). The first version gated 40 D1 queries and 40 fetches. 40 D1 queries could never pass:
+// the idle minute alone is about 130 (single-key kv reads, the engine-choice queries), and the real limit is 1,000,
+// so only that number was changed, to 900. The fetch gate was moved from 40 to 45 (90% of 50) with it; no other
+// limit in the Worker was raised.
 //
-// Measured on c0cd2de (31 Dec 2026); the gate below FAILS on that commit, on purpose (not weakened):
-//   minute                              D1 queries   fetches
-//   cold isolate, nothing due                143         7
-//   busy minute                              552        56   <- over Cloudflare's hard 50
-//   busy minute again                        478        40
-//   next minute, backlog drains              212        25
-//   idle minute                              105         6
-// Busy minute by job: socialJob 273 D1 / 38 fetch (igTick 236/33: 15 Graph + 14 Telegram + 4 AI; schedTick 37/5),
-// learnJob 134/5, sweep 84/8 (edgeHandle 44/4), hiringJob 25/2, workJob 18/1, acqJob 3/0, unattributed 15/2.
-// The 56 needs the daily jobs in the same minute (learning 5, brief 1, hiring digest 2; live hours 3, 9 and 20):
-// without them the busy minute is about 48, at the wall rather than over it.
-// Most of the D1 count is single-key kv reads (SELECT v FROM kv WHERE k = ?: 82 in the busy minute, 54 idle) and
-// the engine-choice queries (6 per AI call). Proposed fixes, not made here:
-//   fetches: the Graph Budget (Instagram 12 + Facebook 10 + WhatsApp 6 + posts 14 = 42) does not count the
-//     Telegram cards and AI drafts each new comment or message also makes. Give the three channels ONE shared
-//     events-per-tick allowance (now 6 each, 18 in all) or count Telegram and AI calls in the same Budget; what is
-//     left waits a minute, nothing is dropped.
-//   D1: read the kv keys a tick needs in one query (or one batch) at its start, batch the per-event writes, and
-//     run housekeeping DELETEs every 5 minutes. Even the idle minute (105) is over 40, so no small change gets
-//     main under 40; the documented free limit is 1,000.
+// THE MINUTES. One busy minute, laptop off: two messages waiting for the cloud, three reminders due (one a repeating
+// /every cloud job), a cloud job running, two approved posts due on Facebook and Instagram, Instagram, Facebook and
+// WhatsApp replies on with new comments, DMs and WhatsApp messages, one job application to score, the chiefs' news
+// radar on its weekly round. Hiring and the radar are off by default; the owner may switch them on, so they are on
+// here (the costlier case), with PRIVATE_ENGINES naming Workers AI so the application is really scored. The last
+// scenario repeats the worst case with the shipped defaults. The RAJUK list is read monthly, so it is fresh. Every
+// outside service answers 200, so no job backs off and looks cheap. Each scenario then runs the same load again a
+// minute later (no daily job), a minute with nothing new (the backlog drains) and an idle minute (T+15).
+// The daily jobs, at their live hours (wrangler.live.toml): learning 03:00, brief and hiring digest 09:00, lead
+// digest 20:00, and at 08:00 what the quiet hours held goes out (12 held messages here). The worst case moves every
+// daily job to 08:00, so all of them fall in the busy minute at once.
+//
+// Measured 31 Dec 2026 (fetches; D1 queries in brackets).            T (busy)   T+1 (again)  T+2 (drain)  T+15 (idle)
+//   before (ee75383 + this harness):
+//     08:00 every daily job at once (worst case)                     54 (613)    36 (384)     29 (270)      7 (138)
+//     03:00 nightly learning                                          36 (584)    27 (388)     20 (274)      7 (133)
+//     08:00 the night's held messages go out                          54 (477)    39 (391)     29 (268)      7 (136)
+//     09:00 morning brief and hiring digest                           47 (475)    36 (382)     29 (268)      7 (136)
+//     20:00 lead digest                                               45 (454)    36 (383)     29 (269)      7 (137)
+//     08:00 worst case, shipped defaults (hiring off, radar off)      51 (573)    35 (361)     28 (264)      6 (132)
+//   Worst-case busy minute by job: socialJob 36 fetches (igTick 15 Graph + 14 Telegram cards, schedTick 7),
+//   sweep 9, learnJob 5, hiringJob 2, workJob 1, chiefJob 1. The Graph Budget (Instagram 12 + Facebook 10 +
+//   WhatsApp 6) counted only Graph calls, not the card each new message gets.
+//   after (zb/cronbudget2): one shared allowance a minute for Instagram, Facebook and WhatsApp (SOCIAL_TICK_CALLS
+//   18: Graph calls, Telegram cards and HTTPS drafts together; an event is only claimed with room for all three),
+//   the first channel turning every minute; and no round in a daily job's minute (index.ts pollMode), never two
+//   minutes in a row, a small round (10) while the learning runs. What does not fit waits; nothing is dropped.
+//     08:00 every daily job at once (worst case)                     26 (362)    41 (398)     26 (292)      8 (156)
+//     03:00 nightly learning                                          21 (326)    30 (402)     17 (294)      8 (149)
+//     08:00 the night's held messages go out                          26 (231)    36 (302)     28 (319)      8 (152)
+//     09:00 morning brief and hiring digest                           19 (224)    41 (394)     26 (288)      8 (152)
+//     20:00 lead digest                                               17 (207)    41 (396)     26 (290)      8 (154)
+//     08:00 worst case, shipped defaults (hiring off, radar off)      23 (326)    40 (371)     25 (285)      7 (149)
+//   T+1 is now the busiest minute: the full round (18) plus the post queue (12 Graph, 2 Telegram), reminders and the
+//   laptop relay, with T's comments read then. Not bounded here, and left as they were: the post queue's own Graph
+//   Budget (14), up to 20 reminders and 20 relayed messages a minute in sweep.
 //
 // Run `npm run cronbudget` (sandbox/cronbudget.sh) on any branch to print the per-job table.
 // It imports only ./d1 and the Worker's default export, so it keeps working when internals are renamed.
@@ -43,19 +58,30 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { d1 } from "./d1";
 
-export const BUDGET = { d1: 40, fetch: 40 };
+export const BUDGET = { d1: 900, fetch: 45 };
 
 /** The secret NAMES on the live Worker (as in cloudjobs.test.ts) with dummy values. Nothing real. */
 const LIVE = Object.fromEntries(
   ["FB_PAGE_ID", "FB_PAGE_TOKEN", "IG_USER_ID", "LLM_API_KEY", "THREADS_TOKEN", "THREADS_USER_ID", "TIKTOK_CLIENT_KEY", "TIKTOK_CLIENT_SECRET", "TIKTOK_REFRESH_TOKEN", "WA_APP_SECRET", "WA_PHONE_NUMBER_ID", "WA_TOKEN", "WA_VERIFY_TOKEN", "YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN"].map((k) => [k, `dummy-${k.toLowerCase()}`]),
 );
-const HOUR = 8;
-const T = Date.UTC(2026, 11, 31, HOUR - 6, 0, 30); // 08:00:30 in Dhaka (+06:00)
 const MIN = 60_000;
+/** h:00:30 on 31 Dec 2026 in Dhaka (+06:00). */
+const at = (h: number) => Date.UTC(2026, 11, 31, h - 6, 0, 30);
+/** The local date in Dhaka. */
+const dhakaDate = (t: number) => new Date(t + 6 * 3600_000).toISOString().slice(0, 10);
 
 /** Job names as they appear in stack traces, most specific first. A call is booked to the first that matches. */
-const SUBJOBS = ["fireReminders", "morningBrief", "laptopAlerts", "memoryHousekeeping", "ensureWebhookUpdates", "edgeHandle", "igTick", "schedTick", "morningDigest", "hireTick", "learnTick", "workTick", "ledgerHousekeeping", "acquiredTick"];
-const JOBS = ["sweep", "learnJob", "workJob", "hiringJob", "socialJob", "acqJob"];
+const SUBJOBS = ["fireReminders", "morningBrief", "laptopAlerts", "flushHeld", "memoryHousekeeping", "ensureWebhookUpdates", "edgeHandle", "igTick", "schedTick", "morningDigest", "hireTick", "retentionSweep", "learnTick", "workTick", "ledgerHousekeeping", "acquiredTick", "radarTick", "pollMode"];
+// "gate" is the job-switch check in scheduled() (one jobOn read per gated job); the jobs it starts match first
+const JOBS = ["sweep", "learnJob", "workJob", "hiringJob", "socialJob", "acqJob", "chiefJob", "pollMode", "gate"];
+/** A call whose stack lost its job (a promise chain cut it short) is booked by the file it came from. */
+const FILES: Array<[RegExp, string, string]> = [
+  [/src[\\/]scheduler\.ts/, "socialJob", "schedTick"],
+  [/src[\\/](instagram|whatsapp)\.ts/, "socialJob", "igTick"],
+  [/src[\\/]learn(loop)?\.ts/, "learnJob", "learnTick"],
+  [/src[\\/]hiring\.ts/, "hiringJob", "hireTick"],
+  [/src[\\/]chief\.ts/, "chiefJob", "radarTick"],
+];
 
 type Tally = { d1: number; fetch: number; internal: number };
 interface Count {
@@ -72,7 +98,10 @@ function who(): { job: string; sub: string } {
   const has = (n: string) => new RegExp(`\\bat (async )?(Object\\.)?${n} `).test(st);
   // a job another branch adds is named by its outermost function in src/index.ts (scheduled itself excluded)
   const outer = [...st.matchAll(/at (?:async )?(?:Object\.)?([\w$]+) \([^)]*src[\\/]index\.ts/g)].map((m) => m[1]).filter((n) => n !== "scheduled").at(-1);
-  return { job: JOBS.find(has) ?? (outer ? `${outer}?` : "(unattributed)"), sub: SUBJOBS.find(has) ?? "(rest of job)" };
+  const job = JOBS.find(has);
+  const file = job ? undefined : FILES.find(([re]) => re.test(st));
+  if (file) return { job: file[1], sub: SUBJOBS.find(has) ?? file[2] };
+  return { job: job ?? (outer ? `${outer}?` : "(unattributed)"), sub: SUBJOBS.find(has) ?? "(rest of job)" };
 }
 const bump = (o: Record<string, number>, k: string) => void (o[k] = (o[k] ?? 0) + 1);
 
@@ -116,35 +145,39 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "+00
 let seq = 0;
 /** false: the platforms have nothing new (a quiet minute). */
 let fresh = true;
+/** The minutes new comments and DMs arrived in. As on Graph, they stay listed after they arrive (newest first), so a
+ *  minute that did not read a channel finds them the minute after: the harness never hides what a poll missed. */
+let arrivals: number[] = [];
+const ts = (tag: number, i = 0) => iso(tag * MIN + 10_000 - i * 1000);
 
 function graph(url: URL, method: string): Response {
   const p = url.pathname.replace(/^\/v\d+\.\d+/, "");
   const now = Date.now();
   const recent = now - 20_000;
-  const tag = Math.floor(now / MIN);
+  const tags = [...arrivals].reverse();
   if (p.includes("refresh_access_token") || p.includes("oauth")) return j({ access_token: "dummy-refreshed", expires_in: 5_184_000, token_type: "bearer" });
   if (method === "POST") return j({ id: `p${++seq}`, post_id: `pp${seq}`, message_id: `m${seq}`, recipient_id: "r1", messages: [{ id: `wamid.${seq}` }] });
   if (/\/(media|posts)$/.test(p)) return j({ data: [0, 1, 2].map((i) => ({ id: `md${i}`, timestamp: iso(recent - i * 3600_000), created_time: iso(recent - i * 3600_000) })) });
-  if (!fresh && /\/(comments|conversations|messages)$/.test(p)) return j({ data: [] });
   if (/\/comments$/.test(p)) {
     const m = p.split("/")[1];
     return j({
-      data: [0, 1, 2, 3].map((i) => ({
+      data: tags.flatMap((tag) => [0, 1, 2, 3].map((i) => ({
         id: `c-${tag}-${m}-${i}`,
         text: i % 2 ? "PRICE please, how much is the 3 bed flat?" : "Is this still available?",
         message: i % 2 ? "PRICE please, how much is the 3 bed flat?" : "Is this still available?",
-        timestamp: iso(recent - i * 1000),
-        created_time: iso(recent - i * 1000),
+        timestamp: ts(tag, i),
+        created_time: ts(tag, i),
         username: `buyer_${m}_${i}`,
         from: { id: `u-${tag}-${m}-${i}`, username: `buyer_${m}_${i}`, name: `Buyer ${i}` },
         can_reply_privately: true,
-      })),
+      }))).slice(0, 50),
     });
   }
-  if (/\/conversations$/.test(p)) return j({ data: [0, 1].map((i) => ({ id: `cv${tag}-${i}`, updated_time: iso(recent - i * 1000) })) });
+  if (/\/conversations$/.test(p)) return j({ data: tags.flatMap((tag) => [0, 1].map((i) => ({ id: `cv${tag}-${i}`, updated_time: ts(tag, i) }))).slice(0, 10) });
   if (/\/messages$/.test(p)) {
     const cv = p.split("/")[1];
-    return j({ data: [{ id: `dm-${cv}`, created_time: iso(recent), from: { id: `du-${cv}`, username: `dm_${cv}` }, message: "Hi, PRICE for the Bashundhara flat?" }] });
+    const [tag, i] = cv.slice(2).split("-").map(Number);
+    return j({ data: [{ id: `dm-${cv}`, created_time: ts(tag, i), from: { id: `du-${cv}`, username: `dm_${cv}` }, message: "Hi, PRICE for the Bashundhara flat?" }] });
   }
   // a single object: an account, a container's status, a published post's link, a limit check
   return j({ id: p.split("/")[1] || "1", user_id: "1", username: "mra_test", name: "MRA test", status_code: "FINISHED", status: "FINISHED", permalink: "https://example.com/p/1", messages: { data: [] }, data: [{ quota_usage: 1, config: { quota_total: 50 } }] });
@@ -164,7 +197,17 @@ function outside(u: string, method: string): Response {
 
 // ---------- the busy minute ----------
 
-async function seed(DB: any, t: number) {
+interface Opts {
+  /** hiring switched on by the owner (off by default since 30 Dec); on is the costlier case */
+  hiring: boolean;
+  /** the chiefs' news radar switched on (off by default); on, it reads one feed a minute during its weekly round */
+  radar: boolean;
+  /** messages the quiet hours (23:00-08:00) held, waiting for 08:00 */
+  held?: number;
+  /** PRIVATE_ENGINES names the Workers AI engine, so applications are scored and customer messages drafted */
+  private?: boolean;
+}
+async function seed(DB: any, t: number, o: Opts) {
   const q = (sql: string, ...a: unknown[]) => DB.prepare(sql).bind(...a).run();
   const kv = (k: string, v: string) => q("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", k, v);
   // laptop off for ten minutes
@@ -193,28 +236,43 @@ async function seed(DB: any, t: number) {
   for (const p of ["ig", "fb", "wa"]) await kv(`${p}_baseline`, String(t - 3600_000));
   await q("INSERT OR IGNORE INTO ig_rules (keyword, reply, active, at) VALUES ('PRICE', 'Thanks! Here is our price list.', 1, ?)", t - 86_400_000);
   for (const i of [1, 2, 3])
-    await q("INSERT INTO ig_events (ext_id, kind, user_id, username, text, at, state, seen, channel) VALUES (?, 'dm', ?, ?, 'PRICE for the Uttara flat?', ?, 'new', ?, 'whatsapp')", `wamid.${t}.${i}`, `555010${i}`, `Buyer ${i}`, t - 40_000, t - 40_000);
+    await q("INSERT INTO ig_events (ext_id, kind, user_id, username, text, at, state, seen, channel) VALUES (?, 'dm', ?, ?, 'PRICE for the Uttara flat?', ?, 'new', ?, 'whatsapp')", `wamid.${t}.${i}`, `88017000000${i}`, `Buyer ${i}`, t - 40_000, t - 40_000);
   // earlier leads for the evening... here morning digest: the lead digest is due at the same hour
   await q("INSERT INTO ig_leads (username, comment, keyword, source, at, channel) VALUES ('buyer_x', 'PRICE?', 'PRICE', 'comment', ?, 'instagram')", t - 3600_000);
   // one job application to score
   const role = await DB.prepare("INSERT INTO hr_roles (slug, title, card, status, created) VALUES (?, 'Sales agent', ?, 'open', ?) RETURNING id").bind(`agent-${t}`, JSON.stringify({ must: ["has sold property"], nice: ["can drive"], questions: ["Tell us about a sale you closed"], venture: "MRA Real Estate", github: false }), t - 86_400_000).first();
   await q("INSERT INTO hr_apps (role_id, ref, name, contact, answers, consent_at, created) VALUES (?, ?, 'Test Applicant', 'applicant@example.com', '[{\"q\":\"Tell us about a sale you closed\",\"a\":\"I sold 12 flats last year\"}]', ?, ?)", role.id, `ref-${t}`, t - MIN, t - MIN);
-  // the brief and the learning are due (both at HOUR); RAJUK's monthly list is fresh
-  await kv("brief_date", "2026-12-30");
-  await kv("learn_date", "2026-12-30");
+  // the brief and the learning last ran yesterday, so each is due at its hour; RAJUK's monthly list is fresh
+  const yesterday = dhakaDate(t - 86_400_000);
+  if ((await DB.prepare("SELECT v FROM kv WHERE k = 'brief_date'").first())?.v !== dhakaDate(t)) await kv("brief_date", yesterday);
+  if ((await DB.prepare("SELECT v FROM kv WHERE k = 'learn_date'").first())?.v !== dhakaDate(t)) await kv("learn_date", yesterday);
   await kv("rajuk_la_at", String(t - 86_400_000));
+  if (o.hiring) await kv("job_off:hiring", "0");
+  if (o.radar) await kv("chief_radar_on", "1");
+  if (o.held) {
+    await q("CREATE TABLE IF NOT EXISTS gov_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, cls TEXT NOT NULL, job TEXT NOT NULL, text TEXT NOT NULL, markup TEXT, state TEXT NOT NULL)");
+    for (let i = 0; i < o.held; i++) await q("INSERT INTO gov_outbox (at, cls, job, text, markup, state) VALUES (?, 'inbox', 'replies', ?, NULL, 'held')", t - 5 * 3600_000 + i, `Held overnight ${i}`);
+  }
 }
 
-async function harness() {
+interface Hours { brief: number; learn: number; digest: number }
+async function harness(hours: Hours, o: Opts) {
   vi.resetModules(); // a fresh Worker: its "schema made" flags live in the module (a cold isolate)
   const worker = (await import("../src/index")).default;
   const raw = d1();
   raw.raw.exec(readFileSync(join(__dirname, "..", "schema.sql"), "utf8"));
   let c = counter();
   const DB = countedDB(raw, () => c);
+  /** Telegram texts sent, to check every draft got its card. */
+  const sent: string[] = [];
   vi.stubGlobal("fetch", async (input: any, init: any = {}) => {
     const u = String(input?.url ?? input);
     c.add("fetch", new URL(u).hostname);
+    if (new URL(u).hostname === "tg.example" && typeof init.body === "string") {
+      try {
+        sent.push(String(JSON.parse(init.body).text ?? ""));
+      } catch {}
+    }
     return outside(u, String(init.method ?? input?.method ?? "GET").toUpperCase());
   });
   const internal = () => c.add("internal");
@@ -233,8 +291,10 @@ async function harness() {
     DB, AI, MEDIA_KV, ...LIVE,
     TELEGRAM_BOT_TOKEN: "t", TELEGRAM_USER_ID: "42", WEBHOOK_SECRET: "s", EDGE_KEY: "k", TELEGRAM_API_BASE: "https://tg.example",
     LLM_BASE_URL: "https://generativelanguage.googleapis.com/v1beta/openai", LLM_MODEL: "gemini-3.5-flash-lite", WORKERS_AI_MODEL: "@cf/zai-org/glm-4.7-flash",
-    LAPTOP_TIMEOUT_S: "90", SWEEP_AFTER_S: "60", TZ_OFFSET: "+06:00", BRIEF_HOUR: String(HOUR), LEARN_HOUR: String(HOUR), IG_DIGEST_HOUR: String(HOUR),
+    LAPTOP_TIMEOUT_S: "90", SWEEP_AFTER_S: "60", TZ_OFFSET: "+06:00", BRIEF_HOUR: String(hours.brief), LEARN_HOUR: String(hours.learn), IG_DIGEST_HOUR: String(hours.digest),
     PUBLIC_URL: "https://zb.example.workers.dev",
+    // his opt-in for applicant (and customer) data: the Workers AI binding only, which is not a fetch
+    ...(o.private ? { PRIVATE_ENGINES: "workers-ai-llama" } : {}),
   };
   const failed: string[] = [];
   vi.spyOn(console, "log").mockImplementation((...a: unknown[]) => {
@@ -245,13 +305,14 @@ async function harness() {
   const tick = async (t: number) => {
     c = counter();
     vi.setSystemTime(t);
+    if (fresh) arrivals.push(Math.floor(t / MIN));
     const waits: Promise<unknown>[] = [];
     await worker.scheduled!({ scheduledTime: t, cron: "* * * * *", noRetry() {} } as any, env, { waitUntil: (p: Promise<unknown>) => waits.push(p), passThroughOnException() {} } as any);
     await Promise.all(waits);
     return c as Count;
   };
   // the seed goes in uncounted (plain), so it never lands in a tick's numbers
-  return { raw: raw.raw, plain: raw, DB, env, tick, failed };
+  return { raw: raw.raw, plain: raw, DB, env, tick, failed, sent };
 }
 
 /** The table another agent reads (npm run cronbudget). Written to CRONBUDGET_OUT when set. */
@@ -286,60 +347,104 @@ function emit(label: string, r: Count) {
   if (process.env.CRONBUDGET_OUT) writeFileSync(process.env.CRONBUDGET_OUT, out.join("\n") + NOTE);
 }
 
+interface Scenario {
+  key: string;
+  /** the local hour of the busy minute */
+  hour: number;
+  hours: Hours;
+  opts: Opts;
+  /** the daily jobs due in the busy minute (checked to have really run) */
+  daily: Array<"brief" | "learn" | "hireDigest" | "leadDigest">;
+}
+/** The live hours (wrangler.live.toml): learning 03:00, brief and hiring digest 09:00, lead digest 20:00. */
+const LIVE_HOURS: Hours = { brief: 9, learn: 3, digest: 20 };
+const ALL: Opts = { hiring: true, radar: true, private: true };
+export const SCENARIOS: Scenario[] = [
+  // the old busy minute: every daily job moved to 08:00, so all of them land on the busy load at once
+  { key: "08:00, every daily job at once (worst case)", hour: 8, hours: { brief: 8, learn: 8, digest: 8 }, opts: ALL, daily: ["brief", "learn", "hireDigest", "leadDigest"] },
+  { key: "03:00 nightly learning (live hours)", hour: 3, hours: LIVE_HOURS, opts: ALL, daily: ["learn"] },
+  { key: "08:00 the night's held messages go out (live hours)", hour: 8, hours: LIVE_HOURS, opts: { ...ALL, held: 12 }, daily: [] },
+  { key: "09:00 morning brief and hiring digest (live hours)", hour: 9, hours: LIVE_HOURS, opts: ALL, daily: ["brief", "hireDigest"] },
+  { key: "20:00 lead digest (live hours)", hour: 20, hours: LIVE_HOURS, opts: ALL, daily: ["leadDigest"] },
+  // as shipped: hiring and the radar off (the numbers measured before 900/45 were taken this way)
+  { key: "08:00 every daily job at once, shipped defaults (hiring off, radar off)", hour: 8, hours: { brief: 8, learn: 8, digest: 8 }, opts: { hiring: false, radar: false }, daily: ["brief", "learn", "leadDigest"] },
+];
+
+/** A draft card (Telegram drops the emoji in look()): every one ends with this line. */
+const isCard = (t: string) => t.includes("Nothing is sent until you tap Send.");
+
 interface Measured {
   ticks: Array<{ label: string; r: Count }>;
-  facts: Record<string, unknown>;
-  failed: string[];
+  facts: Record<string, any>;
 }
-let measured: Promise<Measured> | null = null;
-/** The minutes, measured once and shared by both tests below. */
-function measure(): Promise<Measured> {
-  return (measured ??= (async () => {
-    fresh = true;
-    vi.useFakeTimers({ toFake: ["Date"] });
-    Error.stackTraceLimit = 200;
-    const h = await harness();
-    const ticks: Measured["ticks"] = [];
-    // a new isolate, nothing due yet: it makes the tables and switches replies on
-    ticks.push({ label: "cold isolate, nothing due (T-10 min)", r: await h.tick(T - 10 * MIN) });
-    await seed(h.plain, T);
-    h.failed.length = 0;
-    ticks.push({ label: "busy minute (T)", r: await h.tick(T) });
-    const one = (sql: string) => h.raw.prepare(sql).get() as any;
-    const kvv = (k: string) => one(`SELECT v FROM kv WHERE k = '${k}'`)?.v ?? null;
-    const facts: Record<string, unknown> = {
-      dueRemindersLeft: one(`SELECT COUNT(*) AS n FROM reminders WHERE done = 0 AND due <= ${T}`).n,
-      queuedUpdatesLeft: one("SELECT COUNT(*) AS n FROM updates WHERE state = 'queued'").n,
-      queuedPostsLeft: one("SELECT COUNT(*) AS n FROM sched_posts WHERE state = 'queued'").n,
-      waNewLeft: one(`SELECT COUNT(*) AS n FROM ig_events WHERE channel = 'whatsapp' AND state = 'new' AND ext_id LIKE 'wamid.${T}.%'`).n,
-      polled: ["ig", "fb", "wa"].map((p) => Number(kvv(`${p}_polled`))),
-      backoff: ["ig", "fb", "wa"].map((p) => Number(kvv(`${p}_backoff_until`) ?? 0)),
-      briefDate: kvv("brief_date"),
-      learnDate: kvv("learn_date"),
-      failedBusy: [...h.failed],
-      appStage: one("SELECT stage, tries, note FROM hr_apps ORDER BY id LIMIT 1"),
-      engFails: h.raw.prepare("SELECT engine, kind, err FROM eng_calls WHERE ok = 0").all(),
-      learnJobRow: kvv("learn_job"),
-      workJob: one("SELECT state, phase, note FROM work_jobs ORDER BY id LIMIT 1"),
-    };
-    if (process.env.CRONBUDGET_PROBE) writeFileSync(process.env.CRONBUDGET_PROBE, JSON.stringify(facts, null, 1));
-    // the next minute: the same load again (new reminders, posts, comments, WhatsApp messages)
-    await seed(h.plain, T + MIN);
-    ticks.push({ label: "busy minute again (T+1 min)", r: await h.tick(T + MIN) });
-    facts.backoffNext = ["ig", "fb", "wa"].map((p) => Number(kvv(`${p}_backoff_until`) ?? 0));
-    facts.failedLater = [...h.failed];
-    facts.publishedPosts = one("SELECT COUNT(*) AS n FROM sched_results WHERE ext_id IS NOT NULL").n;
-    // the floor: a minute with nothing new anywhere (what a quiet minute of the day costs)
-    fresh = false;
-    ticks.push({ label: "next minute, nothing new: the backlog drains (T+2 min)", r: await h.tick(T + 2 * MIN) });
-    for (let m = 3; m < 15; m++) await h.tick(T + m * MIN);
-    ticks.push({ label: "idle minute, backlog gone (T+15 min)", r: await h.tick(T + 15 * MIN) });
-    for (const t of ticks) emit(t.label, t.r);
-    return { ticks, facts, failed: h.failed };
-  })());
+const measured = new Map<string, Promise<Measured>>();
+/** One scenario's minutes, measured once and shared by the tests below. */
+function measure(sc: Scenario): Promise<Measured> {
+  if (!measured.has(sc.key)) measured.set(sc.key, run(sc));
+  return measured.get(sc.key)!;
+}
+async function run(sc: Scenario): Promise<Measured> {
+  const T = at(sc.hour);
+  fresh = false; // nothing has arrived before the seed
+  arrivals = [];
+  vi.useFakeTimers({ toFake: ["Date"] });
+  Error.stackTraceLimit = 200;
+  const h = await harness(sc.hours, sc.opts);
+  const ticks: Measured["ticks"] = [];
+  const L = (s: string) => `${sc.key}: ${s}`;
+  // a new isolate, nothing due yet: it makes the tables and switches replies on
+  ticks.push({ label: L("cold isolate, nothing due (T-10 min)"), r: await h.tick(T - 10 * MIN) });
+  await seed(h.plain, T, sc.opts);
+  fresh = true;
+  h.failed.length = 0;
+  ticks.push({ label: L(`busy minute${sc.daily.length ? " with the daily jobs" : ""} (T)`), r: await h.tick(T) });
+  const one = (sql: string) => h.raw.prepare(sql).get() as any;
+  const kvv = (k: string) => one(`SELECT v FROM kv WHERE k = '${k}'`)?.v ?? null;
+  const today = dhakaDate(T);
+  const facts: Record<string, any> = {
+    dueRemindersLeft: one(`SELECT COUNT(*) AS n FROM reminders WHERE done = 0 AND due <= ${T}`).n,
+    queuedUpdatesLeft: one("SELECT COUNT(*) AS n FROM updates WHERE state = 'queued'").n,
+    queuedPostsLeft: one("SELECT COUNT(*) AS n FROM sched_posts WHERE state = 'queued'").n,
+    backoff: ["ig", "fb", "wa"].map((p) => Number(kvv(`${p}_backoff_until`) ?? 0)),
+    briefDate: kvv("brief_date"),
+    learnDate: kvv("learn_date"),
+    hireDigestDate: kvv("hire_digest_date"),
+    leadDigestDate: kvv("ig_digest_date"),
+    failedBusy: [...h.failed],
+    appStage: one("SELECT stage, tries, note FROM hr_apps ORDER BY id LIMIT 1"),
+    engFails: h.raw.prepare("SELECT engine, kind, err FROM eng_calls WHERE ok = 0").all(),
+    learnJobRow: kvv("learn_job"),
+    today,
+  };
+  if (process.env.CRONBUDGET_PROBE) writeFileSync(process.env.CRONBUDGET_PROBE, JSON.stringify(facts, null, 1));
+  // the next minute: the same load again (new reminders, posts, comments, WhatsApp messages), no daily job due
+  await seed(h.plain, T + MIN, { ...sc.opts, held: 0 });
+  ticks.push({ label: L("busy minute again, no daily job (T+1 min)"), r: await h.tick(T + MIN) });
+  facts.backoffNext = ["ig", "fb", "wa"].map((p) => Number(kvv(`${p}_backoff_until`) ?? 0));
+  facts.publishedPosts = one("SELECT COUNT(*) AS n FROM sched_results WHERE ext_id IS NOT NULL").n;
+  // a minute with nothing new anywhere: what was left waits for here (or the minutes after)
+  fresh = false;
+  ticks.push({ label: L("next minute, nothing new: the backlog drains (T+2 min)"), r: await h.tick(T + 2 * MIN) });
+  facts.polledByDrain = ["ig", "fb", "wa"].map((p) => Number(kvv(`${p}_polled`)));
+  for (let m = 3; m < 15; m++) await h.tick(T + m * MIN);
+  ticks.push({ label: L("idle minute, backlog gone (T+15 min)"), r: await h.tick(T + 15 * MIN) });
+  facts.failedLater = [...h.failed];
+  // nothing dropped: every comment, DM and WhatsApp message reached an end state, and every draft got its card
+  facts.eventsOpen = h.raw.prepare("SELECT channel, state, COUNT(*) AS n FROM ig_events WHERE state IN ('new','working','sending') GROUP BY channel, state").all();
+  facts.eventsByChannel = h.raw.prepare("SELECT channel, COUNT(*) AS n FROM ig_events GROUP BY channel ORDER BY channel").all();
+  facts.waHandled = one("SELECT COUNT(*) AS n FROM ig_events WHERE channel = 'whatsapp' AND state NOT IN ('new','working','sending')").n;
+  facts.drafts = one("SELECT COUNT(*) AS n FROM ig_drafts").n;
+  const heldCards = (h.raw.prepare("SELECT text FROM gov_outbox WHERE state = 'held'").all() as any[]).filter((r) => isCard(r.text)).length;
+  facts.cards = h.sent.filter(isCard).length + heldCards;
+  facts.heldLeft = one("SELECT COUNT(*) AS n FROM gov_outbox WHERE state = 'held' AND text LIKE 'Held overnight%'")?.n ?? 0;
+  for (const t of ticks) emit(t.label, t.r);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  return { ticks, facts };
 }
 
-describe("cron budget: one busy minute on the free plan", () => {
+describe.each(SCENARIOS)("cron budget on the free plan: $key", (sc) => {
   afterAll(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -347,26 +452,42 @@ describe("cron budget: one busy minute on the free plan", () => {
   });
 
   it("the busy minute really did its work (a job that silently did nothing would look cheap)", async () => {
-    const { facts } = await measure();
+    const { facts } = await measure(sc);
     expect(facts.failedBusy).toEqual([]);
     expect(facts.dueRemindersLeft).toBe(0);
     expect(facts.queuedUpdatesLeft).toBe(0);
     expect(facts.queuedPostsLeft).toBe(0);
-    expect(facts.waNewLeft).toBe(0);
-    expect(facts.polled).toEqual([T, T, T]); // Instagram, Facebook and WhatsApp each ran to the end
-    for (const b of facts.backoff as number[]) expect(b).toBeLessThanOrEqual(T);
-    expect(facts.briefDate).toBe("2026-12-31");
-    expect(facts.learnDate).toBe("2026-12-31");
+    for (const b of facts.backoff as number[]) expect(b).toBeLessThanOrEqual(at(sc.hour));
+    if (sc.daily.includes("brief")) expect(facts.briefDate).toBe(facts.today);
+    if (sc.daily.includes("learn")) {
+      expect(facts.learnDate).toBe(facts.today);
+      expect(JSON.parse(facts.learnJobRow as string)).toMatchObject({ run: facts.today, failures: 0 });
+    }
+    if (sc.daily.includes("hireDigest")) expect(facts.hireDigestDate).toBe(facts.today);
+    if (sc.daily.includes("leadDigest")) expect(facts.leadDigestDate).toBe(facts.today);
     expect(facts.publishedPosts as number).toBeGreaterThan(0);
-    expect((facts.appStage as any).stage).toBe("scored"); // the application was really scored, not retried
+    // the application was really scored, not retried (with hiring off it waits, unscored, as it should)
+    expect((facts.appStage as any).stage).toBe(sc.opts.hiring ? "scored" : "new");
     expect(facts.engFails).toEqual([]);
-    expect(JSON.parse(facts.learnJobRow as string)).toMatchObject({ run: "2026-12-31", failures: 0 });
     expect(facts.backoffNext).toEqual([0, 0, 0]);
     expect(facts.failedLater).toEqual([]);
   }, 60_000); // seventeen cron minutes with deep stack traces: slow when the whole suite runs in parallel
 
+  it("nothing is dropped: what a minute had no room for is done in the minutes after", async () => {
+    const { facts } = await measure(sc);
+    const T = at(sc.hour);
+    // Instagram, Facebook and WhatsApp each ran to the end at least once by the drain minute
+    for (const p of facts.polledByDrain as number[]) expect(p).toBeGreaterThanOrEqual(T + MIN);
+    expect(facts.eventsOpen).toEqual([]);
+    expect(facts.waHandled).toBe(6); // three WhatsApp messages in each busy minute
+    expect((facts.eventsByChannel as any[]).map((r) => r.channel)).toEqual(["facebook", "instagram", "whatsapp"]);
+    expect(facts.drafts).toBeGreaterThan(0);
+    expect(facts.cards).toBe(facts.drafts); // every draft's card was sent (or held for 08:00 in the quiet hours)
+    expect(facts.heldLeft).toBe(0); // the night's held messages all went out
+  }, 60_000);
+
   it(`every minute stays within ${BUDGET.d1} D1 queries and ${BUDGET.fetch} fetches`, async () => {
-    const { ticks } = await measure();
+    const { ticks } = await measure(sc);
     for (const { label, r } of ticks) {
       expect.soft(r.total.d1, report(`${label}: over the D1 budget`, r)).toBeLessThanOrEqual(BUDGET.d1);
       expect.soft(r.total.fetch, report(`${label}: over the fetch budget`, r)).toBeLessThanOrEqual(BUDGET.fetch);

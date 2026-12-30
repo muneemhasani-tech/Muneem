@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Prints what one cron minute costs on this branch: D1 queries and outbound fetches per job, for a busy minute,
-# a quiet one and an idle one (test/cronbudget.test.ts). Runs only the test: no network, no deploy, no secrets.
+# a quiet one and an idle one, for each scenario (the daily jobs at their live hours, and all at once) (test/cronbudget.test.ts). Runs only the test: no network, no deploy, no secrets.
 #
 #   bash sandbox/cronbudget.sh          (or: npm run cronbudget)
 #
 # On a branch without test/cronbudget.test.ts, the file is taken from zb/cronbudget (git show) for this run only.
-# Exit codes: 0 every minute is within the safe budget (40 D1 queries, 40 fetches)
+# Exit codes: 0 every minute is within the safe budget (900 D1 queries, 45 fetches: 90% of the free plan's 1,000 and 50)
 #             1 the harness ran and some minute is over that budget (the table says which and by how much)
 #             2 the harness broke (a seed insert failed on a different schema, or a job logged a failure),
 #               so the numbers are not trustworthy

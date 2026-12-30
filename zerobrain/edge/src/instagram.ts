@@ -37,6 +37,16 @@ export const DM_WINDOW_MS = 24 * HOUR;
 export const MAX_TEXT_BYTES = 1000;
 /** Graph calls one cron tick may make (the free Workers plan allows 50 outgoing requests per run, shared). */
 export const IG_TICK_CALLS = 12;
+/** ONE allowance a minute for Instagram, Facebook and WhatsApp together: every outgoing call the round makes (Graph
+ *  reads and replies, the Telegram card each new message gets, an AI draft over HTTPS) comes out of it. The cron's
+ *  invocation may make 50 fetches in all (Cloudflare free plan) and the post queue, reminders, learning and the
+ *  laptop relay share them; the cron budget test (test/cronbudget.test.ts) keeps a whole minute within 45.
+ *  What does not fit waits for the next minute: nothing is dropped. */
+export const SOCIAL_TICK_CALLS = 18;
+/** A minute the nightly learning is running, or the minute after one with no round: a smaller round. */
+export const SOCIAL_TICK_CALLS_REDUCED = 10;
+/** Room one event needs before it is claimed: its reply, its card and a draft. Less is left: it waits a minute. */
+export const EVENT_CALLS = 3;
 /** Events handled per tick, and AI drafts per hour (his attention and the engines' free quota). */
 const EVENTS_PER_TICK = 6;
 const DRAFTS_PER_HOUR = 10;
@@ -213,13 +223,21 @@ export async function call(url: string, o: CallOpts, secrets: string[]): Promise
   return { ok: false, status: r.status, data, headers: r.headers, busy, err: { kind, code, status: r.status, message: redact(raw, secrets) } };
 }
 
-/** Calls left in this tick. */
+/** Calls left in this tick. A channel's budget may sit inside the minute's shared one: a call needs room in both. */
 export class Budget {
-  constructor(public left: number) {}
+  constructor(
+    public left: number,
+    private shared?: Budget,
+  ) {}
   take(): boolean {
     if (this.left <= 0) return false;
+    if (this.shared && !this.shared.take()) return false;
     this.left--;
     return true;
+  }
+  /** A call that goes anyway (the card for an event already handled): counted, never refused. */
+  charge(): void {
+    this.left--;
   }
 }
 /** Thrown to end a tick early (out of calls, throttled or a bad token); whatever was not sent waits for the next. */
@@ -1009,15 +1027,35 @@ async function noDraftCard(d: IgDeps, ev: Ev) {
   await d.send(text, draftButtons(row!.id));
 }
 
+/** The round's deps with its Telegram cards and HTTPS drafts counted in the shared allowance. */
+function counted(d: IgDeps, shared: Budget): IgDeps {
+  return {
+    ...d,
+    send: (text, markup) => (shared.charge(), d.send(text, markup)),
+    ask: async (messages, o) => {
+      try {
+        const a = await d.ask(messages, o);
+        if (!a.engine?.binding) shared.charge(); // Workers AI is a binding, not a fetch
+        return a;
+      } catch (e) {
+        if (!isPrivacyBlock(e)) shared.charge(); // refused before any call: nothing went out
+        throw e;
+      }
+    },
+  };
+}
+
 /** One channel's minute: read new comments and DMs, answer or draft what matches. */
-async function channelTick(d: IgDeps, ch: Channel) {
-  if (!chReady(ch, d.env)) return;
+async function channelTick(d0: IgDeps, ch: Channel, shared: Budget) {
+  if (!chReady(ch, d0.env)) return;
+  if (shared.left <= 0) return; // no room left this minute: it polls first next minute
+  const d = counted(d0, shared);
   const mode = await modeOf(d.DB, ch);
   if (mode === "off") return;
   const p = PFX[ch];
   // what was there before replies were switched on is never answered (no surprise DMs to old commenters)
   if (!(await kvGet(d.DB, `${p}_baseline`))) await kvSet(d.DB, `${p}_baseline`, String(d.now()));
-  const budget = new Budget(ch === "instagram" ? IG_TICK_CALLS : ch === "facebook" ? FB_TICK_CALLS : WA_TICK_CALLS);
+  const budget = new Budget(ch === "instagram" ? IG_TICK_CALLS : ch === "facebook" ? FB_TICK_CALLS : WA_TICK_CALLS, shared);
   if (ch === "instagram") await refreshToken(d, "instagram", budget);
   if ((await kvNum(d.DB, `${p}_backoff_until`)) > d.now()) return;
   const g = await client(d, ch, budget);
@@ -1033,6 +1071,8 @@ async function channelTick(d: IgDeps, ch: Channel) {
     const baseline = await kvNum(d.DB, `${p}_baseline`);
     const evs = (await d.DB.prepare("SELECT * FROM ig_events WHERE state = 'new' AND channel = ? ORDER BY at LIMIT ?").bind(ch, EVENTS_PER_TICK).all<Ev>()).results;
     for (const ev of evs) {
+      // no room for its reply, card and draft: it stays new and is first in line next minute
+      if (shared.left < EVENT_CALLS) break;
       // claimed first, so two overlapping ticks never both answer it
       const claimed = await d.DB.prepare("UPDATE ig_events SET state = 'working' WHERE id = ? AND state = 'new' RETURNING id").bind(ev.id).first();
       if (claimed) await handleEvent(d, g, ev, rules, own, baseline, mode);
@@ -1044,11 +1084,15 @@ async function channelTick(d: IgDeps, ch: Channel) {
   }
 }
 
-/** Every minute, laptop on or off: each channel that is connected and switched on. Inert until secrets are set. */
-export async function igTick(d: IgDeps): Promise<void> {
+/** Every minute, laptop on or off: each channel that is connected and switched on. Inert until secrets are set.
+ *  `calls` is the minute's shared allowance (0: no round this minute, a daily job has it; the digest still runs).
+ *  The first channel turns every minute, so none waits behind the others for long. */
+export async function igTick(d: IgDeps, calls = SOCIAL_TICK_CALLS): Promise<void> {
   if (!CHANNELS.some((ch) => chReady(ch, d.env))) return;
   await igSchema(d.DB);
-  for (const ch of CHANNELS) await channelTick(d, ch);
+  const shared = new Budget(calls);
+  const first = Math.floor(d.now() / MIN) % CHANNELS.length;
+  for (let i = 0; i < CHANNELS.length; i++) await channelTick(d, CHANNELS[(first + i) % CHANNELS.length], shared);
   // a tick cut off mid-way leaves 'working' rows: back to the queue after 5 minutes ('sending' ones are not, see sendFailed)
   await d.DB.prepare("UPDATE ig_events SET state = 'new' WHERE state = 'working' AND seen < ?").bind(d.now() - 5 * MIN).run();
   await digest(d);
