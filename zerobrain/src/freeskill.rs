@@ -54,6 +54,11 @@ pub fn save_output(data_dir: &Path, id: &str, text: &str) -> std::io::Result<()>
     std::fs::write(p, text)
 }
 
+/// Whether the run's full answer has been kept yet.
+pub fn saved(data_dir: &Path, id: &str) -> bool {
+    output_path(data_dir, id).is_some_and(|p| p.exists())
+}
+
 /// The run's answer: OpenCode's last message when it was kept, else the task block's result.
 pub fn output(data_dir: &Path, id: &str, block_result: &str) -> String {
     let saved = output_path(data_dir, id).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();

@@ -21,11 +21,19 @@ impl Daemon {
         let check = Check { sections: meta.as_ref().map(|m| m.required_sections.clone()).unwrap_or_default(), figures: meta.as_ref().and_then(|m| m.figures.clone()) };
         let title = meta.as_ref().map(|m| m.desc.split(['.', ':']).next().unwrap_or(name).trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| name.to_string());
         let done = task.status == crate::memory::markdown::Status::Completed;
+        // OpenCode marks the block done before it exits; the executor keeps its full answer a moment later
+        for _ in 0..60 {
+            if !done || freeskill::saved(&self.cfg.data_dir, id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
         let text = freeskill::output(&self.cfg.data_dir, id, &task.result);
         let verdict = if done { freeskill::check(&text, &check) } else { Err("the run did not finish".to_string()) };
         let line = match &verdict {
             Ok(()) => freeskill::brief_line(&title, &text, meta.as_ref().and_then(|m| m.brief_from.as_deref())),
-            Err(why) => format!("🆓 {title}: last night's free run didn't pass its check ({why}), so nothing is shown."),
+            // the reason without the doubtful figure itself (that stays in the private run log only)
+            Err(why) => format!("🆓 {title}: last night's free run didn't pass its check ({}), so nothing is shown.", why.split(" (").next().unwrap_or(why).trim()),
         };
         self.store.log(if verdict.is_ok() { "free_skill_ok" } else { "free_skill_failed" }, crate::brain::store::Origin::System, &format!("{id} {name}"), true);
         let dir = self.cfg.data_dir.join("freeskill");
