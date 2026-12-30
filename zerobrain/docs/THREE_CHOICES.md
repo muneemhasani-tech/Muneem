@@ -16,18 +16,18 @@ His rule (28 Dec 2026): a user is never shown more than 3 choices at a step.
 
 | Home | Next | Then |
 |---|---|---|
-| My day | 📅 My day | Today · Tomorrow · This week |
-| | ⏰ Remind me | New reminder · My reminders · ☀ Morning brief (now, on or off, link calendar) |
-| | 🛠 Do a job | New job · ✅ Check on jobs (my jobs, recent tasks, schedules) · 🤖 Laptop helpers (Claude Code, skills, stop) |
-| 🏠 Property | 🧾 Money | Registration cost · 🏦 Loan and rent (loan, rent or buy, rental income) · 📏 Price check (per sqft, katha to sqft, MRA fee) |
-| | 📜 Land | 🔎 Check a plot (land look, find a plot, plot report) · 📑 Papers needed (papers, free land checks) · 📍 Saved places (nearby, pins) |
-| | ✍ Sell | Write a listing · 🎬 Post designs (picture post, library) · Plan site visits |
-| 📣 MRA | ✏ Post | New post · Write captions · 🗂 Waiting posts (queue, ideas, post for real) |
-| | 💼 People | 📸 Replies and leads · 🧑‍💼 Hiring · 🎙 Meetings |
-| | 🔔 Platforms | FB, Insta, WhatsApp · YouTube, TikTok, more · All platforms |
-| ⚙️ Settings | 💻 Laptop | Is it on · Usage · More laptop (engines, alerts, start again) |
-| | 🧠 Memory | What you know (facts, ventures, forget) · Remember this · Search my notes (search, tidy) |
-| | 📈 Learning | What I learned (lessons, undo, syllabus) · Teach now (teach, test questions) · 👍 Correct me |
+| My day | Calendar | Today · Tomorrow · This week |
+| | ⏰ Remind me | New reminder · My reminders · Morning brief (now, on or off, link calendar) |
+| | Do a job | New job · Check on jobs (my jobs, recent tasks, schedules) · Laptop helpers (Claude Code, skills, stop) |
+| Property | Money | Registration cost · Loan and rent (loan, rent or buy, rental income) · Price check (per sqft, katha to sqft, MRA fee) |
+| | Land | Check a plot (land look, find a plot, plot report) · Papers needed (papers, free land checks) · Saved places (nearby, pins) |
+| | Sell | Write a listing · Post designs (picture post, library) · Plan site visits |
+| MRA | Post | New post · Write captions · Waiting posts (queue, ideas, post for real) |
+| | People | Replies and leads · ‍Hiring · Meetings |
+| | Platforms | FB, Insta, WhatsApp · YouTube, TikTok, more · All platforms |
+| Settings | Laptop | Is it on · Usage · More laptop (engines, alerts, start again) |
+| | Memory | What you know (facts, ventures, forget) · Remember this · Search my notes (search, tidy) |
+| | Learning | What I learned (lessons, undo, syllabus) · Teach now (teach, test questions) · Correct me |
 
 Every one of the 73 jobs opens within 4 taps of Home. The tests check this, and that no screen has more than 3
 choices: `edge/test/tapmenu.test.ts`, `edge/sandbox/buttons/buttons.test.ts`, `edge/test/postwiz.test.ts`.
