@@ -66,13 +66,13 @@ describe("cloud /tidy", () => {
 describe("leads for cloud jobs", () => {
   it("counts by channel and keyword and never shows phone numbers", () => {
     const t = leadsText([
-      { username: "rumi", keyword: "price", comment: "call me 01711 223344 please", channel: "instagram", status: "new", at: 2 },
+      { username: "rumi", keyword: "price", comment: "call me 01700 000000 please", channel: "instagram", status: "new", at: 2 },
       { username: null, keyword: "price", comment: "how much?", channel: "facebook", status: "new", at: 1 },
     ]);
     expect(t).toContain("2 leads in the last 7 days.");
     expect(t).toContain("instagram · price: 1");
     expect(t).toContain("facebook · price: 1");
-    expect(t).not.toContain("01711");
+    expect(t).not.toContain("01700");
     expect(t).toContain("[number]");
     expect(leadsText([])).toBe("No new leads in the last 7 days.");
   });
