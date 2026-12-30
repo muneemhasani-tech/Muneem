@@ -10,6 +10,7 @@
 //   buttons for the laptop. Bigger asks become cloud jobs, done step by step by the cron (work.ts).
 
 import { checkAnswer, stripThought } from "./figures";
+import { addBriefLine, cleanKey, cleanLine, takeBriefLines } from "./briefline";
 import { rewritePlainWords } from "./plainwords";
 import { look, lookMarkup, plainLook } from "./style";
 import { investCommand, visitsCommand } from "./realtor";
@@ -1392,6 +1393,13 @@ async function sendBrief(env: Env): Promise<boolean> {
   const rem = await env.DB.prepare("SELECT due, text FROM reminders WHERE done = 0 AND due >= ? AND due < ? ORDER BY due LIMIT 10").bind(from, from + 86_400_000).all<{ due: number; text: string }>();
   const status = statusText(await lastSeen(env), t, timeoutMs(env), 0, await brainSeen(env)).split("\n")[0];
   let text = briefText({ now: t, off, agenda: cal, reminders: rem.results, laptopLine: status.replace(/^\S+\s/, ""), waiting: await heldCount(env) });
+  // the free-skill runs since the last brief, one line each
+  try {
+    const free = await takeBriefLines(env.DB);
+    if (free.length) text += `\n\n${free.join("\n")}`;
+  } catch (e) {
+    console.log("brief lines skipped", String(e));
+  }
   // what was learned overnight, once
   try {
     await learnSchema(env.DB);
@@ -2209,6 +2217,21 @@ async function onLearnQueue(env: Env, url: URL): Promise<Response> {
   return json({ ok: true, ...q });
 }
 
+/** A free-skill run's one line for the next morning brief (never a message of its own). */
+async function onBriefLine(req: Request, env: Env): Promise<Response> {
+  await ensureSchema(env);
+  let body: any;
+  try {
+    body = JSON.parse((await req.text()).slice(0, 4000));
+  } catch {
+    return json({ ok: false, error_code: 400, description: "not JSON" }, 400);
+  }
+  const key = cleanKey(body?.key), line = cleanLine(body?.line);
+  if (!key || !line) return json({ ok: false, error_code: 400, description: "key [a-z0-9:_-] and one plain line (no phone numbers or links)" }, 400);
+  await addBriefLine(env.DB, key, line, now());
+  return json({ ok: true });
+}
+
 /** Claude Code's lessons and tests. Each lesson is checked and waits to be tested; nothing goes live from here. */
 async function onLearnImport(req: Request, env: Env): Promise<Response> {
   await ensureSchema(env);
@@ -2323,6 +2346,7 @@ export default {
     if (url.pathname === "/edge/heartbeat" && req.method === "POST") return keyOk(req, env) ? onHeartbeat(req, env) : unauthorized();
     if (url.pathname === "/edge/learn/queue" && req.method === "GET") return keyOk(req, env) ? onLearnQueue(env, url) : unauthorized();
     if (url.pathname === "/edge/learn/import" && req.method === "POST") return keyOk(req, env) ? onLearnImport(req, env) : unauthorized();
+    if (url.pathname === "/edge/brief/line" && req.method === "POST") return keyOk(req, env) ? onBriefLine(req, env) : unauthorized();
     if (url.pathname === "/edge/post/media" && req.method === "POST") return keyOk(req, env) ? onPostMedia(req, env) : unauthorized();
     if (url.pathname === "/edge/post/start" && req.method === "POST") return keyOk(req, env) ? onPostStart(req, env) : unauthorized();
     if (url.pathname === "/health") {

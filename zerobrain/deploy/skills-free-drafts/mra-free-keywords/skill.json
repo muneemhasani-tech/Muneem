@@ -1,0 +1,10 @@
+{
+  "name": "mra-free-keywords",
+  "desc": "Keyword research. Tonight's topic ideas and one low-difficulty keyword from Google autocomplete, on the free brains only.",
+  "kind": "claude",
+  "engine": "free",
+  "schedule": { "days": "daily", "time": "22:30", "tz_offset_minutes": 360, "catchup_minutes": 60 },
+  "required_sections": ["## Primary keyword", "## Long-tail", "## Difficulty note"],
+  "figures": "none",
+  "brief_from": "## Primary keyword"
+}
