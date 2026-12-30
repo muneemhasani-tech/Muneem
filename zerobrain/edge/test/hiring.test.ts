@@ -11,6 +11,7 @@ import {
   csvCell,
   esc,
   evidenceOf,
+  hireAllowedWhileOff,
   hireCommand,
   hireTick,
   isPrivateEngine,
@@ -28,6 +29,7 @@ import {
 import { usableEngines } from "../src/engines";
 import { cloudRoute, parseCloudCommand } from "../src/extras";
 import { MORE_KEYBOARD, PROMPTS, rewriteTaps } from "../src/buttons";
+import { setJob } from "../src/safety";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 11, 19, 3, 0); // 09:00 in Dhaka, the digest hour
@@ -35,6 +37,9 @@ const TYPED = { edited: false, callback: null };
 const TAP = { edited: false, callback: "cb1" };
 
 let clock = T0;
+/** The owner's opt-in (privacy.ts): without PRIVATE_ENGINES no engine ever sees applicant data. The scoring tests
+ *  below run as if he had named the four engines whose terms say they keep API data private. */
+const OPT_IN = { PRIVATE_ENGINES: "workers-ai-llama,glm-flash,groq-gpt-oss,groq-qwen" };
 function deps(env: Record<string, unknown> = {}): HireDeps & { sent: Array<{ text: string; markup?: any }> } {
   const DB = (env.DB as any) ?? d1();
   const sent: Array<{ text: string; markup?: any }> = [];
@@ -112,6 +117,31 @@ describe("apply page", () => {
     expect(html).toMatch(/class="hp"[\s\S]*name="website"/);
     expect(html).not.toMatch(/type="file"/);
     expect(html).not.toContain('name="github"'); // not an engineering role
+  });
+
+  it("hiring switched off: the page is closed, a send stores nothing, and deleting still works", async () => {
+    const d = deps();
+    const { role } = await openRole(d);
+    const off: HireDeps = { ...d, open: async () => false };
+    const page = await get(off, `/apply/${role.slug}`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Applications are closed");
+    expect(html).not.toContain('name="consent"');
+    const sent = await post(off, `/apply/${role.slug}`, GOOD);
+    expect(sent.status).toBe(503);
+    expect(await q(d, "SELECT id FROM hr_apps")).toEqual([]);
+    expect(await q(d, "SELECT ip FROM hr_hits")).toEqual([]);
+    expect(await (await get(off, `/apply/${role.slug}/delete`)).text()).toContain("Delete my application");
+    // a switch that can't be read counts as off
+    const broken: HireDeps = { ...d, open: async () => Promise.reject(new Error("D1 down")) };
+    expect(await (await get(broken, `/apply/${role.slug}`)).text()).toContain("Applications are closed");
+    // switched on: the form is back
+    expect(await (await get({ ...d, open: async () => true }, `/apply/${role.slug}`)).text()).toContain('name="consent"');
+    expect(hireAllowedWhileOff("delete 4")).toBe(true);
+    expect(hireAllowedWhileOff("close sales-agent")).toBe(true);
+    expect(hireAllowedWhileOff("new Sales agent")).toBe(false);
+    expect(hireAllowedWhileOff("")).toBe(false);
   });
 
   it("escapes everything it prints, his text and the applicant's", async () => {
@@ -363,17 +393,17 @@ describe("quote verification", () => {
 
 describe("engine allow-list", () => {
   it("only Workers AI, Groq and Z.ai; never Gemini, Gemma or OpenRouter", () => {
-    const env = { AI: {}, LLM_API_KEY: "g", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o" };
+    const env = { ...OPT_IN, AI: {}, LLM_API_KEY: "g", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o" };
     expect(usableEngines(env).map((e) => e.id)).toContain("gemini-flash-lite");
     expect(privateEngines(env).map((e) => e.id).sort()).toEqual(["glm-flash", "groq-gpt-oss", "groq-qwen", "workers-ai-llama"]);
     // an address override that points a private engine elsewhere takes it off the list
-    expect(privateEngines({ BACKUP_LLM_API_KEY: "z", BACKUP_LLM_BASE_URL: "https://proxy.example.com/v1" })).toEqual([]);
+    expect(privateEngines({ ...OPT_IN, BACKUP_LLM_API_KEY: "z", BACKUP_LLM_BASE_URL: "https://proxy.example.com/v1" })).toEqual([]);
     expect(isPrivateEngine({ id: "gemini-flash", binding: false, base_url: "https://api.groq.com/openai/v1", provider: "google" })).toBe(false);
   });
 
   it("Gemini and OpenRouter never receive applicant text; a private engine gets it redacted", async () => {
     const calls = stubFetch({ "openai/gpt-oss-120b": () => sheet([2, "closed 14 flat sales in Bashundhara"], [2, "visit sites across Dhaka every day"], [2, "Driving licence holder since 2020"]) });
-    const d = deps({ LLM_API_KEY: "g", OPENROUTER_API_KEY: "o", GROQ_API_KEY: "q" });
+    const d = deps({ ...OPT_IN, LLM_API_KEY: "g", OPENROUTER_API_KEY: "o", GROQ_API_KEY: "q" });
     const { role } = await openRole(d);
     await post(d, `/apply/${role.slug}`, GOOD);
     await hireTick(d);
@@ -386,6 +416,19 @@ describe("engine allow-list", () => {
     expect(app).toEqual({ stage: "scored", band: "shortlist", total: 10, max: 10 });
   });
 
+  it("by default (no PRIVATE_ENGINES) no engine sees applicant text, even with Groq, Z.ai and Workers AI set up", async () => {
+    const ai = { run: vi.fn(async () => ({ response: "{}" })) };
+    const calls = stubFetch({});
+    const d = deps({ AI: ai, LLM_API_KEY: "g", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o" });
+    expect(privateEngines(d.env)).toEqual([]);
+    const { role } = await openRole(d);
+    await post(d, `/apply/${role.slug}`, GOOD);
+    await hireTick(d);
+    expect(calls).toHaveLength(0);
+    expect(ai.run).not.toHaveBeenCalled();
+    expect((await q(d, "SELECT stage FROM hr_apps"))[0].stage).toBe("new");
+  });
+
   it("with no private engine, the application is stored unscored and the digest says so", async () => {
     const calls = stubFetch({});
     const d = deps({ LLM_API_KEY: "g", OPENROUTER_API_KEY: "o" });
@@ -395,7 +438,7 @@ describe("engine allow-list", () => {
     expect(calls).toHaveLength(0);
     expect((await q(d, "SELECT stage FROM hr_apps"))[0].stage).toBe("new");
     expect(await morningDigest(d)).toBe(true);
-    expect(d.sent[0].text).toContain("stored unscored");
+    expect(d.sent[0].text).toContain("not scored");
     expect(d.sent[1].text).toContain(NO_PRIVATE_ENGINE);
   });
 });
@@ -410,7 +453,7 @@ describe("borderline second look", () => {
       "glm-4.7-flash": () => sheet([2, "closed 14 flat sales in Bashundhara"], [1, "visit sites across Dhaka every day"], [0, ""]),
       "openai/gpt-oss-120b": () => sheet([2, "closed 14 flat sales in Bashundhara"], [2, "visit sites across Dhaka every day"], [0, ""]),
     });
-    const d = deps({ AI: ai, BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
+    const d = deps({ ...OPT_IN, AI: ai, BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
     const { role } = await openRole(d);
     await post(d, `/apply/${role.slug}`, GOOD);
     await hireTick(d);
@@ -426,7 +469,7 @@ describe("borderline second look", () => {
 
   it("a clear result needs no second look", async () => {
     const calls = stubFetch({ "glm-4.7-flash": () => sheet([0, ""], [0, ""], [0, ""]) });
-    const d = deps({ BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
+    const d = deps({ ...OPT_IN, BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
     const { role } = await openRole(d);
     await post(d, `/apply/${role.slug}`, GOOD);
     await hireTick(d);
@@ -439,7 +482,7 @@ describe("borderline second look", () => {
 
 async function scoredApp(fields = GOOD) {
   stubFetch({ "openai/gpt-oss-120b": () => sheet([2, "closed 14 flat sales in Bashundhara"], [2, "visit sites across Dhaka every day"], [2, "Driving licence holder since 2020"]) });
-  const d = deps({ GROQ_API_KEY: "q" });
+  const d = deps({ ...OPT_IN, GROQ_API_KEY: "q" });
   const { role } = await openRole(d);
   await post(d, `/apply/${role.slug}`, fields);
   await hireTick(d);
@@ -470,7 +513,7 @@ describe("morning digest", () => {
   it("taps reach the hiring commands through the cloud's own button route", () => {
     const route = cloudRoute({ text: "c:/hire shortlist 7", forwarded: false, edited: false, media: null, callback: "cb" } as any);
     expect(route).toEqual({ kind: "cloud", cmd: { op: "hire", arg: "shortlist 7" } });
-    expect(JSON.stringify(MORE_KEYBOARD)).toContain("c:/hire");
+    expect(JSON.stringify(MORE_KEYBOARD)).not.toContain("c:/hire"); // hiring left the menus (switched off 30 Dec); /hire still parses
   });
 });
 
@@ -634,6 +677,7 @@ describe("wired into the Worker", () => {
     const hook = (id: number, u: object) =>
       run(new Request("https://zb.example.workers.dev/tg/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "s", "content-type": "application/json" }, body: JSON.stringify({ update_id: id, ...u }) }));
     const chat = { id: 42, type: "private" };
+    await setJob(DB, "hiring", true); // hiring is off by default (30 Dec); this test is about hiring when it is on
     await hook(1, { message: { message_id: 1, from: { id: 42 }, chat, date: 1, text: `/hire new Sales agent (MRA) | ${CARD}` } });
     const opened = tg.find((c) => c.method === "sendMessage")!;
     expect(opened.body.text).toContain("https://zb.example.workers.dev/apply/sales-agent-mra");

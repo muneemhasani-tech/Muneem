@@ -94,6 +94,7 @@ describe("every cloud button gives a real answer with no typed syntax", () => {
 
   it("with every outside service down", async () => {
     const h = await harness(() => null);
+    await h.say("/job on hiring"); // hiring is off by default (30 Dec); its screens are checked as if it were on
     const { seen, bad } = await h.tapAll();
     expect(bad).toEqual([]);
     // the ones the owner reported, now plain

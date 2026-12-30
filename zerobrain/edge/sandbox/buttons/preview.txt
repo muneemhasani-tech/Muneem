@@ -164,11 +164,11 @@ Replies and leads.
 [ ‹ Back ]           [ ⌂ Home ]          
 
 == 🧑‍💼 Hiring ==
-Hiring. Tap one.
-[ Hiring ]        
-[ Open a role ]   
-[ New applicants ]
-[ ⌂ Home ]        
+Tap what you need. You can also just type, or send a voice note.
+[ My day › ]  
+[ Property › ]
+[ MRA › ]     
+[ Settings › ]
 
 == 🎙 Meetings ==
 Meetings.

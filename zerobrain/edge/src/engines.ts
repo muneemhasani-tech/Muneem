@@ -7,6 +7,7 @@
 //   records a row per call, so the next engine is the fallback.
 
 import enginesJson from "../../engines.json";
+import { PrivacyBlock, engineAllowed, guardMessages, isRestricted, privateEngineIds, type DataClass } from "./privacy";
 
 export type Kind = "chat" | "lookup" | "plan" | "write" | "code" | "long" | "vision" | "bangla" | "verify";
 export type ErrClass = "" | "quota" | "rate" | "timeout" | "http5xx" | "http4xx" | "empty" | "network";
@@ -19,6 +20,8 @@ export interface EngineSpec {
   base_url: string;
   model: string;
   key: string;
+  /** engines.json "free": a free engine never sees restricted data (privacy.ts). Missing counts as free. */
+  free?: boolean;
   daily_requests: number;
   rpm: number;
   ctx_tokens: number;
@@ -389,6 +392,11 @@ export interface AskOpts {
   ref?: string | null;
   dayStart?: number;
   now?: () => number;
+  /** What the prompt is about (privacy.ts). Lead, seller, customer, buyer and applicant data never reaches a free
+   *  engine; everything is scrubbed of phones, links, emails and names first. Default "general". */
+  dataClass?: DataClass;
+  /** Exact names from the request's own fields, scrubbed as well. */
+  names?: string[];
 }
 export interface Answer {
   text: string;
@@ -424,12 +432,22 @@ export async function orderFor(env: object & { DB: D1Database }, o: AskOpts): Pr
 
 /** Tries engines in router order until one answers; throws when none did in time. One retry on a passing error
  *  (5xx, network, empty) only when there is no other engine left to fall back on. */
-export async function askEngines(env: object & { DB: D1Database }, messages: Msg[], o: AskOpts): Promise<Answer> {
+export async function askEngines(env: object & { DB: D1Database }, rawMessages: Msg[], o: AskOpts): Promise<Answer> {
   const now = o.now ?? Date.now;
   const start = o.start ?? now();
   const budget = o.budgetMs ?? 25_000;
   const left = () => Math.max(0, start + budget - now());
-  const order = await orderFor(env, o);
+  // the privacy filter: the one place every engine call passes (privacy.ts); it throws PrivacyBlock, never calls
+  const allowed = privateEngineIds(env);
+  const order = (await orderFor(env, o)).filter((e) => engineAllowed(e, o.dataClass, allowed));
+  if (isRestricted(o.dataClass) && !order.length) {
+    console.log("privacy_block", o.dataClass, "no engine allowed");
+    throw new PrivacyBlock(`${o.dataClass} data never goes to a free engine`);
+  }
+  const g = guardMessages(rawMessages, o.names ?? []);
+  const nHits = g.hits.phone + g.hits.contact + g.hits.email + g.hits.name;
+  if (nHits) console.log("privacy scrub", JSON.stringify(g.hits)); // counts only, never the text
+  const messages = g.messages;
   for (let i = 0; i < order.length; i++) {
     const e = order[i];
     const later = i < order.length - 1;

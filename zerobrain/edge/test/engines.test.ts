@@ -29,7 +29,11 @@ import {
   type Kind,
   type Msg,
 } from "../src/engines";
-import { loadWork, parseCheck, parsePlan, startWork, stopWork, workListText, workTick, type WorkDeps } from "../src/work";
+import { jobClass, loadWork, parseCheck, parsePlan, startWork, stopWork, workListText, workTick, type WorkDeps } from "../src/work";
+import { JOB_PREFIX, jobAsk, leadsText } from "../src/cloud247";
+import { isRestricted } from "../src/privacy";
+/** The free engines a cloud job may use (engines.ts). */
+const FREE = new Set(["gemini-flash", "gemini-flash-lite", "glm-flash", "workers-ai-llama", "gemma"]);
 import { parseCloudCommand } from "../src/extras";
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS } from "../src/spatial";
 
@@ -426,6 +430,32 @@ describe("cloud jobs (section 6)", () => {
     expect(h.sent).toHaveLength(1); // nothing more
   });
 
+  it("a repeating leads job (/every) runs on the free engines, with phone numbers hidden (owner, 31 Dec)", async () => {
+    const users: string[] = [];
+    const classes: unknown[] = [];
+    const h = harness(({ phase, user }) => {
+      users.push(user);
+      if (phase === "plan") return '{"steps":[{"do":"read last week\'s leads","read":"leads"},{"do":"write the summary"}]}';
+      if (phase === "check") return "PASS";
+      return user.includes("final answer") ? "2 price asks this week; reply to buyer_one first." : "Read: 1 lead";
+    });
+    const ask = h.d.ask;
+    h.d.ask = (m, o) => (classes.push(o.dataClass), ask(m, o));
+    h.d.read.leads = async () => (h.reads.push("leads"), leadsText([{ username: "buyer_one", keyword: "price", comment: "call me on 01700-000000 about the Uttara flat", channel: "instagram", status: "new", at: T } as any]));
+    expect(jobClass({ ask: "summarise last week's new leads" })).toBe("general");
+    expect(jobClass({ ask: "call back my buyers" })).toBe("buyer"); // buyers, sellers, customers, applicants: still private
+    await startWork(h.d, jobAsk(JOB_PREFIX + "summarise last week's new leads"), "plan", 0);
+    await tick(h, 6);
+    expect(h.reads).toEqual(["leads"]);
+    expect(h.sent.at(-1)!.text).toBe("☁️ Job #1 done:\n2 price asks this week; reply to buyer_one first.");
+    expect(h.calls.every((c) => FREE.has(c.engine))).toBe(true);
+    expect(classes.every((c) => !isRestricted(c as any))).toBe(true);
+    const sawLeads = users.filter((u) => u.includes("buyer_one"));
+    expect(sawLeads.length).toBeGreaterThan(0);
+    for (const u of users) expect(u).not.toContain("01700-000000");
+    expect(sawLeads.join("\n")).toContain("[number]");
+  });
+
   it("a single step for an unusable plan; kinds outside plan/write/code/long are not checked", async () => {
     expect(parsePlan("Sure! Here is my plan: do it", "my ask")).toEqual([{ do: "my ask" }]);
     expect(parsePlan('{"steps":["a","b","c","d","e","f","g"]}', "x")).toHaveLength(5);
@@ -630,3 +660,57 @@ describe("busy engines: Google's 503 'high demand' and hangs (measured 29 Dec)",
   });
 });
 
+
+// ---------- the privacy filter at the one place every engine call passes (privacy.ts) ----------
+
+describe("privacy filter in askEngines", () => {
+  it("buyer, seller, lead, customer and applicant data is refused before any engine is called", async () => {
+    const ai = { run: vi.fn(async () => ({ response: "x" })) };
+    const seen = stubFetch({ "gemini-3.5-flash-lite": () => okJson("x") });
+    const env = { DB, LLM_API_KEY: "k", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o", AI: ai };
+    for (const dataClass of ["buyer", "seller", "lead", "customer", "applicant"] as const)
+      await expect(askEngines(env, [{ role: "user", content: "follow up" }], { kind: "write", dataClass })).rejects.toMatchObject({ code: "privacy_block" });
+    expect(seen).toEqual([]);
+    expect(ai.run).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+  });
+  it("only an engine he names in PRIVATE_ENGINES may see it", async () => {
+    const seen = stubFetch({ "gemini-3.5-flash-lite": () => okJson("no"), "glm-4.7-flash": () => okJson("ok") });
+    const a = await askEngines({ DB, LLM_API_KEY: "k", BACKUP_LLM_API_KEY: "z", PRIVATE_ENGINES: "glm-flash" }, [{ role: "user", content: "x" }], { kind: "chat", dataClass: "applicant" });
+    expect(a.engine.id).toBe("glm-flash");
+    expect(seen).toEqual(["glm-4.7-flash"]);
+  });
+  it("P15 the scrub still runs when flash-lite is busy and the ask falls back to the next engine", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", async (_u: string, init: any) => {
+      bodies.push(init.body);
+      return JSON.parse(init.body).model === "gemini-3.5-flash-lite" ? new Response("busy", { status: 503 }) : okJson("done");
+    });
+    const a = await askEngines({ DB, LLM_API_KEY: "k", BACKUP_LLM_API_KEY: "z" }, [{ role: "user", content: "Md. Testname wants 1450 sqft at 1.2 crore, call 01700-000000 or x@example.com" }], { kind: "chat" });
+    expect(a.engine.id).not.toBe("gemini-flash-lite");
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    for (const b of bodies) {
+      expect(b).not.toContain("01700");
+      expect(b).not.toContain("example.com");
+      expect(b).not.toContain("Testname");
+      expect(b).toContain("1450 sqft at 1.2 crore");
+      expect(b).toContain("[PHONE]");
+    }
+  });
+});
+
+describe("cloud jobs about other people", () => {
+  it("Follow up quiet buyers is buyer data: no engine is asked, it goes back to the laptop and says why", async () => {
+    const h = harness(() => '{"steps":[{"do":"write it"}]}');
+    await startWork(h.d, "draft follow ups for buyers who went quiet", "plan", 901);
+    await tick(h);
+    expect(h.calls).toEqual([]);
+    expect(h.held).toEqual([901]);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0].text).toContain("buyer details");
+    expect(h.sent[0].text).toContain("needs the laptop's private engine");
+    expect((await loadWork(DB, 1))!.state).toBe("done");
+    await tick(h);
+    expect(h.sent).toHaveLength(1); // said once
+  });
+});

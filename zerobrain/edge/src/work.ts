@@ -10,6 +10,7 @@ import { sameModel, setVerdictRow, linkRef } from "./engines";
 import { feedbackKeyboard, parseJsonObject } from "./learn";
 import { isHoldReply } from "./logic";
 import { kb, cmdBtn, type Markup } from "./buttons";
+import { CLASS_WORDS, dataClassOfAsk, isPrivacyBlock, isRestricted, type DataClass } from "./privacy";
 
 export type JobState = "queued" | "running" | "done" | "stopped" | "failed";
 type Phase = "plan" | "step" | "verify" | "retry" | "answer";
@@ -44,7 +45,7 @@ export interface WorkDeps {
   DB: D1Database;
   now(): number;
   /** Router-ordered engines inside the tick's time budget (askEngines). Throws when none answered. */
-  ask(messages: Msg[], o: { kind: Kind; after?: string | null; skip?: (e: Engine) => boolean }): Promise<Answer>;
+  ask(messages: Msg[], o: { kind: Kind; after?: string | null; skip?: (e: Engine) => boolean; dataClass?: DataClass }): Promise<Answer>;
   /** System prompt for a job's model calls: who he is and the remembered facts that matter for the ask. */
   context(ask: string): Promise<string>;
   send(text: string, markup?: Markup): Promise<boolean>;
@@ -247,7 +248,28 @@ export async function workTick(d: WorkDeps): Promise<void> {
   }
 }
 
+/** The plain message when a job's ask is about other people (privacy.ts): it never goes to a free engine. */
+export const privateJobText = (id: number, cls: DataClass, notice: string | null) =>
+  `🔒 Job #${id} uses ${CLASS_WORDS[cls]} details, so I can't send it to the free AI engines. It needs the laptop's private engine. ${notice ?? "Send it again when the laptop is on."}`;
+
+/** A job about buyers, sellers, leads, customers or applicants: no engine is asked; it goes back to the laptop. */
+async function privateJob(d: WorkDeps, j: Job, cls: DataClass) {
+  if (!(await save(d.DB, { ...j, note: "needs the private engine" }, "done"))) return;
+  const notice = j.update_id ? await d.hold(j.update_id) : null;
+  await d.send(privateJobText(j.id, cls, notice));
+}
+
+/** The class a job's model calls carry. Lead data runs on the free engines (the owner's decision, 31 Dec: "keep
+ *  lead data on free models"); phone numbers stay hidden (leadsText, and the filter in askEngines). Asks about
+ *  buyers, sellers, customers or applicants still never go to a free engine. */
+export function jobClass(j: Pick<Job, "ask">): DataClass {
+  const cls = dataClassOfAsk(j.ask);
+  return cls === "lead" ? "general" : cls;
+}
+
 async function stepJob(d: WorkDeps, j: Job) {
+  const cls = jobClass(j);
+  if (isRestricted(cls)) return privateJob(d, j, cls);
   try {
     switch (j.phase) {
       case "plan":
@@ -262,6 +284,7 @@ async function stepJob(d: WorkDeps, j: Job) {
         return await answerPhase(d, j);
     }
   } catch (e) {
+    if (isPrivacyBlock(e)) return privateJob(d, j, isRestricted(cls) ? cls : "customer");
     console.log("work step failed", j.id, String(e).slice(0, 200));
     j.tries++;
     if (j.tries >= MAX_TRIES) {
@@ -274,7 +297,7 @@ async function stepJob(d: WorkDeps, j: Job) {
 
 async function planPhase(d: WorkDeps, j: Job) {
   const sys = `${await d.context(j.ask)}\n\n${PLAN_SYSTEM}`;
-  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: j.ask }], { kind: "plan" });
+  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: j.ask }], { kind: "plan", dataClass: jobClass(j) });
   if (isHoldReply(a.text)) return holdJob(d, j);
   j.steps = parsePlan(a.text, j.ask);
   j.phase = "step";
@@ -293,7 +316,7 @@ async function stepPhase(d: WorkDeps, j: Job) {
   const i = j.step_i;
   const read = await readFor(d, j.steps[i]);
   const sys = `${await d.context(j.ask)}\n\n${STEP_RULES}`;
-  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, read) }], { kind: j.kind });
+  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, read) }], { kind: j.kind, dataClass: jobClass(j) });
   if (isHoldReply(a.text)) return holdJob(d, j);
   j.results[i] = a.text.slice(0, 3000);
   j.step_i = i + 1;
@@ -313,7 +336,7 @@ async function verifyPhase(d: WorkDeps, j: Job) {
         { role: "system", content: CHECK_SYSTEM },
         { role: "user", content: `<request>\n${j.ask.slice(0, 4000)}\n</request>\n<answer>\n${j.answer.slice(0, 6000)}\n</answer>` },
       ],
-      { kind: "verify", skip: (e) => sameModel(e.model, j.model) },
+      { kind: "verify", skip: (e) => sameModel(e.model, j.model), dataClass: jobClass(j) },
     );
     verdict = parseCheck(v.text);
   } catch (e) {
@@ -338,7 +361,7 @@ async function retryPhase(d: WorkDeps, j: Job) {
   // the next engine, never the same model again (Workers AI runs GLM too): the same model tends to repeat its mistake
   let a: Answer | null = null;
   try {
-    a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, await readFor(d, j.steps[i]), j.note) }], { kind: j.kind, after: j.engine, skip: (e) => sameModel(e.model, j.model) });
+    a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, await readFor(d, j.steps[i]), j.note) }], { kind: j.kind, after: j.engine, skip: (e) => sameModel(e.model, j.model), dataClass: jobClass(j) });
   } catch (e) {
     console.log("retry found no engine", j.id, String(e).slice(0, 120));
   }

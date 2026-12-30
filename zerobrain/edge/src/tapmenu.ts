@@ -11,7 +11,7 @@
 // index.ts). Laptop jobs with no questions carry their command itself as the data, which the laptop reads as text.
 
 import type { Btn, Markup, PromptKind } from "./buttons";
-import { AFTER_FILE, BACK, HOME, MAX_CHOICES, MENUS, MORE, JOBS, OTHER, type Area, type Job, type Step } from "./tapmap";
+import { AFTER_FILE, BACK, HOME, MAX_CHOICES, MENUS, MORE, JOBS, OTHER, PARKED, type Area, type Job, type Step } from "./tapmap";
 
 export type Pick = number | "t";
 export type Typed = Record<number, string>;
@@ -128,6 +128,8 @@ export function tapScreen(data: string, typed: Typed = {}): TapResult {
   let m = data.match(/^a:(\w+)$/);
   if (m) {
     const menu = findMenu(OLD_AREAS[m[1]] ?? m[1]);
+    // a menu whose jobs are all switched off (Hiring, on old phones) opens Home instead
+    if (menu && items(menu).every((id) => PARKED.has(id))) return homeScreen();
     if (menu) return menuScreen(menu);
   }
   m = data.match(/^[js]:(\w+)(?::([\dt.]*))?$/);
@@ -205,10 +207,10 @@ export function tapShortcut(text: string): string | null {
   const t = norm(text);
   if (!t || /\d/.test(t) || t.split(" ").length > 3 || text.trim().startsWith("/")) return null;
   const area = AREA_WORDS[t];
-  if (area) return area === "home" ? "h" : `a:${area}`;
+  if (area) return area === "home" ? "h" : findMenu(area) && items(findMenu(area)!).every((id) => PARKED.has(id)) ? null : `a:${area}`;
   const byLabel = JOBS.find((j) => norm(j.label) === t);
   const id = ALIASES[t] ?? byLabel?.id;
-  return id ? `j:${id}` : null;
+  return id && !PARKED.has(id) ? `j:${id}` : null;
 }
 
 const HINTS: Array<[RegExp, string[]]> = [
@@ -249,7 +251,8 @@ export function didYouMean(text: string): string[] {
 
 /** "Also useful" buttons under a cloud answer to a loose message. */
 export function relatedRows(text: string): Btn[][] {
-  const bs = didYouMean(text).map((id) => jobButton(findJob(id)!));
+  // a switched-off job (tapmap.ts PARKED, hiring since 30 Dec) is never offered
+  const bs = didYouMean(text).filter((id) => !PARKED.has(id)).map((id) => jobButton(findJob(id)!));
   return bs.length ? col(bs) : [];
 }
 

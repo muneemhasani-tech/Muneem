@@ -15,6 +15,8 @@
 // Tokens only ever travel in an Authorization header or, where Meta's docs require it, the refresh URL. They are
 // never logged, and every Graph error text is scrubbed of them before he sees it.
 
+import { isStopped } from "./safety";
+import { isPrivacyBlock, type DataClass } from "./privacy";
 import { VOICE_REPLY } from "./voice";
 import type { Answer, Kind, Msg } from "./engines";
 import { setVerdictRow } from "./engines";
@@ -72,7 +74,7 @@ export interface IgDeps {
   off: number;
   send(text: string, markup?: Markup): Promise<boolean>;
   /** The free engines in router order (askEngines); throws when none answered. */
-  ask(messages: Msg[], o: { kind: Kind }): Promise<Answer>;
+  ask(messages: Msg[], o: { kind: Kind; dataClass?: DataClass }): Promise<Answer>;
   /** His remembered facts and lessons that match this message, as prompt text. */
   context(q: string): Promise<string>;
 }
@@ -617,9 +619,12 @@ export const WA_SETUP =
 const SETUP: Record<Channel, string> = { instagram: IG_SETUP, facebook: FB_SETUP, whatsapp: WA_SETUP };
 
 export async function outboundPaused(DB: D1Database): Promise<boolean> {
-  // posting_paused is the post queue's switch before 24 Dec 2026: a pause set then still holds
+  // the global /stop (safety.ts) holds every send too; posting_paused is the post queue's switch before 24 Dec 2026
+  if (await isStopped(DB)) return true;
   return (await kvGet(DB, PAUSE_KEY)) === "1" || (await kvGet(DB, "posting_paused")) === "1";
 }
+/** Said after /ig resume or /queue resume while the global /stop still holds. */
+export const STILL_STOPPED = " But everything is still stopped, so nothing goes out until you tap Start again.";
 export async function setPaused(DB: D1Database, on: boolean) {
   await kvSet(DB, PAUSE_KEY, on ? "1" : "0");
   if (!on) await kvSet(DB, "posting_paused", "0");
@@ -979,7 +984,8 @@ async function makeDraft(d: IgDeps, ev: Ev) {
   let a: Answer;
   try {
     const context = await d.context(ev.text);
-    a = await d.ask(draftMessages(ev, context), { kind: "chat" });
+    // a customer's own words: never to a free engine (privacy.ts) unless he named a private one
+    a = await d.ask(draftMessages(ev, context), { kind: "chat", dataClass: "customer" });
     const draft = cleanDraft(a.text);
     if (!draft) throw new Error("empty draft");
     const warn = draftWarnings(draft, context).join("; ");
@@ -988,9 +994,19 @@ async function makeDraft(d: IgDeps, ev: Ev) {
     const text = [`✍️ Draft #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", "My draft:", draft, warn ? `\n⚠️ Check: ${warn}.` : "", await windowLine(d, ev), "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
     await d.send(text, draftButtons(row!.id));
   } catch (e) {
+    if (isPrivacyBlock(e)) return noDraftCard(d, ev);
     const tries = ev.tries + 1;
     await d.DB.prepare("UPDATE ig_events SET state = ?, tries = ?, err = ? WHERE id = ?").bind(tries >= 3 ? "failed" : "new", tries, "no engine could draft it", ev.id).run();
   }
+}
+
+export const NO_DRAFT_LINE = "Customer messages never go to the free AI engines, so I wrote no draft. Tap Edit to write your reply.";
+/** The free engines may not see a customer's words: he still gets the card, and writes the reply himself. */
+async function noDraftCard(d: IgDeps, ev: Ev) {
+  const row = await d.DB.prepare("INSERT INTO ig_drafts (event_id, draft, warn, row, at) VALUES (?, '', '', 0, ?) RETURNING id").bind(ev.id, d.now()).first<{ id: number }>();
+  await setEv(d, ev.id, "draft");
+  const text = [`✍️ #${row!.id}: ${whoWhere(ev)}:`, `"${ev.text.slice(0, 500)}"`, "", NO_DRAFT_LINE, await windowLine(d, ev), "\nNothing is sent until you tap Send."].filter((x) => x !== "").join("\n");
+  await d.send(text, draftButtons(row!.id));
 }
 
 /** One channel's minute: read new comments and DMs, answer or draft what matches. */
@@ -1087,7 +1103,7 @@ async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
   }
   if (t === "resume" || t === "start") {
     await setPaused(d.DB, false);
-    return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig)." };
+    return { text: `▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig).${(await isStopped(d.DB)) ? STILL_STOPPED : ""}` };
   }
   const m = t.match(/^(\S+)\s*(on|off|ask|auto)?$/);
   const ch = m ? CH_ALIAS[m[1]] : undefined;
@@ -1257,6 +1273,7 @@ async function sendDraft(d: IgDeps, id: number | null, edited: string): Promise<
     await d.DB.prepare("UPDATE ig_drafts SET state = ? WHERE id = ?").bind(state, id).run();
     return { text: msg };
   };
+  if (!text.trim()) return back(`There is no reply written for #${id} yet. Tap Edit and write it.`);
   if (!ev) return back("That conversation is gone.", "skipped");
   const ch = evChannel(ev);
   const name = CH_NAME[ch];
