@@ -376,8 +376,16 @@ const TEST_KEY = "post_test_mode";
 export async function testModeOn(DB: D1Database): Promise<boolean> {
   return (await kvGet(DB, TEST_KEY)) === "1";
 }
+/** A post he asked for as private (30 Dec 2026: "Post on private"): stamped test = 2 when its card is made, so it
+ *  is as private as a test post everywhere and his Approve tap keeps it that way, test mode on or off. */
+export const PRIVATE_STAMP = 2;
+export const PRIVATE_LINE = "🔒 Private post: nothing of it goes public. YouTube private, TikTok a draft in your inbox, Facebook unpublished. Instagram and Threads have no private posts, so they are not published.";
+export interface PostOpts {
+  private?: boolean;
+}
 export const TEST_LINE = "🧪 Test mode is on: when you approve, nothing goes public. Facebook stays unpublished, Instagram and Threads stop just before publishing, YouTube is private and TikTok is a draft.";
 async function testLine(DB: D1Database, p?: Post): Promise<string> {
+  if (p?.test === PRIVATE_STAMP) return `\n${PRIVATE_LINE}`;
   if (p?.test) return "\n🧪 This is a test post: nothing of it goes public.";
   return p?.approved_at == null && (await testModeOn(DB)) ? `\n${TEST_LINE}` : "";
 }
@@ -413,7 +421,7 @@ async function ytLine(DB: D1Database, p: Post): Promise<string> {
 }
 
 /** `more`: the other photos of an album he sent before tapping (the posting buttons); they join this post. */
-export async function scheduleCommand(d: SchedDeps, arg: string, update: any, edited = false, more: any[] = []): Promise<Out> {
+export async function scheduleCommand(d: SchedDeps, arg: string, update: any, edited = false, more: any[] = [], opts: PostOpts = {}): Promise<Out> {
   await schedSchema(d.DB);
   if (edited) return { text: "Edits don't change the queue. Use /queue to move or delete a post, then schedule it again." };
   const p = parseSchedule(arg, d.now(), d.off);
@@ -443,7 +451,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
     }
   }
   const group = update?.message?.media_group_id ? String(update.message.media_group_id) : null;
-  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, ?, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
+  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state, test) VALUES (?, ?, ?, ?, ?, 'review', ?) RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now(), opts.private ? PRIVATE_STAMP : 0).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, ?, ?, ?, ?)").bind(row!.id, m.url ?? null, m.r2_key ?? null, m.kind, m.mime).run();
   const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await ytLine(d.DB, row!)}${await testLine(d.DB, row!)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
@@ -451,7 +459,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
 
 /** A post whose photos are already in the media store (designs the laptop made, 28 Dec 2026): the same checks and
  *  the same review card as /schedule, so nothing goes out before his ✅ Approve tap. `keys` are store keys, in order. */
-export async function scheduleStored(d: SchedDeps, arg: string, keys: string[]): Promise<Out> {
+export async function scheduleStored(d: SchedDeps, arg: string, keys: string[], opts: PostOpts = {}): Promise<Out> {
   await schedSchema(d.DB);
   const p = parseSchedule(arg, d.now(), d.off);
   if ("error" in p) return { text: p.error };
@@ -463,7 +471,7 @@ export async function scheduleStored(d: SchedDeps, arg: string, keys: string[]):
   if (p.due < d.now() - MIN) errs.push("That time has already passed.");
   for (const k of keys) if (d.env.MEDIA && !(await d.env.MEDIA.get(`sched/${k}`))) errs.push("A design is no longer stored (they are kept 14 days). Make it again.");
   if (errs.length) return { text: `Not queued:\n${[...new Set(errs)].join("\n")}` };
-  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, NULL, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, d.now()).first<Post>();
+  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state, test) VALUES (?, ?, ?, NULL, ?, 'review', ?) RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, d.now(), opts.private ? PRIVATE_STAMP : 0).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, NULL, ?, ?, ?)").bind(row!.id, m.r2_key, m.kind, m.mime).run();
   const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await testLine(d.DB, row!)}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
@@ -548,11 +556,12 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
       if (post.state !== "review") return { text: post.state === "queued" ? `Post #${id} is already approved.` : `Post #${id} can't be approved now (it is ${post.state}).` };
       const late = post.due_at < d.now();
       const test = (await testModeOn(d.DB)) ? 1 : 0;
-      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?), test = ? WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), test, id).first<Post>();
+      // a post made private keeps its stamp (MAX): turning test mode off never makes it public
+      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?), test = MAX(COALESCE(test, 0), ?) WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), test, id).first<Post>();
       if (!r) return { text: `Post #${id} can't be approved now.` };
       const when = late ? "within a minute (its time had passed)" : `${exactWhen(r.due_at, d.off)} (your time)`;
       const stop = (await paused(d.DB)) ? "\n⏸ Everything is paused, so it waits until you tap Start again (Social > All platforms)." : "";
-      const t = test ? "\n🧪 As a test: nothing goes public (Facebook unpublished, Instagram and Threads stop before publishing, YouTube private, TikTok a draft)." : "";
+      const t = r.test === PRIVATE_STAMP ? `\n${PRIVATE_LINE}` : r.test ? "\n🧪 As a test: nothing goes public (Facebook unpublished, Instagram and Threads stop before publishing, YouTube private, TikTok a draft)." : "";
       return { text: `✅ Approved. Post #${id} goes out ${when} on ${platformsOf(r).map((x) => NAMES[x]).join(", ")}.${t}${stop}`, markup: queueButtons(id) };
     }
     case "now": {

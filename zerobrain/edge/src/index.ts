@@ -16,7 +16,7 @@ import { investCommand, visitsCommand } from "./realtor";
 import { isLandDocCaption, landDocKind, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
 import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } from "./plotfile";
 import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
-import { ALBUM_MAX, DRAFT_TTL_MS, allMask, mediaMessage, picked, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft, type WizResult } from "./postwiz";
+import { ALBUM_MAX, DRAFT_TTL_MS, POST_WORDS_TTL_MS, allMask, mediaMessage, picked, platformsScreen, postWords, scheduleArg, whenScreen, wizScreen, wordsMask, wordsScreen, type Draft, type WizResult } from "./postwiz";
 import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./voice";
 import { mktgCommand, splitTrigger, type Tool } from "./mktg";
 import { parseLearnCommand } from "./learn";
@@ -25,7 +25,9 @@ import { EVERY_USAGE, JOB_PREFIX, isJob, jobAsk, jobLabel, leadsText, parseEvery
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
   ALLOWED_UPDATES,
+  FORWARD_KEYS,
   FORWARD_REFUSAL,
+  MEDIA_KEYS,
   Fact,
   HELP_TEXT,
   Incoming,
@@ -202,6 +204,8 @@ export interface Env {
   TIKTOK_CLIENT_SECRET?: string;
   TIKTOK_REFRESH_TOKEN?: string;
   TIKTOK_POST_MODE?: string;
+  /** "off": words typed or said while a video or photo waits go to the laptop as before (default on, 30 Dec 2026) */
+  POST_WORDS?: string;
   TIKTOK_PRIVACY?: string;
   /** Optional secret that encrypts refreshed tokens in D1 (WEBHOOK_SECRET is used without it). */
   SOCIAL_KEY?: string;
@@ -827,10 +831,12 @@ async function enrichSpeech(env: Env, updateId: number, body: any) {
   } catch (e) {
     console.log("transcription failed", String(e));
   }
-  const done = await env.DB.prepare("UPDATE updates SET body = ?, state = 'queued', received_at = ? WHERE update_id = ? AND state = 'enriching' RETURNING update_id")
-    .bind(JSON.stringify(next), now(), updateId)
+  // "post it" said while a video or photo waits: the cloud's post buttons take it, laptop on or off
+  const posting = next !== body && (await rewritePostWords(env, next));
+  const done = await env.DB.prepare("UPDATE updates SET body = ?, state = ?, received_at = ? WHERE update_id = ? AND state = 'enriching' RETURNING update_id")
+    .bind(JSON.stringify(next), posting ? "cloud" : "queued", now(), updateId)
     .first();
-  if (done && !(await isOnline(env))) await edgeHandle(env, updateId, next);
+  if (done && (posting || !(await isOnline(env)))) await edgeHandle(env, updateId, next);
 }
 
 /** Workers AI document/image reader (PDF, Office, images...) -> plain text. */
@@ -896,10 +902,33 @@ const POST_HOW = [
   "2. Your text as it is, or captions I write for each platform in MRA's voice",
   "3. When",
   "",
+  "Typing works too, for 30 minutes after you send it: \"post on all channels\", \"post it on YouTube\" or \"post it private\".",
+  "",
   "Each post then waits for your ✅ Approve tap. Nothing goes out before that.",
 ].join("\n");
 
 const CAP_NAMES: Record<CapPlatform, string> = { facebook: "Facebook", instagram: "Instagram", threads: "Threads", youtube: "YouTube", tiktok: "TikTok" };
+
+/** Words that mean posting (postwiz.ts postWords), typed or said while a fresh video or photo draft waits (at most
+ *  30 minutes old, not finished or cancelled), become "/tap w:say <his words>": the cloud's post buttons answer
+ *  them instead of the laptop, which never has the video (30 Dec 2026). Anything else is left as it came.
+ *  Switch: POST_WORDS = "off". Returns true when it rewrote the message. */
+async function rewritePostWords(env: Env, u: any): Promise<boolean> {
+  if (String(env.POST_WORDS ?? "").trim().toLowerCase() === "off") return false;
+  const m = u?.message;
+  if (!m || typeof m.text !== "string" || m.reply_to_message || Number(m.from?.id) !== Number(env.TELEGRAM_USER_ID)) return false;
+  if (MEDIA_KEYS.some((k) => m[k] != null) || FORWARD_KEYS.some((k) => m[k] != null)) return false;
+  if (!postWords(m.text)) return false;
+  let d: Draft | null = null;
+  try {
+    d = JSON.parse((await kvGet(env, "post_draft")) || "null") as Draft | null;
+  } catch {
+    d = null;
+  }
+  if (!d || !(d.kind === "video" || d.kind === "photo") || now() - d.at > POST_WORDS_TTL_MS) return false;
+  m.text = `/tap w:say ${m.text.trim()}`;
+  return true;
+}
 
 /** A tap in the posting flow (postwiz.ts), or text he typed for it. The last tap makes the usual post cards:
  *  each still waits for its ✅ Approve tap, and test mode still keeps it private. */
@@ -909,6 +938,20 @@ async function wizAnswer(env: Env, data: string, inc: Incoming, body: any, updat
   if (!d || now() - d.at > DRAFT_TTL_MS) {
     if (inc.callback) await tgAnswerCallback(env, inc.callback, "");
     return okm(inc.text, { text: "Send the photo or video again, then tap where it should go." });
+  }
+  // words he typed or said about posting (rewritePostWords): tick what he named, then the usual next screen
+  const said = data.match(/^say\s+([\s\S]+)$/);
+  if (said) {
+    const w = postWords(said[1]);
+    if (w) {
+      d.mask = wordsMask(d, w);
+      if (w.private) d.private = true;
+      await kvSet(env, "post_draft", JSON.stringify(d));
+      const s = wordsScreen(d, w) as Extract<WizResult, { kind: "screen" }>;
+      return okm(said[1].slice(0, 300), { text: s.text, markup: s.markup });
+    }
+    const s = platformsScreen(d, d.mask) as Extract<WizResult, { kind: "screen" }>;
+    return okm(said[1].slice(0, 300), { text: s.text, markup: s.markup });
   }
   const typed = data.match(/^(cap|idea)\s+([\s\S]+)$/);
   if (typed) {
@@ -980,7 +1023,8 @@ async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>
   const missing: string[] = [];
   let caps: Partial<Record<CapPlatform, string>> = {};
   // designs the laptop made are already stored; a photo or video he sent is copied from Telegram
-  const queue = (arg: string) => (d.keys?.length ? scheduleStored(deps, arg, d.keys) : scheduleCommand(deps, arg, upd, false, more));
+  const priv = { private: !!d.private };
+  const queue = (arg: string) => (d.keys?.length ? scheduleStored(deps, arg, d.keys, priv) : scheduleCommand(deps, arg, upd, false, more, priv));
   if (r.mode === "m") {
     outs.push(await queue(scheduleArg(r.when, ps.map((x) => x.code), d.text)));
   } else {
@@ -2091,7 +2135,8 @@ async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise
   if (typeof u?.update_id !== "number") return new Response("ok");
   // a menu tap or a reply to one of the bot's one-line prompts becomes the command it stands for
   // plain words ("remind me in 2 hours to ...", "what's on today") become the command they mean
-  if (!rewriteTaps(u)) rewritePlainWords(u);
+  // words about posting while a video or photo waits for its buttons open those buttons (not the laptop)
+  if (!rewriteTaps(u) && !(await rewritePostWords(env, u))) rewritePlainWords(u);
   // his reply to an Instagram draft's Edit prompt becomes /ig send <id> <his words>
   rewriteIgEdit(u);
   const inc = extractOwner(u, Number(env.TELEGRAM_USER_ID));

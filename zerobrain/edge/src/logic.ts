@@ -203,7 +203,7 @@ export interface Incoming {
   callback: string | null;
 }
 
-const FORWARD_KEYS = ["forward_origin", "forward_from", "forward_date", "forward_from_chat", "forward_sender_name", "is_automatic_forward"];
+export const FORWARD_KEYS = ["forward_origin", "forward_from", "forward_date", "forward_from_chat", "forward_sender_name", "is_automatic_forward"];
 export const MEDIA_KEYS = ["voice", "audio", "photo", "document", "video", "video_note", "animation", "sticker", "location", "venue", "contact", "poll"];
 
 /** Telegram update types the webhook must deliver (setWebhook allowed_updates). */

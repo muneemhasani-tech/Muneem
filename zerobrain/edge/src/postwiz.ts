@@ -26,6 +26,8 @@ export interface Draft {
   at: number;
   /** Telegram's media_group_id when he sent an album: all its photos go in one post (a carousel) */
   album?: string;
+  /** he typed or said "private" or "test": each post card is stamped private (scheduler.ts test stamp 2) */
+  private?: boolean;
 }
 
 /** Instagram takes at most 10 items in a carousel, so an album posts its first 10 photos. */
@@ -64,6 +66,21 @@ export const picked = (mask: number) => WIZ_PLATFORMS.filter((x) => mask & x.bit
 export const pickedNames = (mask: number) => picked(mask).map((x) => x.label).join(", ");
 const preview = (t: string) => (t.length > 300 ? `${t.slice(0, 300)}…` : t);
 
+/** The private line on the screens: what "private" means on each platform picked (or on all of them). */
+export function privateNote(d: Pick<Draft, "kind" | "private">, mask: number): string {
+  if (!d.private) return "";
+  const m = (mask & allMask(d)) || allMask(d);
+  const has = (bit: number) => !!(m & bit);
+  const parts: string[] = [];
+  if (has(8)) parts.push("YouTube goes up private");
+  if (has(16)) parts.push("TikTok goes to your TikTok inbox as a draft");
+  if (has(1)) parts.push("Facebook stays unpublished (only Page admins see it)");
+  const none = [has(2) ? "Instagram" : "", has(4) ? "Threads" : ""].filter(Boolean);
+  const said = parts.length ? [`${parts.join(", ")}.`] : [];
+  if (none.length) said.push(`${none.join(" and ")} ${none.length > 1 ? "have" : "has"} no private posts, so ${none.length > 1 ? "they are" : "it is"} not published.`);
+  return `\n\n🔒 Private: ${said.join(" ")}`;
+}
+
 const what = (d: Draft) => {
   const n = d.keys?.length ?? 1;
   return d.kind === "video" ? "this video" : n > 1 ? `these ${n} slides (one carousel post)` : d.keys ? "this design" : d.album ? "these photos (one post with all of them)" : "this photo";
@@ -78,7 +95,7 @@ export function platformsScreen(d: Draft, mask: number, page?: number): WizResul
   if (page === undefined && !m) {
     return {
       kind: "screen",
-      text: `Where should ${what(d)} go?${d.kind === "photo" ? "\n\nYouTube and TikTok take videos only." : ""}`,
+      text: `Where should ${what(d)} go?${d.kind === "photo" ? "\n\nYouTube and TikTok take videos only." : ""}${privateNote(d, m)}`,
       markup: ik([[["All of them", W(`c:${allMask(d)}`)]], [["Facebook and Instagram", W(`c:${PAIR}`)]], [["Let me pick", W("p:0:0")]], [CANCEL]]),
     };
   }
@@ -89,7 +106,7 @@ export function platformsScreen(d: Draft, mask: number, page?: number): WizResul
   const back: Btn = ["‹ Back", pg > 0 ? W(`p:${m}:${pg - 1}`) : W("p:0")];
   const next: Btn | null = pg < pages - 1 ? ["Next ›", W(`p:${m}:${pg + 1}`)] : m ? ["Next ›", W(`c:${m}`)] : null;
   const more = pg < pages - 1 ? `\n\nNext shows ${list.slice((pg + 1) * 3).map((x) => x.label).join(" and ")}.` : "";
-  return { kind: "screen", text: `Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${more}`, markup: ik([...ticks, next ? [back, next] : [back], [CANCEL]]) };
+  return { kind: "screen", text: `Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${more}${privateNote(d, m)}`, markup: ik([...ticks, next ? [back, next] : [back], [CANCEL]]) };
 }
 
 export function captionScreen(d: Draft, mask: number): WizResult {
@@ -98,13 +115,13 @@ export function captionScreen(d: Draft, mask: number): WizResult {
   if (!d.text.trim()) {
     return {
       kind: "screen",
-      text: `${pickedNames(mask)}\n\nWhat should the post say?`,
+      text: `${pickedNames(mask)}\n\nWhat should the post say?${privateNote(d, mask)}`,
       markup: ik([[["Give me an idea, I write the captions", W(`c:${mask}:idea`)]], [["I'll type the caption", W(`c:${mask}:type`)]], [back, CANCEL]]),
     };
   }
   return {
     kind: "screen",
-    text: `${pickedNames(mask)}\n\nYour text:\n${preview(d.text)}\n\nUse it as it is, or let me write a caption for each platform in MRA's voice from it?`,
+    text: `${pickedNames(mask)}\n\nYour text:\n${preview(d.text)}\n\nUse it as it is, or let me write a caption for each platform in MRA's voice from it?${privateNote(d, mask)}`,
     markup: ik([[["Use my text as it is", W(`n:${mask}:m`)]], [["Write MRA captions for each", W(`n:${mask}:a`)]], [["Type new text", W(`c:${mask}:type`)]], [back, CANCEL]]),
   };
 }
@@ -116,7 +133,7 @@ export function whenScreen(d: Draft, mask: number, mode: "m" | "a", page = 0): W
   const how = mode === "a" ? "I write a caption for each platform in MRA's voice" : "your text as it is";
   return {
     kind: "screen",
-    text: `${pickedNames(mask)}, ${how}.\n\nWhen? You still approve each post before anything goes out.`,
+    text: `${pickedNames(mask)}, ${how}.\n\nWhen? You still approve each post before anything goes out.${privateNote(d, mask)}`,
     markup: ik([...rows, [["‹ Back", page ? W(`n:${mask}:${mode}`) : W(`c:${mask}`)], CANCEL]]),
   };
 }
@@ -142,6 +159,75 @@ export function wizScreen(data: string, d: Draft): WizResult {
     return { kind: "go", mask, mode: m[2] as "m" | "a", when, whenLabel };
   }
   return platformsScreen(d, d.mask);
+}
+
+// ---------- typed words while a video or photo waits (30 Dec 2026) ----------
+// He sent a video, never tapped, and typed "Post on private", "/code post the videoin all the connected channels",
+// "Here is the video" instead. Those went to the laptop, which never has the video. While a fresh draft waits,
+// words that mean posting open these same buttons instead (index.ts rewritePostWords). Nothing is posted by
+// words: they only tick platforms and the private choice; every post card still waits for his ✅ Approve tap.
+
+/** Typed words count for a draft at most this old (taps keep DRAFT_TTL_MS). */
+export const POST_WORDS_TTL_MS = 30 * 60_000;
+
+export interface PostWords {
+  /** platforms he named (bits of WIZ_PLATFORMS) */
+  mask: number;
+  /** "all", "every channel", "everywhere" */
+  all: boolean;
+  /** "private", "unlisted", "test" */
+  private: boolean;
+}
+
+const NAMED: Array<[RegExp, number]> = [
+  [/\b(facebook|fb)\b/i, 1],
+  [/\b(instagram|insta|ig)\b/i, 2],
+  [/\bthreads\b/i, 4],
+  [/\b(youtube|yt|shorts)\b/i, 8],
+  [/\b(tiktok|tik tok)\b/i, 16],
+];
+const MEDIA_RE = /video|\b(photos?|pictures?|pics?|clips?|reels?)\b/i;
+const ACT_RE = /\b(post|posting|publish|publishing|upload|uploading|share|finish|finished|complete|send|go)\b/i;
+const VERB_RE = /(^|[\s,.!])(post|publish|upload)(\s+(it|this|that|these|them|the|my|on|to|in|as|now|everywhere|all|every|private|privately|unlisted|please)\b|\s*[.!]*$)/i;
+const HERE_RE = /\b(here is|here's|heres|this is)\s+(the\s+|my\s+)?(video|photo|pic|picture|clip|reel)/i;
+const ALL_RE = /\b(all|every)\b[\w\s]{0,30}?\b(channels?|platforms?|accounts?|socials?|pages?)\b|\beverywhere\b|\b(on|to|in)\s+all\b|\ball\s+of\s+them\b/i;
+const PRIVATE_RE = /\b(private|privately|unlisted|only me|self[ _-]?only|test|as a test)\b/i;
+const BARE_RE = /^(ok(ay)?\s+|yes\s+|please\s+)?(finish|finished|done|go|go ahead|do it|send it|complete|private|privately|unlisted|as a test)((\s+(it|this|that|the task|this task|task|now|please|then))*)\s*[.!]*$/i;
+const QUESTION_RE = /\?\s*$|^(what|how|why|when|which|who|whose|where|is|are|was|were|do|does|did|should|shall)\b/i;
+const ASK_RE = /^(can|could|will|would)\s+you\s+(please\s+)?(post|publish|upload|share|finish)\b/i;
+const OTHER_JOB_RE = /\b(make|create|design|draw|carousel|static|edit|cut|trim)\b/i;
+
+/** Words that mean "post the video or photo that is waiting", or null for anything else (it goes on as before). */
+export function postWords(text: string): PostWords | null {
+  // a voice note's transcript comes as "🎤 <words>"
+  let t = text.trim().replace(/^🎤\s*/u, "");
+  if (!t || t.length > 300) return null;
+  const code = t.match(/^\/code(?:@\S+)?(?:\s+([\s\S]*))?$/i);
+  if (code) {
+    // "/code post the video ...": only when it is about posting; other /code work stays on the laptop
+    t = (code[1] ?? "").trim();
+    if (!/post|publish|upload|video|photo|channel|platform/i.test(t)) return null;
+  } else if (t.startsWith("/")) return null;
+  // a question is his own question ("what did we post?"), unless it asks for the posting ("can you post it ...?")
+  if ((QUESTION_RE.test(t) && !ASK_RE.test(t)) || OTHER_JOB_RE.test(t)) return null;
+  const media = MEDIA_RE.test(t);
+  const mean = BARE_RE.test(t) || VERB_RE.test(t) || HERE_RE.test(t) || ALL_RE.test(t) || (media && ACT_RE.test(t));
+  if (!mean) return null;
+  let mask = 0;
+  for (const [re, bit] of NAMED) if (re.test(t)) mask |= bit;
+  return { mask, all: ALL_RE.test(t), private: PRIVATE_RE.test(t) };
+}
+
+/** His words applied to the waiting draft: which platforms are ticked now (0 = none named yet). */
+export function wordsMask(d: Pick<Draft, "kind" | "mask">, w: PostWords): number {
+  if (w.all) return allMask(d);
+  return (w.mask & allMask(d)) || (d.mask & allMask(d));
+}
+
+/** The screen his words lead to: where (nothing ticked yet) or the step after Next. Never a post card. */
+export function wordsScreen(d: Draft, w: PostWords): WizResult {
+  const mask = wordsMask(d, w);
+  return mask ? captionScreen(d, mask) : platformsScreen(d, 0);
 }
 
 /** The /schedule argument for one post: when, the platforms, then the caption on the next line. */
