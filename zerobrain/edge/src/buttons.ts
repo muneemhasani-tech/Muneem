@@ -102,7 +102,7 @@ export const PROPERTY_KEYBOARD = kb([
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind" | "landlook" | "plotfind" | "pin" | "hireown" | "igkey";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind" | "landlook" | "plotfind" | "pin" | "hireown" | "igkey" | "hooks" | "script" | "score" | "cta" | "blogbrief" | "repurpose" | "review";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -138,6 +138,14 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   pin: { text: "Which place should I save? Reply with a name and the area, for example: Rupganj plot, Rupganj", command: "/pin", placeholder: "Rupganj plot, Rupganj" },
   hireown: { text: "What must a good applicant have or be able to do? Reply with 3 to 6 things, split by commas.", command: "/hire mine", placeholder: "has sold property, visits sites, speaks English" },
   igkey: { text: "Which word should people send, and what should I reply? Put the word first, then a colon. For example: PRICE: Here is our price list for Bashundhara", command: "/ig key", placeholder: "PRICE: Here is our price list for Bashundhara" },
+  // MRA's writing tools (mktg.ts), from Social > Write and check
+  hooks: { text: "What is the video about? Reply with the topic. I'll write 3 hooks: what to say, the words on screen and the first move.", command: "/hooks", placeholder: "Stamp duty and the costs buyers forget" },
+  script: { text: "What is the video about? Reply with the topic and any facts it must use. I'll write a 30 second script, beat by beat.", command: "/script", placeholder: "Why the khatian must match the seller's name" },
+  score: { text: "Paste the script or the caption. I'll score it out of 100 and give the top 3 fixes.", command: "/score", placeholder: "MOST BUYERS MISS THIS FEE. Check the papers first. Save this." },
+  cta: { text: "What is the video about? Reply with the topic. If people should comment a word, put it first, like FLAT: buying a flat.", command: "/cta", placeholder: "FLAT: buying a flat in Bashundhara" },
+  blogbrief: { text: "What should the blog post be about? Reply with the topic. I'll plan the keyword, title, link name and outline.", command: "/blogbrief", placeholder: "Ready flat or under construction in Bashundhara" },
+  repurpose: { text: "Paste the finished script. I'll make a carousel, a LinkedIn post, a WhatsApp message, a Story and a new hook from it.", command: "/repurpose", placeholder: "Imagine you pay for a flat and the papers name someone else" },
+  review: { text: "Paste the caption. Put the platform first if you like, like instagram: then the caption. I'll check it against MRA's rules.", command: "/review", placeholder: "Buying a flat? Read the installment sheet first. Save this." },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;
