@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -70,25 +71,135 @@ def status(con) -> dict:
 
 
 def _http(url: str, data: bytes | None, headers: dict) -> tuple[int, dict]:
+    """(status, body). On an HTTP error the body is still read, so "Not enough credits" can be told apart from a bad query."""
     req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
     try:
         with urllib.request.urlopen(req, timeout=25) as r:
             return r.status, json.loads(r.read().decode("utf-8", "replace"))
     except urllib.error.HTTPError as e:
-        return e.code, {}
+        try:
+            text = e.read().decode("utf-8", "replace")[:500]
+        except Exception:  # noqa: BLE001
+            text = ""
+        try:
+            body = json.loads(text)
+            return e.code, body if isinstance(body, dict) else {"_text": text}
+        except ValueError:
+            return e.code, {"_text": text}
     except Exception:  # noqa: BLE001
         return 0, {}
 
 
+# ---- several search engines, one after another ---------------------------------------------
+# When one runs out of credit (Serper's free 2,500 ran out on 27 Dec 2026 and the scout found nothing for two
+# days), the next one takes over for the rest of the run. Order: SEARCH_ORDER env, else serper, brightdata, brave.
+# Daily caps keep each free plan inside its free allowance, so a fallback never turns into a bill:
+#   Bright Data: 5,000 free a month -> 150 a day.  Brave: $5 free credit a month (about 1,000) -> 28 a day.
+ORDER = ("serper", "brightdata", "brave")
+DEFAULT_CAPS = {"serper": 0, "brightdata": 150, "brave": 28}  # 0 = no cap (Serper credits are prepaid and simply stop)
+_lock = threading.Lock()
+_used: dict[str, int] = {}
+_dead: dict[str, str] = {}  # provider -> why it was dropped in this run
+
+
+def _env_keys() -> list[tuple[str, str]]:
+    env = {"serper": os.environ.get("SERPER_API_KEY", ""),
+           "brightdata": os.environ.get("BRIGHTDATA_API_KEY", "") if os.environ.get("BRIGHTDATA_ZONE") else "",
+           "brave": os.environ.get("BRAVE_API_KEY", "")}
+    order = [p.strip().lower() for p in os.environ.get("SEARCH_ORDER", "").split(",") if p.strip().lower() in env] or list(ORDER)
+    keys = [(p, env[p]) for p in order if env[p]]
+    hits_file = os.environ.get("SEARCH_HITS_FILE", "")
+    if hits_file and Path(hits_file).is_file():  # the last resort, needs no account: results the routine's own Claude web search saved
+        keys.append(("claude", hits_file))
+    return keys
+
+
+def _file_hits(path: str, q: str) -> list[dict]:
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = d.get(q, []) if isinstance(d, dict) else []
+    return [{"title": str(r.get("title", ""))[:300], "url": str(r.get("url", "")), "snippet": str(r.get("snippet", ""))[:600],
+             "date": "", "via": ""} for r in rows if isinstance(r, dict) and str(r.get("url", "")).startswith("http")][:20]
+
+
+def cap(prov: str) -> int:
+    try:
+        return int(os.environ.get(f"SEARCH_DAILY_CAP_{prov.upper()}", DEFAULT_CAPS.get(prov, 0)))
+    except ValueError:
+        return DEFAULT_CAPS.get(prov, 0)
+
+
+def out_of_credit(code: int, body: dict) -> bool:
+    """True when the engine says the account can't search any more (as opposed to one bad query)."""
+    if code in (401, 402, 403, 429):
+        return True
+    text = json.dumps(body, ensure_ascii=False).lower() if body else ""
+    return code == 400 and bool(re.search(r"credit|quota|balance|insufficient|limit|payment|suspend", text))
+
+
+def search_report() -> dict:
+    """For the stats file: searches per engine, and engines dropped this run with the reason."""
+    with _lock:
+        return {"used": dict(_used), "dropped": dict(_dead)}
+
+
+def reset_chain() -> None:
+    with _lock:
+        _used.clear()
+        _dead.clear()
+
+
 def provider_from_env() -> tuple[str, str]:
-    for name, env in (("serper", "SERPER_API_KEY"), ("brave", "BRAVE_API_KEY")):
-        if os.environ.get(env):
-            return name, os.environ[env]
-    return "", ""
+    """("auto", ...) whenever at least one engine key is set: run_query then tries them in order."""
+    keys = _env_keys()
+    return ("auto", ",".join(p for p, _ in keys)) if keys else ("", "")
 
 
 def run_query(prov: str, key: str, q: str, tbs: str = "", page: int = 1) -> tuple[int, list[dict]]:
-    """[{title, url, snippet, date}] from the engine. tbs: Google time filter (qdr:d, qdr:w, qdr:m). page: Google results page (1 = first 10)."""
+    """[{title, url, snippet, date}] from the engine. tbs: Google time filter (qdr:d, qdr:w, qdr:m). page: Google results page (1 = first 10).
+    prov "auto": try each engine with a key, in order, skipping one that ran out of credit or reached its daily cap."""
+    if prov != "auto":
+        return _one(prov, key, q, tbs, page)[:2]
+    last = 402
+    for name, k in _env_keys():
+        with _lock:
+            if name in _dead:
+                continue
+            c = cap(name)
+            if c and _used.get(name, 0) >= c:
+                _dead[name] = f"daily cap {c} reached"
+                continue
+            _used[name] = _used.get(name, 0) + 1
+        code, hits, body = _one(name, k, q, tbs, page)
+        if code == 200:
+            return code, hits
+        if out_of_credit(code, body):
+            with _lock:
+                _dead.setdefault(name, f"HTTP {code}: " + str(body.get("message") or body.get("error") or body.get("_text") or "")[:80])
+            last = code
+            continue
+        return code, hits  # a real error for this one query: don't burn another engine's credit on it
+    return last, []
+
+
+def _one(prov: str, key: str, q: str, tbs: str = "", page: int = 1) -> tuple[int, list[dict], dict]:
+    if prov == "claude":
+        return 200, (_file_hits(key, q) if page == 1 else []), {}
+    if prov == "brightdata":
+        params = {"q": q, "gl": "bd", "num": 10, "brd_json": 1}
+        if tbs:
+            params["tbs"] = tbs
+        if page > 1:
+            params["start"] = (page - 1) * 10
+        st, d = _http("https://ub.api.brightdata.com/request",
+                      json.dumps({"zone": os.environ.get("BRIGHTDATA_ZONE", ""), "format": "raw",
+                                  "url": "https://www.google.com/search?" + urllib.parse.urlencode(params)}).encode(),
+                      {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        items = d.get("organic", []) if st == 200 else []
+        return st, [{"title": i.get("title", ""), "url": i.get("link", ""), "snippet": i.get("description", ""),
+                     "date": i.get("last_modified_date", ""), "via": i.get("display_link", "")} for i in items], d
     if prov == "serper":
         body = {"q": q, "gl": "bd", "num": 10}
         if tbs:
@@ -99,12 +210,12 @@ def run_query(prov: str, key: str, q: str, tbs: str = "", page: int = 1) -> tupl
                       {"X-API-KEY": key, "Content-Type": "application/json"})
         items = d.get("organic", [])
         return st, [{"title": i.get("title", ""), "url": i.get("link", ""), "snippet": i.get("snippet", ""),
-                     "date": i.get("date", ""), "via": i.get("displayedLink", "")} for i in items]
+                     "date": i.get("date", ""), "via": i.get("displayedLink", "")} for i in items], d
     st, d = _http("https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode({"q": q, "count": 20, "country": "BD", "offset": min(page - 1, 9)}),
                   None, {"X-Subscription-Token": key, "Accept": "application/json"})
     items = (d.get("web") or {}).get("results", [])  # Brave has no exact equivalent of tbs; it is ignored
     return st, [{"title": i.get("title", ""), "url": i.get("url", ""), "snippet": re.sub(r"<[^>]+>", "", i.get("description", "")),
-                 "date": i.get("age", "")} for i in items]
+                 "date": i.get("age", "")} for i in items], d
 
 
 def via_host(via: str) -> str:
@@ -144,7 +255,7 @@ def expand(areas: list[str]) -> list[tuple[dict, str, str]]:
 CRAWLED = re.compile(r"(?:^|\.)(bproperty\.com|bdhousing\.com|aabason\.com|homefairbd\.com|propertyfinderbd\.com|concordcps\.com)$")
 NOT_A_LISTING = re.compile(
     r"youtube\.com|youtu\.be|wikipedia\.org|/(?:areas?|locations?|service-area|types?|phases?|category|categories|"
-    r"pages|tags?|blog|news|search)(?:/|$)|bikroy\.com/(?:bn|en)/(?!ad/)[^/]+/[^/]*for-(?:sale|rent)|[?&]q=", re.I)
+    r"pages|tags?|blog|news|search)(?:/|$)|bikroy\.com/(?:bn|en)/(?!ad/)[^/]+/[^/]*for-(?:sale|rent)/?(?:$|[?#]|/[^/]{1,19}/?(?:$|[?#]))|[?&]q=", re.I)
 
 
 FOREIGN = re.compile(r"purvanchal|purvanchal\s*express|lucknow|varanasi|gorakhpur|prayagraj|allahabad|noida|ghaziabad|uttar pradesh|bihar|patna|karachi|lahore|islamabad|pakistan|kolkata|calcutta|india\b|₹|\brs\.?\s?\d|gulshan[\s-]*e[\s-]*(?:iqbal|maymar|mehran)|bilawal|\b\d+\s*(?:sq\.?\s*)?yards?\b|maymar|rajarhat|new town,? kol|\d?\s?bhk\b|\bgaz\b|\bandal\b|kanker|\bmumbai\b|\bdelhi\b|\bkarachi\b", re.I)

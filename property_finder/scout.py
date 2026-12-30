@@ -150,14 +150,16 @@ def read_master(path: str | None) -> tuple[list[dict], set[str], set[str]]:
 
 def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.date | None = None, seen: str | None = None,
         enrich_top: int = 3, fresh: bool = False, sites: str | None = None, balance: int | None = None,
-        playbook: str | None = None, cost: float | None = None) -> dict:
+        playbook: str | None = None, cost: float | None = None, direct: str | None = None,
+        merge: list[str] | None = None) -> dict:
     """fresh=True: no memory needed. Facebook searches ask Google for the last 24 hours only (that filter works there; portals are rarely indexed that fast, so they keep their own rotating keywords and pages)."""
     day = day or dt.date.today()
     old, seen_urls, seen_fps = read_master(master)
     seen_h, seen_keep = read_seen(seen, day)
     prov, key = websearch.provider_from_env()
-    if not key:
-        raise SystemExit("Set SERPER_API_KEY (or BRAVE_API_KEY) first.")
+    if not key and not direct and not merge:
+        raise SystemExit("Set SERPER_API_KEY, BRIGHTDATA_API_KEY + BRIGHTDATA_ZONE, or BRAVE_API_KEY first (or use --direct).")
+    websearch.reset_chain()
     new, dups, log = [], 0, []
     from . import sites as site_dir
     active = site_dir.active(sites)
@@ -169,45 +171,50 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
         tbs = "qdr:d" if fresh and spec["label"].startswith("Facebook") else (spec.get("tbs") or "")
         return websearch.run_query(prov, key, spec["q"], tbs, **({"page": page} if page > 1 else {}))
 
-    def take(spec: dict, page: int = 1, got: tuple[int, list[dict]] | None = None) -> int:
+    def keep(r: dict, label: str, q: str, h: dict | None = None) -> bool:
+        """Add one sale listing unless memory has seen it. r: a to_listing-style dict. h: the search hit, if any."""
         nonlocal dups
+        h = h or {}
+        fps = fingerprints(r)
+        hs = [_h("u" + r["url"])] + [_h(fp) for fp in fps]
+        if r["url"] in seen_urls or any(fp in seen_fps for fp in fps) or any(x in seen_h for x in hs):
+            dups += 1
+            return False
+        seller = _h("k:" + r["phone"]) if r.get("phone") else ""
+        known = bool(seller) and seller in seen_h  # this number sent us a listing on an earlier day: same seller, not a stranger
+        seen_urls.add(r["url"])
+        seen_fps.update(fps)
+        seen_h.update(hs)
+        # the memory now lives privately in Drive; it holds only short one-way hashes, never a phone number itself
+        seen_keep.update({_h(f): day.isoformat() for f in ([] if "google.com/goto" in r["url"] else ["u" + r["url"]]) + [fp for fp in fps if not fp.startswith("p:")]})
+        if seller:
+            seen_keep[seller] = day.isoformat()
+        p = roi.project(r, roi.DEFAULTS, {})
+        new.append({"date": day.isoformat(), "area": r["area"], "type": r["ptype"], "title": r["title"],
+                    "price_bdt": int(r["price"]) if r.get("price") else "", "size_sqft": int(r["size_sqft"]) if r.get("size_sqft") else "",
+                    "price_per_sqft": round(r["price"] / r["size_sqft"]) if r.get("price") and r.get("size_sqft") else "",
+                    "gross_yield_pct": p["gross"] or "", "phone": r.get("phone") or "", "site": label, "known_seller": "yes" if known else "",
+                    "url": r["url"], "snippet": r.get("snippet", ""), "query": q, "fingerprints": "|".join(fps),
+                    "via": websearch.via_host(h.get("via", "")) if "google.com/goto" in r["url"] else "",
+                    "via_url": websearch.via_url(h.get("via", "")) if "google.com/goto" in r["url"] else ""})
+        from .mailer import post_link  # a link that keeps working: Google's goto links expire after the search session
+        new[-1]["link"] = post_link(new[-1])[0]
+        return True
+
+    def take(spec: dict, page: int = 1, got: tuple[int, list[dict]] | None = None) -> int:
         code, hits = got or query(spec, page)
         kept = 0
         for h in hits if code == 200 else []:
             r = websearch.to_listing(h, {"id": spec["label"], "engine_label": "Google", "portals_ok": True}, spec["q"], spec["area"])
             if not r or r["purpose"] != "sale":
                 continue
-            fps = fingerprints(r)
-            hs = [_h("u" + r["url"])] + [_h(fp) for fp in fps]
-            if r["url"] in seen_urls or any(fp in seen_fps for fp in fps) or any(x in seen_h for x in hs):
-                dups += 1
-                continue
-            seller = _h("k:" + r["phone"]) if r.get("phone") else ""
-            known = bool(seller) and seller in seen_h  # this number sent us a listing on an earlier day: same seller, not a stranger
-            seen_urls.add(r["url"])
-            seen_fps.update(fps)
-            seen_h.update(hs)
-            # the memory now lives privately in Drive; it holds only short one-way hashes, never a phone number itself
-            seen_keep.update({_h(f): day.isoformat() for f in ([] if "google.com/goto" in r["url"] else ["u" + r["url"]]) + [fp for fp in fps if not fp.startswith("p:")]})
-            if seller:
-                seen_keep[seller] = day.isoformat()
-            p = roi.project(r, roi.DEFAULTS, {})
-            new.append({"date": day.isoformat(), "area": r["area"], "type": r["ptype"], "title": r["title"],
-                        "price_bdt": int(r["price"]) if r.get("price") else "", "size_sqft": int(r["size_sqft"]) if r.get("size_sqft") else "",
-                        "price_per_sqft": round(r["price"] / r["size_sqft"]) if r.get("price") and r.get("size_sqft") else "",
-                        "gross_yield_pct": p["gross"] or "", "phone": r.get("phone") or "", "site": spec["label"], "known_seller": "yes" if known else "",
-                        "url": r["url"], "snippet": r.get("snippet", ""), "query": spec["q"], "fingerprints": "|".join(fps),
-                        "via": websearch.via_host(h.get("via", "")) if "google.com/goto" in r["url"] else "",
-                        "via_url": websearch.via_url(h.get("via", "")) if "google.com/goto" in r["url"] else ""})
-            from .mailer import post_link  # a link that keeps working: Google's goto links expire after the search session
-            new[-1]["link"] = post_link(new[-1])[0]
-            kept += 1
+            kept += keep(r, spec["label"], spec["q"], h)
         log.append((spec["label"] + (f" (page {page})" if page > 1 else ""), spec["q"], code, len(hits), kept))
         return len(hits) if code == 200 else -1
 
     # the daily searches go out 8 at a time (Serper allows parallel requests); results are then read in plan order
     from concurrent.futures import ThreadPoolExecutor
-    specs = plan(day, extra, active)
+    specs = plan(day, extra, active) if key else []
     with ThreadPoolExecutor(8) as ex:
         results = list(ex.map(query, specs))
     for spec, got in zip(specs, results):
@@ -219,7 +226,7 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
     budget, done, ended = balance if balance is not None else CONF["balance"]["max_searches"], 0, set()
     # the playbook puts the families that found the most new leads with phones first; benched families get only the
     # explore share of the budget, so one that improves can come back
-    bal = list(balance_plan(day, active))
+    bal = list(balance_plan(day, active)) if key else []
     rank = {lab: i for i, lab in enumerate(learn.order([s_["label"] for s_, _ in bal], pb))}
     grp, g, last = [], 0, None  # keep the round/page order; reorder families only inside each group
     for sp in bal:
@@ -268,6 +275,23 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
         if n < 8:
             ended.add(spec["q"])
         weak[spec["label"]] = weak.get(spec["label"], 0) + 1 if n > 0 and (len(new) - before) < 0.2 * n else 0
+    # MRA's own site reader: the listing sites themselves, free and with no search credit to run out (28 Dec 2026)
+    from . import direct as site_reader
+    direct_report: dict = {}
+    direct_rows: list[tuple[str, dict]] = []
+    if direct:
+        rows, direct_report = site_reader.read(direct)
+        direct_rows += [("Site reader: " + site_reader.scrape.SOURCES.get(r["source"], {}).get("name", r["source"]), r) for r in rows]
+    for path in merge or []:  # a file ZeroBrain's laptop run saved (Bikroy and the rest, read from his own connection)
+        rows = site_reader.load(path)
+        direct_rows += [("Site reader (laptop): " + site_reader.scrape.SOURCES.get(r.get("source", ""), {}).get("name", r.get("source", "")), r) for r in rows]
+        direct_report["laptop file"] = {"found": len(rows)}
+    kept_direct: dict[str, int] = {}
+    for label, r in direct_rows:
+        if keep(site_reader.as_listing(r), label, "site reader"):
+            kept_direct[label] = kept_direct.get(label, 0) + 1
+    if direct_rows:
+        log.append(("Site reader", "site reader", 200, len(direct_rows), sum(kept_direct.values())))
     outdir = Path(out)
     outdir.mkdir(parents=True, exist_ok=True)
     paths = {"leads": outdir / f"leads-{day}.csv", "master": outdir / "master.csv", "digest": outdir / f"digest-{day}.md",
@@ -294,7 +318,9 @@ def run(master: str | None, out: str = "out", extra: int | None = None, day: dt.
         "by_site": by_site, "memory_used": bool(seen), "contact_pages": cstats["pages_read"], "phone_searches": phone_searches, "contact_phones": cstats["phones_found"],
         "facebook": fb(), "other": len(new) - fb(), "balance_searches": done, "balanced": len(new) - fb() >= fb(),
         "zero_result_searches": [q for _, q, code, n, _ in log[:daily_log] if code == 200 and n == 0],  # balance pages often end empty by design
-        "errored_searches": [q for _, q, code, _, _ in log if code != 200]}, ensure_ascii=False), encoding="utf-8")
+        "errored_searches": [q for _, q, code, _, _ in log if code != 200],
+        "search_engines": websearch.search_report(),
+        "site_reader": {"sites": direct_report, "new_by_site": kept_direct}}, ensure_ascii=False), encoding="utf-8")
     lessons = []
     if playbook:
         lessons = learn.update(pb, log, new, str(day), cost)
