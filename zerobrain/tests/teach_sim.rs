@@ -169,3 +169,48 @@ async fn the_one_off_catch_up_asks_from_that_day_once_and_never_again_after_a_go
     t2.run(true, &e2.daemon.limits()).await.unwrap();
     assert_eq!(qs(&hits).last().unwrap(), "/edge/learn/queue", "the next run is an ordinary one");
 }
+
+/// A fake `opencode run` for the free teacher (CODE_ENGINE=claude-for-self sends the teacher to OpenCode): it gets
+/// no stdin, so a good one reads queue.json from its folder (as the prompt tells it) and echoes the code.
+fn fake_opencode(dir: &std::path::Path, name: &str, reads: bool) -> String {
+    let p = dir.join(name);
+    let script = format!(
+        "#!/usr/bin/env python3\nimport sys, json, os, stat\nd = os.path.dirname(os.path.abspath(__file__))\nopen(os.path.join(d, '{name}.args'), 'w').write(json.dumps(sys.argv[1:]))\nnonce = ''\nif {reads}:\n    q = os.path.join(os.getcwd(), 'queue.json')\n    open(os.path.join(d, '{name}.mode'), 'w').write(oct(stat.S_IMODE(os.stat(q).st_mode)))\n    nonce = json.load(open(q))['nonce']\nans = {{'summary': '1 correction about stamp duty', 'nonce': nonce, 'lessons': [{{'topic':'dhaka time','rule':'Give times in Dhaka time.','example_q':'What time is it?','example_a':'It is 9 PM in Dhaka.','test':{{'q':'What time is it?','must':['Dhaka']}}}}], 'reviewed': [5]}}\nif not nonce:\n    ans = {{'summary': 'I had no queue, so I reviewed nothing.', 'lessons': [], 'reviewed': []}}\nprint(json.dumps({{'type':'text','part':{{'text': json.dumps(ans)}}}}))\nprint(json.dumps({{'type':'step_finish','part':{{'tokens':{{'input':1,'output':1}}}}}}))\n",
+        reads = if reads { "True" } else { "False" }
+    );
+    std::fs::write(&p, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.display().to_string()
+}
+
+#[tokio::test]
+async fn under_claude_for_self_the_free_teacher_reads_queue_json_and_must_echo_the_code_too() {
+    let bins = tempfile::tempdir().unwrap();
+    let claude = fake_claude(bins.path(), "unused-claude", true);
+    let good = fake_opencode(bins.path(), "good-opencode", true);
+    let (url, hits) = worker(r#"["dhaka-time"]"#).await;
+    let e = env_for(&url, &claude, &[("CODE_ENGINE", "claude-for-self"), ("OPENCODE_BIN", &good)]);
+    let t = teacher(&e);
+    let msg = t.run(true, &e.daemon.limits()).await.unwrap().unwrap();
+    assert!(msg.contains("wrote 1 lesson"), "{msg}");
+    assert!(!bins.path().join("unused-claude.stdin").exists(), "the teacher never ran Claude Code under claude-for-self");
+    let args = std::fs::read_to_string(bins.path().join("good-opencode.args")).unwrap();
+    assert!(args.contains("read queue.json in this folder"), "the prompt points it at the file: {args}");
+    assert_eq!(std::fs::read_to_string(bins.path().join("good-opencode.mode")).unwrap(), "0o640");
+    let imports: Vec<Hit> = hits.lock().unwrap().iter().filter(|h| h.path == "/edge/learn/import").cloned().collect();
+    assert_eq!(imports.len(), 1);
+    let b: serde_json::Value = serde_json::from_str(&imports[0].body).unwrap();
+    assert_eq!(b["nonce_ok"], true);
+    assert_eq!(b["reviewed"], serde_json::json!([5]));
+
+    // one that never opened the file has no code to echo: nothing is imported, he is told plainly
+    let bad = fake_opencode(bins.path(), "lazy-opencode", false);
+    let (url2, hits2) = worker("[]").await;
+    let e2 = env_for(&url2, &claude, &[("CODE_ENGINE", "claude-for-self"), ("OPENCODE_BIN", &bad)]);
+    let t2 = teacher(&e2);
+    let before = t2.state().syllabus_next;
+    assert_eq!(t2.run(false, &e2.daemon.limits()).await.unwrap().unwrap(), zerobrain::teach::NOT_READ);
+    assert!(hits2.lock().unwrap().iter().all(|h| h.path != "/edge/learn/import"));
+    assert_eq!(t2.state().syllabus_next, before);
+}
