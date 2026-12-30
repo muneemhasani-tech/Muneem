@@ -346,15 +346,19 @@ describe("the tools through the Worker (Telegram and engines stubbed)", () => {
     });
     const env: any = { DB, TELEGRAM_BOT_TOKEN: "t", TELEGRAM_USER_ID: "42", WEBHOOK_SECRET: "s", EDGE_KEY: "k", TELEGRAM_API_BASE: "https://tg.example", LLM_API_KEY: "dummy" };
     let id = 1;
-    const say = async (text: string, extra: object = {}) => {
+    const post = async (update: object, extra: object = {}) => {
       const waits: Promise<unknown>[] = [];
-      await worker.fetch(new Request("https://zb.example.workers.dev/tg/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "s", "content-type": "application/json" }, body: JSON.stringify({ update_id: id++, message: { message_id: 100 + id, from: { id: 42 }, chat: { id: 42, type: "private" }, date: 1, text } }) }) as any, { ...env, ...extra }, { waitUntil: (p: Promise<unknown>) => waits.push(p), passThroughOnException() {} } as any);
+      await worker.fetch(new Request("https://zb.example.workers.dev/tg/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "s", "content-type": "application/json" }, body: JSON.stringify({ update_id: id++, ...update }) }) as any, { ...env, ...extra }, { waitUntil: (p: Promise<unknown>) => waits.push(p), passThroughOnException() {} } as any);
       await Promise.all(waits);
     };
+    const chat = { id: 42, type: "private" };
+    const say = (text: string, extra: object = {}, reply?: string) =>
+      post({ message: { message_id: 100 + id, from: { id: 42 }, chat, date: 1, text, ...(reply ? { reply_to_message: { message_id: 9, from: { id: 1, is_bot: true }, text: reply } } : {}) } }, extra);
+    const press = (data: string) => post({ callback_query: { id: `cq${id}`, from: { id: 42 }, message: { message_id: 5, chat }, data } });
     await say("/menu");
     tg.length = 0;
     const sent = () => tg.filter((c) => c.method === "sendMessage" || c.method === "editMessageText");
-    return { say, sent, llm };
+    return { say, press, sent, llm, tg };
   }
 
   it("/hooks answers with the hooks and the next-tool buttons", async () => {
@@ -364,6 +368,40 @@ describe("the tools through the Worker (Telegram and engines stubbed)", () => {
     expect(last.text).toMatch(/Hooks for/);
     expect(JSON.stringify(last.reply_markup)).toContain("p:script");
     expect(h.llm.length).toBe(1);
+  });
+  it("every chip under Write and check: tap, reply to its prompt, get the tool's answer with the draft kept byte-exact", async () => {
+    const { JOBS } = await import("../src/tapmap");
+    const { PROMPTS } = await import("../src/buttons");
+    // one engine answer carrying every tool's tags; the look and plain-words layers must not change a draft's words
+    const KEEP = ["Rates can change. Verify before you pay.", "#Dhaka_RealEstate", "[NEEDS REAL FIGURE]"];
+    // the repurpose blocks come first: their [LINKEDIN] is the one read (the first of a tag wins)
+    const all = [
+      "[NEW_HOOK]\nMechanism: warning\nSay: Never pay before this one check.\nText: ONE CHECK FIRST",
+      "[CAROUSEL]\nSlide 1: Read the sheet.\nSlide 2: Check the deed.\nSlide 3: Ask the office.\nSlide 4: Compare names.\nSlide 5: Save this before your visit.",
+      "[LINKEDIN]\nOne record decides\n1. Read the sheet.\nTerms vary. Rates can change. Verify before you pay.\nCheck your price free at mrarealestatebd.com",
+      "[WHATSAPP]\nBuying a flat? Price per sqft: [NEEDS REAL FIGURE]. Reply CHECK for the list. #Dhaka_RealEstate",
+      "[STORY]\nFrame 1: Deed or khatian?\nFrame 2: Check both.\nFrame 3: Save this.",
+      GOOD_HOOKS.replace("Visual: walk into frame", "Visual: [NEEDS REAL FIGURE]"), GOOD_SCRIPT, CTAS(), BRIEF(),
+      "[TOPIC]\nScore: 6\nWhy: a real cost\n[VISUAL]\nScore: 6\nWhy: a paper\n[NOVELTY]\nScore: 3\nWhy: ok\n[PRODUCTION]\nScore: 8\nWhy: desk",
+      "[TIGHT]\nRead the installment sheet first. Save this.",
+    ].join("\n\n");
+    const h = await harness(() => all);
+    const chips = JOBS.find((j) => j.id === "content")!.steps![0].chips;
+    expect(chips).toHaveLength(7);
+    const want: Record<string, RegExp> = { hooks: /Hooks for/, script: /HUMPS script/, score: /Score: \d+ of 100/, cta: /Calls to action/, blogbrief: /Blog brief/, repurpose: /versions above/, review: /Review/ };
+    for (let i = 0; i < chips.length; i++) {
+      const kind = chips[i][1].replace("/prompt ", "") as keyof typeof PROMPTS;
+      h.tg.length = 0;
+      await h.press(`t:s:content:${i}`);
+      const ask = h.sent().find((c) => c.body.reply_markup?.force_reply === true);
+      expect(ask?.body.text, kind).toBe(PROMPTS[kind].text);
+      h.tg.length = 0;
+      await h.say(PROMPTS[kind].placeholder, {}, ask!.body.text);
+      const texts = h.sent().map((c) => String(c.body.text ?? ""));
+      expect(texts.at(-1), kind).toMatch(want[kind]);
+      if (kind === "repurpose") for (const k of KEEP) expect(texts.join("\n"), k).toContain(k);
+      if (kind === "hooks") expect(texts.at(-1)).toContain("[NEEDS REAL FIGURE]");
+    }
   });
   it("/review answers from code with every engine down", async () => {
     const h = await harness(() => null);

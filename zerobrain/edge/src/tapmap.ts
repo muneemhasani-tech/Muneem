@@ -124,7 +124,8 @@ export const JOBS: Job[] = [
   { id: "design", label: "Make a picture post", does: "A static or carousel in MRA's design from your idea; you approve before it posts", where: "laptop", command: "/skill mra-visual-posts make auto", prompt: "design", next: ["library"] },
   { id: "library", label: "Picture library", does: "MRA's own photos and free photos the designs use: add, find, see", where: "laptop", command: "/skill mra-visual-posts library" },
   { id: "captions", label: "Write captions", does: "Captions for each platform in MRA's voice", where: "cloud", command: "/captions", prompt: "captions", next: ["content"] },
-  // MRA's writing tools (30 Dec 2026, mktg.ts): one button with a chip for each tool, because Social is full (16)
+  // MRA's writing tools (30 Dec 2026, mktg.ts): one button with a chip for each tool. Social is full (16), so it
+  // sits in Jobs beside the picture posts, and Write captions offers it under each answer
   {
     id: "content", label: "Write and check", does: "Hooks, a script, a score, a call to action, a blog plan, other versions, a caption check", where: "cloud", command: "{v}",
     steps: [{ key: "v", ask: "Which one? Each checks MRA's rules for you.", chips: [["Hooks", "/prompt hooks"], ["Script", "/prompt script"], ["Score it", "/prompt score"], ["Call to action", "/prompt cta"], ["Blog plan", "/prompt blogbrief"], ["Other versions", "/prompt repurpose"], ["Check a caption", "/prompt review"]] }],
@@ -141,7 +142,6 @@ export const JOBS: Job[] = [
   { id: "auto_replies", label: "Auto replies", does: "Keyword replies go out without your tap", where: "cloud", command: "/ig {ch} {ok}", steps: [{ key: "ch", ask: "Auto replies where?", chips: [["Instagram", "ig"], ["Facebook", "fb"], ["WhatsApp", "wa"]] }, { key: "ok", ask: "Keyword replies would go out by themselves, with exactly your words. AI drafts still wait for your tap. Sure?", chips: [["Yes, auto", "auto"], ["No, ask me first", "on"]] }] },
   { id: "ig", label: "Replies overview", does: "Each channel's replies, keywords and drafts", where: "cloud", command: "/ig", next: ["ig_leads"] },
   { id: "ig_leads", label: "Leads", does: "People who asked about a property", where: "cloud", command: "/ig leads" },
-  // Post ideas moved to Jobs on 30 Dec 2026 to make room for Write and check (it is a laptop job, like design)
   { id: "posts", label: "Post ideas", does: "Post drafts in your voice", where: "laptop", command: "write 3 posts" },
   // Video edits (/edit) left the menus on 29 Dec 2026: they need the Mac worker, which is not connected. /edit still
   // answers when typed; put the line back when the Mac connects.
@@ -182,8 +182,8 @@ export const JOBS: Job[] = [
 export const AREAS_HOME: Area[] = [
   { id: "day", symbol: "📅", label: "My day", intro: "Your day. Tap one.", groups: [{ title: "Calendar", jobs: ["today", "tomorrow", "week"] }, { title: "Reminders", jobs: ["reminders", "remind_new"] }, { title: "Brief", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
   { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "Money", jobs: ["cost", "emi", "invest", "yield", "rate", "fee"] }, { title: "Land", jobs: ["landcheck", "plot", "docs", "units"] }, { title: "Selling", jobs: ["listing", "visits", "place", "pins"] }] },
-  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "design", "library"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume", "landlook", "plotfind", "posts"] }] },
-  { id: "social", symbol: "📣", label: "Social", intro: "Social media. To post, just send me the video or photo. Or tap a platform.", groups: [{ title: "Posts", jobs: ["post_new", "captions", "queue"] }, { title: "Platforms", jobs: ["p_fb", "p_ig", "p_th", "p_yt", "p_tt", "p_wa", "p_all"] }, { title: "Replies", jobs: ["ig", "ig_leads", "auto_replies", "test_off"] }, { title: "More", jobs: ["content"] }] },
+  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "design", "library", "content"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume", "landlook", "plotfind"] }] },
+  { id: "social", symbol: "📣", label: "Social", intro: "Social media. To post, just send me the video or photo. Or tap a platform.", groups: [{ title: "Posts", jobs: ["post_new", "captions", "queue"] }, { title: "Platforms", jobs: ["p_fb", "p_ig", "p_th", "p_yt", "p_tt", "p_wa", "p_all"] }, { title: "Replies", jobs: ["ig", "ig_leads", "auto_replies", "test_off"] }, { title: "More", jobs: ["posts"] }] },
   { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "Hiring", jobs: ["hire", "hire_new", "hire_digest"] }] },
   { id: "memory", symbol: "🧠", label: "Memory", intro: "What I remember. Tap one.", groups: [{ title: "Notes", jobs: ["find", "memory", "remember", "forget", "ventures", "tidy"] }, { title: "Learning", jobs: ["good", "bad", "fix", "learn", "learn_undo", "eval"] }] },
   { id: "meetings", symbol: "🎙", label: "Meetings", intro: "Meetings. Tap one.", groups: [{ title: "Meetings", jobs: ["meetings", "notes_how", "recording"] }] },

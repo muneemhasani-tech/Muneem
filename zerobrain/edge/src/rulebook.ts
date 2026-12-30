@@ -111,7 +111,8 @@ const TAX_WORDS = /\b(tax|taxes|stamp duty|duty|registration fee|registration|mu
 const NEG_DEV = /\b(scam\w*|cheat\w*|fraud\w*|liars?|lie|lies|lying|greedy|rip\w*|hidden|hide|hides|tricks?|tricked|overcharg\w*|inflat\w*|mark ?ups?|crooks?|dishonest|shady|traps?|loot\w*|con)\b/i;
 const DEV = /\b(developers?|builders?|real estate compan(y|ies)|housing compan(y|ies))\b/i;
 const PROMISE = /\b(guarantee\w*|assured (returns?|profits?)|risk[- ]free|safe investment|sure profit|(will|always|going to|set to) (double|triple|rise|go up|increase|grow|appreciate|skyrocket)|prices? (will|are going to|are set to) \w+|can'?t lose)\b/i;
-const RENTAL = /\b(for rent|to[- ]let|rentals?|renting out|rent out|tenants? wanted)\b/i;
+// an offer to rent, not a word about rent ("rental income" on a flat he sells is fine)
+const RENTAL = /\b(for rent|to[- ]let|for lease|rentals? available|we rent|renting out|rent out|tenants? wanted)\b/i;
 const RENTAL_OK = /\b(luxury|full building|building lease|whole building)\b/i;
 const EMOJI = /\p{Extended_Pictographic}/u;
 

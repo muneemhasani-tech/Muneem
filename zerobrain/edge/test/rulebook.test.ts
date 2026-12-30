@@ -69,6 +69,8 @@ describe("rulebook: each hard rule", () => {
     expect(has("Flats for rent in Mirpur.", "rentals")).toBe(true);
     expect(has("Luxury rentals in Gulshan.", "rentals")).toBe(false);
     expect(has("Full building lease in Banani.", "rentals")).toBe(false);
+    expect(has("Rental income on a Gulshan flat: what it earns a year.", "rentals")).toBe(false); // a word about rent, not an offer
+    expect(has("Flat to let in Uttara.", "rentals")).toBe(true);
   });
   it("no raw link on Instagram or TikTok; fine on Facebook", () => {
     expect(has("Check your price at mrarealestatebd.com", "raw_url", { platform: "instagram", kind: "caption" })).toBe(true);
