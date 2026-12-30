@@ -261,7 +261,7 @@ export async function schedSchema(DB: D1Database) {
   ]);
   // Guardrail columns (added 24 Dec 2026): a post goes out only after his ✅ Approve tap sets approved_at.
   // test INTEGER (25 Dec 2026): set at his Approve tap while /queue test is on; such a post never goes public.
-  for (const col of ["approved_at INTEGER", "nudged INTEGER NOT NULL DEFAULT 0", "test INTEGER NOT NULL DEFAULT 0"]) {
+  for (const col of ["approved_at INTEGER", "nudged INTEGER NOT NULL DEFAULT 0", "test INTEGER NOT NULL DEFAULT 0", "ig_trial TEXT"]) {
     try {
       await DB.prepare(`ALTER TABLE sched_posts ADD COLUMN ${col}`).run();
     } catch {
@@ -286,6 +286,8 @@ interface Post {
   nudged: number;
   /** 1 when he approved it in test mode: nothing of it may become public, even on a retry. */
   test?: number;
+  /** Instagram trial reel (30 Dec 2026): Meta's graduation_strategy, MANUAL or SS_PERFORMANCE; null = a normal reel */
+  ig_trial?: string | null;
 }
 interface MediaRow {
   id: number;
@@ -376,8 +378,26 @@ const TEST_KEY = "post_test_mode";
 export async function testModeOn(DB: D1Database): Promise<boolean> {
   return (await kvGet(DB, TEST_KEY)) === "1";
 }
+/** A post he asked for as private (30 Dec 2026: "Post on private"): stamped test = 2 when its card is made, so it
+ *  is as private as a test post everywhere and his Approve tap keeps it that way, test mode on or off. */
+export const PRIVATE_STAMP = 2;
+export const PRIVATE_LINE = "🔒 Private post: nothing of it goes public. YouTube private, TikTok a draft in your inbox, Facebook unpublished. Instagram and Threads have no private posts, so they are not published.";
+export type IgTrial = "MANUAL" | "SS_PERFORMANCE";
+export interface PostOpts {
+  private?: boolean;
+  /** an Instagram trial reel: shown to non-followers first (video posts only) */
+  igTrial?: IgTrial | null;
+}
+/** The card line for a trial reel, so his Approve tap covers it. */
+export const trialLine = (t: string | null | undefined) =>
+  t === "SS_PERFORMANCE"
+    ? "Instagram: a trial reel, shown to non-followers first. Instagram shares it with your followers by itself if it does well."
+    : t === "MANUAL"
+      ? "Instagram: a trial reel, shown to non-followers first. You share it with your followers yourself in Instagram if you like how it does."
+      : "";
 export const TEST_LINE = "🧪 Test mode is on: when you approve, nothing goes public. Facebook stays unpublished, Instagram and Threads stop just before publishing, YouTube is private and TikTok is a draft.";
 async function testLine(DB: D1Database, p?: Post): Promise<string> {
+  if (p?.test === PRIVATE_STAMP) return `\n${PRIVATE_LINE}`;
   if (p?.test) return "\n🧪 This is a test post: nothing of it goes public.";
   return p?.approved_at == null && (await testModeOn(DB)) ? `\n${TEST_LINE}` : "";
 }
@@ -400,6 +420,7 @@ function postText(p: Post, media: MediaRow[], off: number, env: SchedEnv = {}): 
     `🗓 #${p.id} ${exactWhen(p.due_at, off)} (your time) on ${plats.map((x) => NAMES[x]).join(", ")}. ${what}.`,
     manual.length ? `${manual.map((x) => NAMES[x]).join(" and ")}: I send you the caption to post yourself at that time.` : "",
     tt,
+    plats.includes("instagram") && kind === "video" ? trialLine(p.ig_trial) : "",
     "Text, exactly as it will go:",
     p.caption || "(no caption)",
   ]
@@ -413,7 +434,7 @@ async function ytLine(DB: D1Database, p: Post): Promise<string> {
 }
 
 /** `more`: the other photos of an album he sent before tapping (the posting buttons); they join this post. */
-export async function scheduleCommand(d: SchedDeps, arg: string, update: any, edited = false, more: any[] = []): Promise<Out> {
+export async function scheduleCommand(d: SchedDeps, arg: string, update: any, edited = false, more: any[] = [], opts: PostOpts = {}): Promise<Out> {
   await schedSchema(d.DB);
   if (edited) return { text: "Edits don't change the queue. Use /queue to move or delete a post, then schedule it again." };
   const p = parseSchedule(arg, d.now(), d.off);
@@ -443,7 +464,9 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
     }
   }
   const group = update?.message?.media_group_id ? String(update.message.media_group_id) : null;
-  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, ?, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now()).first<Post>();
+  // a trial reel is for one video on Instagram only; anything else is a normal post
+  const trial = opts.igTrial && media.length === 1 && media[0].kind === "video" && p.platforms.includes("instagram") ? opts.igTrial : null;
+  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state, test, ig_trial) VALUES (?, ?, ?, ?, ?, 'review', ?, ?) RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, group, d.now(), opts.private ? PRIVATE_STAMP : 0, trial).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, ?, ?, ?, ?)").bind(row!.id, m.url ?? null, m.r2_key ?? null, m.kind, m.mime).run();
   const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await ytLine(d.DB, row!)}${await testLine(d.DB, row!)}${group ? "\nMore photos from this album are added to it." : ""}${skipped}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
@@ -451,7 +474,7 @@ export async function scheduleCommand(d: SchedDeps, arg: string, update: any, ed
 
 /** A post whose photos are already in the media store (designs the laptop made, 28 Dec 2026): the same checks and
  *  the same review card as /schedule, so nothing goes out before his ✅ Approve tap. `keys` are store keys, in order. */
-export async function scheduleStored(d: SchedDeps, arg: string, keys: string[]): Promise<Out> {
+export async function scheduleStored(d: SchedDeps, arg: string, keys: string[], opts: PostOpts = {}): Promise<Out> {
   await schedSchema(d.DB);
   const p = parseSchedule(arg, d.now(), d.off);
   if ("error" in p) return { text: p.error };
@@ -463,7 +486,7 @@ export async function scheduleStored(d: SchedDeps, arg: string, keys: string[]):
   if (p.due < d.now() - MIN) errs.push("That time has already passed.");
   for (const k of keys) if (d.env.MEDIA && !(await d.env.MEDIA.get(`sched/${k}`))) errs.push("A design is no longer stored (they are kept 14 days). Make it again.");
   if (errs.length) return { text: `Not queued:\n${[...new Set(errs)].join("\n")}` };
-  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state) VALUES (?, ?, ?, NULL, ?, 'review') RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, d.now()).first<Post>();
+  const row = await d.DB.prepare("INSERT INTO sched_posts (due_at, platforms, caption, media_group, created_at, state, test) VALUES (?, ?, ?, NULL, ?, 'review', ?) RETURNING *").bind(Math.max(p.due, d.now()), p.platforms.join(","), p.caption, d.now(), opts.private ? PRIVATE_STAMP : 0).first<Post>();
   for (const m of media) await d.DB.prepare("INSERT INTO sched_media (post_id, url, r2_key, kind, mime) VALUES (?, NULL, ?, ?, ?)").bind(row!.id, m.r2_key, m.kind, m.mime).run();
   const text = `${postText(row!, await mediaOfPost(d.DB, row!.id), d.off, d.env)}${await testLine(d.DB, row!)}\n\n${NEEDS_OK}`;
   return { text, markup: reviewButtons(row!.id) };
@@ -529,7 +552,7 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
     await setPaused(d.DB, false);
     return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting." };
   }
-  const m = arg.trim().match(/^(now|move|del|delete|cancel|retry|ok|approve|yes)?\s*#?(\d+)?\s*([\s\S]*)$/i);
+  const m = arg.trim().match(/^(now|move|del|delete|cancel|retry|reel|ok|approve|yes)?\s*#?(\d+)?\s*([\s\S]*)$/i);
   const op = (m?.[1] ?? "").toLowerCase();
   const id = m?.[2] ? Number(m[2]) : null;
   const rest = (m?.[3] ?? "").trim();
@@ -548,11 +571,12 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
       if (post.state !== "review") return { text: post.state === "queued" ? `Post #${id} is already approved.` : `Post #${id} can't be approved now (it is ${post.state}).` };
       const late = post.due_at < d.now();
       const test = (await testModeOn(d.DB)) ? 1 : 0;
-      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?), test = ? WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), test, id).first<Post>();
+      // a post made private keeps its stamp (MAX): turning test mode off never makes it public
+      const r = await d.DB.prepare("UPDATE sched_posts SET state = 'queued', approved_at = ?, due_at = MAX(due_at, ?), test = MAX(COALESCE(test, 0), ?) WHERE id = ? AND state = 'review' RETURNING *").bind(d.now(), d.now(), test, id).first<Post>();
       if (!r) return { text: `Post #${id} can't be approved now.` };
       const when = late ? "within a minute (its time had passed)" : `${exactWhen(r.due_at, d.off)} (your time)`;
       const stop = (await paused(d.DB)) ? "\n⏸ Everything is paused, so it waits until you tap Start again (Social > All platforms)." : "";
-      const t = test ? "\n🧪 As a test: nothing goes public (Facebook unpublished, Instagram and Threads stop before publishing, YouTube private, TikTok a draft)." : "";
+      const t = r.test === PRIVATE_STAMP ? `\n${PRIVATE_LINE}` : r.test ? "\n🧪 As a test: nothing goes public (Facebook unpublished, Instagram and Threads stop before publishing, YouTube private, TikTok a draft)." : "";
       return { text: `✅ Approved. Post #${id} goes out ${when} on ${platformsOf(r).map((x) => NAMES[x]).join(", ")}.${t}${stop}`, markup: queueButtons(id) };
     }
     case "now": {
@@ -578,6 +602,15 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
     case "cancel": {
       const r = await d.DB.prepare("UPDATE sched_posts SET state = 'cancelled', done_at = ? WHERE id = ? AND state IN ('queued','review') RETURNING id").bind(d.now(), id).first();
       return { text: r ? `🗑 Post #${id} deleted. Nothing was published.` : `Post #${id} can't be deleted now (it is ${post.state}).` };
+    }
+    case "reel": {
+      // Instagram refused the trial reel and asked him: his tap posts it on Instagram as a normal reel instead
+      if (post.approved_at == null) return { text: `Post #${id} needs your OK first. Tap ✅ Approve.`, markup: reviewButtons(id) };
+      if (!post.ig_trial) return { text: `Post #${id} is not a trial reel.` };
+      const r = await d.DB.prepare("UPDATE sched_results SET step = 'start', attempts = 0, next_at = NULL, err = NULL, container_id = NULL, children = NULL WHERE post_id = ? AND platform = 'instagram' AND step IN ('failed','unsure') RETURNING platform").bind(id).first();
+      if (!r) return { text: `Instagram has nothing to try again on post #${id}.` };
+      await d.DB.prepare("UPDATE sched_posts SET ig_trial = NULL, state = 'publishing', reported = 0 WHERE id = ?").bind(id).run();
+      return { text: `🔁 Posting #${id} on Instagram as a normal reel within a minute.` };
     }
     case "retry": {
       if (post.approved_at == null) return { text: `Post #${id} was never approved, so there is nothing to retry.` };
@@ -682,7 +715,10 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
       if (withVideo) return { ...r, step: "kids", children: kids.join(","), attempts: 0, next_at: now + MIN, err: null };
       return igCarousel(c, r, kids, post, now);
     }
-    const res = await post(`/${ig}/media`, c.kind === "video" ? { media_type: "REELS", video_url: c.media[0].public, caption } : { image_url: c.media[0].public, caption });
+    // a trial reel (Meta's trial_params, Content Publishing docs, checked 30 Dec 2026): non-followers see it first
+    const trial = c.kind === "video" && (c.post.ig_trial === "MANUAL" || c.post.ig_trial === "SS_PERFORMANCE") ? c.post.ig_trial : null;
+    const res = await post(`/${ig}/media`, c.kind === "video" ? { media_type: "REELS", video_url: c.media[0].public, caption, ...(trial ? { trial_params: { graduation_strategy: trial } } : {}) } : { image_url: c.media[0].public, caption });
+    if (!res.ok && trial && res.err!.kind === "client") return trialRefused(c, r, res.err!.message);
     if (!res.ok) return onError(r, res, now, true, IG_TOKEN_HELP);
     return { ...r, step: "wait", container_id: String(res.data.id), attempts: 0, next_at: now + MIN, err: null };
   }
@@ -703,6 +739,7 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     if (!s.ok) return onError(r, s, now, true, IG_TOKEN_HELP);
     const code = String(s.data?.status_code ?? "");
     if (code === "PUBLISHED") return { ...r, step: "done", err: null, permalink: r.permalink }; // it went out on the try whose answer was lost
+    if ((code === "ERROR" || code === "EXPIRED") && c.post.ig_trial && c.kind === "video") return trialRefused(c, r, `${code}${s.data?.status ? `: ${s.data.status}` : ""}`);
     if (code === "ERROR" || code === "EXPIRED") return { ...r, step: "failed", err: `Instagram could not use the media (${code}${s.data?.status ? `: ${s.data.status}` : ""}). Check the link works and that photos are JPEG.` };
     if (code !== "FINISHED") return waitMore(r, now, c.kind === "video" || c.media.some((m) => m.kind === "video") ? 10 : 5);
     if (c.test) return { ...r, step: "done", ext_id: null, permalink: TEST_DONE.instagram, err: null };
@@ -710,6 +747,7 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     if (!pub.ok) {
       // an unclear answer is checked on the container next tick, never published blind
       if (pub.err!.kind === "transient") return { ...r, step: "verify", next_at: now + MIN, err: "checking whether it went out" };
+      if (pub.err!.kind === "client" && c.post.ig_trial && c.kind === "video") return trialRefused(c, r, pub.err!.message);
       return onError(r, pub, now, true, IG_TOKEN_HELP);
     }
     const id = String(pub.data.id);
@@ -717,6 +755,13 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     return { ...r, step: "done", ext_id: id, permalink: link?.ok ? (link.data?.permalink ?? null) : null, err: null };
   }
   return r;
+}
+/** Meta refused the trial reel (the account may not have trial reels): nothing went out on Instagram, and a normal
+ *  reel is never posted without asking him. His tap on the button (/queue reel <id>) posts it the usual way. */
+async function trialRefused(c: Ctx, r: Res, why: string): Promise<Res> {
+  const w = why.slice(0, 160);
+  await c.d.send(`Instagram refused the trial reel for post #${c.post.id} (${w}). Nothing went out on Instagram. Post it there as a normal reel instead?`, kb([[cmdBtn("📣 Post as a normal reel", `/queue reel ${c.post.id}`)]]));
+  return { ...r, step: "failed", err: `Instagram refused the trial reel (${w}). Nothing went out on Instagram. Tap "Post as a normal reel" to post it the usual way.` };
 }
 async function igCarousel(c: Ctx, r: Res, kids: string[], post: (path: string, body: unknown) => Promise<GraphRes>, now: number): Promise<Res> {
   if (!c.budget.left) return { ...r, step: "kids", children: kids.join(","), next_at: now };

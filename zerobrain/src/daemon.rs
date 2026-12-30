@@ -465,6 +465,11 @@ impl Daemon {
         if let Some(name) = hit {
             return self.run_skill_and_reply(&name, text, true).await;
         }
+        // "post the video on all channels" (30 Dec 2026): the laptop never has the video; the cloud's post buttons
+        // do. A fixed answer, before any Claude task or model call, and never "nothing is connected".
+        if triage::post_reply_on() && triage::is_media_post_ask(text) {
+            return self.reply(triage::POST_FROM_CLOUD).await;
+        }
         // Free rules first (commands, /code, small talk, obvious code work). Everything else goes straight to the
         // agent, which answers or hands over in the same model call: no separate triage call.
         match triage::rules(text) {
