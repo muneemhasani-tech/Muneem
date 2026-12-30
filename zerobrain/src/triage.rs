@@ -68,6 +68,52 @@ pub fn strip_code_prefix(text: &str) -> Option<String> {
     Some(rest.trim().to_string())
 }
 
+/// The laptop's answer when he asks it to post a video or photo (30 Dec 2026). The laptop never has the media: a
+/// video he sends opens the post buttons in the cloud Worker. The laptop used to make a Claude task of it, which
+/// failed and wrongly said no posting channel was connected. Never claim nothing is connected.
+pub const POST_FROM_CLOUD: &str = "Videos are posted from the cloud. Tap the channels on the video message, then Next, or resend the video.";
+
+/// Switch: POST_FROM_CLOUD_REPLY=off sends these messages on as before (default on).
+pub fn post_reply_on() -> bool {
+    std::env::var("POST_FROM_CLOUD_REPLY").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off"))
+}
+
+/// "send" and "share" are left out: "send the deed photo to the lawyer" is not posting.
+const POST_VERBS: &[&str] = &["post", "posting", "publish", "publishing", "upload", "uploading", "finish", "finished", "complete"];
+const MEDIA_WORDS: &[&str] = &["photo", "photos", "picture", "pictures", "pic", "pics", "clip", "clips", "reel", "reels"];
+const CHANNEL_WORDS: &[&str] = &["channel", "channels", "platform", "platforms", "socials", "everywhere", "youtube", "tiktok", "facebook", "instagram", "threads", "fb", "ig", "yt"];
+/// Other jobs that mention a video or a post (drawing, editing, writing): they go on as before.
+const OTHER_JOBS: &[&str] = &["make", "create", "design", "draw", "carousel", "static", "edit", "cut", "trim", "write", "script", "caption", "captions", "remind", "reminder"];
+const QUESTION_STARTS: &[&str] = &["what", "how", "why", "when", "which", "who", "whose", "where", "is", "are", "was", "were", "do", "does", "did", "should"];
+
+/// He asks the laptop to post a video or photo ("/code post the videoin all the connected channels", "Here is the
+/// video", "post it on private"). Free and deterministic: checked before any Claude task or model call.
+pub fn is_media_post_ask(text: &str) -> bool {
+    let t = text.trim();
+    let t = t.strip_prefix('\u{1F3A4}').unwrap_or(t).trim(); // a voice note's transcript starts with the microphone
+    let body = strip_code_prefix(t).unwrap_or_else(|| t.to_string());
+    if body.is_empty() || body.starts_with('/') || body.chars().count() > 300 {
+        return false;
+    }
+    let l = body.to_lowercase();
+    let words: Vec<&str> = l.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    let has = |list: &[&str]| words.iter().any(|w| list.contains(w));
+    if words.is_empty() || has(OTHER_JOBS) {
+        return false;
+    }
+    let asks = l.starts_with("can you") || l.starts_with("could you") || l.starts_with("please");
+    if !asks && (l.trim_end().ends_with('?') || QUESTION_STARTS.contains(&words[0])) {
+        return false;
+    }
+    // "video" as a substring too: he typed "videoin"
+    let media = l.contains("video") || has(MEDIA_WORDS);
+    let verb = has(POST_VERBS);
+    let posting = words.iter().any(|w| ["post", "publish", "upload", "share"].contains(w));
+    let here = ["here is the", "here's the", "heres the", "this is the", "here is my", "here's my"].iter().any(|p| l.contains(p)) && media;
+    let private = words.iter().any(|w| ["private", "privately", "unlisted"].contains(w));
+    (media && verb) || here || (posting && (has(CHANNEL_WORDS) || private))
+}
+
 const SMALL_TALK: &[&str] = &[
     "hi", "hello", "hey", "hiya", "yo", "salam", "salaam", "assalamualaikum", "assalamu alaikum", "good morning",
     "good afternoon", "good evening", "good night", "thanks", "thank you", "thx", "ok", "okay", "cool", "nice",
@@ -151,6 +197,43 @@ mod tests {
         for t in ["make a plan for the REHAB fair week", "write a reel script for the Gulshan flat", "summarise my notes on Aqualight buyers", "our commitment to buyers this quarter", "draft an email to the buyer", "edit this caption to be shorter"] {
             assert!(!is_code_change(t), "{t:?}");
         }
+    }
+
+    #[test]
+    fn asks_to_post_a_video_get_the_cloud_answer_without_a_task() {
+        // the messages of 30 Dec 2026 that reached the laptop (it never had the video)
+        for t in [
+            "/code post the videoin all the connected channels",
+            "Post on private",
+            "This is the video file finish the task handed before",
+            "Here is the video",
+            "post the video on youtube and tiktok",
+            "Can you upload the video?",
+            "please post it on all channels",
+            "\u{1F3A4} Post the video on Facebook.",
+            "share this photo on instagram",
+        ] {
+            assert!(is_media_post_ask(t), "{t:?}");
+        }
+        for t in [
+            "Finish this task", // nothing says posting: the task prompt covers it (agent.rs, executor.rs)
+            "/code fix the parser",
+            "what did we post yesterday?",
+            "how many videos went out this week",
+            "make a carousel on stamp duty and post it",
+            "write a reel script for the Gulshan flat",
+            "edit the video, cut the first 3 seconds",
+            "today's posts",
+            "give me posts for mra",
+            "remind me at 5 to post the deed photo to the lawyer",
+            "send the deed photo to the lawyer",
+            "share the video with the buyer",
+            "",
+        ] {
+            assert!(!is_media_post_ask(t), "{t:?}");
+        }
+        assert!(POST_FROM_CLOUD.contains("Tap the channels on the video message, then Next, or resend the video."));
+        assert!(!POST_FROM_CLOUD.to_lowercase().contains("not connected"));
     }
 
     #[test]
