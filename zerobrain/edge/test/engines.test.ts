@@ -630,3 +630,57 @@ describe("busy engines: Google's 503 'high demand' and hangs (measured 29 Dec)",
   });
 });
 
+
+// ---------- the privacy filter at the one place every engine call passes (privacy.ts) ----------
+
+describe("privacy filter in askEngines", () => {
+  it("buyer, seller, lead, customer and applicant data is refused before any engine is called", async () => {
+    const ai = { run: vi.fn(async () => ({ response: "x" })) };
+    const seen = stubFetch({ "gemini-3.5-flash-lite": () => okJson("x") });
+    const env = { DB, LLM_API_KEY: "k", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o", AI: ai };
+    for (const dataClass of ["buyer", "seller", "lead", "customer", "applicant"] as const)
+      await expect(askEngines(env, [{ role: "user", content: "follow up" }], { kind: "write", dataClass })).rejects.toMatchObject({ code: "privacy_block" });
+    expect(seen).toEqual([]);
+    expect(ai.run).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+  });
+  it("only an engine he names in PRIVATE_ENGINES may see it", async () => {
+    const seen = stubFetch({ "gemini-3.5-flash-lite": () => okJson("no"), "glm-4.7-flash": () => okJson("ok") });
+    const a = await askEngines({ DB, LLM_API_KEY: "k", BACKUP_LLM_API_KEY: "z", PRIVATE_ENGINES: "glm-flash" }, [{ role: "user", content: "x" }], { kind: "chat", dataClass: "applicant" });
+    expect(a.engine.id).toBe("glm-flash");
+    expect(seen).toEqual(["glm-4.7-flash"]);
+  });
+  it("P15 the scrub still runs when flash-lite is busy and the ask falls back to the next engine", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", async (_u: string, init: any) => {
+      bodies.push(init.body);
+      return JSON.parse(init.body).model === "gemini-3.5-flash-lite" ? new Response("busy", { status: 503 }) : okJson("done");
+    });
+    const a = await askEngines({ DB, LLM_API_KEY: "k", BACKUP_LLM_API_KEY: "z" }, [{ role: "user", content: "Md. Testname wants 1450 sqft at 1.2 crore, call 01700-000000 or x@example.com" }], { kind: "chat" });
+    expect(a.engine.id).not.toBe("gemini-flash-lite");
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    for (const b of bodies) {
+      expect(b).not.toContain("01700");
+      expect(b).not.toContain("example.com");
+      expect(b).not.toContain("Testname");
+      expect(b).toContain("1450 sqft at 1.2 crore");
+      expect(b).toContain("[PHONE]");
+    }
+  });
+});
+
+describe("cloud jobs about other people", () => {
+  it("Follow up quiet buyers is buyer data: no engine is asked, it goes back to the laptop and says why", async () => {
+    const h = harness(() => '{"steps":[{"do":"write it"}]}');
+    await startWork(h.d, "draft follow ups for buyers who went quiet", "plan", 901);
+    await tick(h);
+    expect(h.calls).toEqual([]);
+    expect(h.held).toEqual([901]);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0].text).toContain("buyer details");
+    expect(h.sent[0].text).toContain("needs the laptop's private engine");
+    expect((await loadWork(DB, 1))!.state).toBe("done");
+    await tick(h);
+    expect(h.sent).toHaveLength(1); // said once
+  });
+});

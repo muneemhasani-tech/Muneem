@@ -144,6 +144,7 @@ import {
   cmdBtn,
   promptBtn,
 } from "./buttons";
+import { guardMessages } from "./privacy";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
 import { PROPERTY_HELP, costCommand, docsCommand, emiCommand, feeCommand, listingCommand, rateCommand, unitsCommand, yieldCommand, type PropDeps } from "./property";
@@ -1515,7 +1516,9 @@ function learnDeps(env: Env): LearnDeps {
 }
 
 /** The teacher: TEACHER_* settings when set (a stronger model), otherwise the chat model, then Workers AI. */
-async function askTeacher(env: Env, messages: Array<{ role: string; content: string }>, temperature: number): Promise<string> {
+async function askTeacher(env: Env, rawMessages: Array<{ role: string; content: string }>, temperature: number): Promise<string> {
+  // the teacher calls the free engines directly, so it passes the same privacy filter as askEngines (privacy.ts)
+  const messages = guardMessages(rawMessages).messages;
   const base = env.TEACHER_BASE_URL || env.LLM_BASE_URL;
   const key = env.TEACHER_API_KEY || env.LLM_API_KEY;
   const model = env.TEACHER_MODEL || env.LLM_MODEL;

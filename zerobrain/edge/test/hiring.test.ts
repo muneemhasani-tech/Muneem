@@ -35,6 +35,9 @@ const TYPED = { edited: false, callback: null };
 const TAP = { edited: false, callback: "cb1" };
 
 let clock = T0;
+/** The owner's opt-in (privacy.ts): without PRIVATE_ENGINES no engine ever sees applicant data. The scoring tests
+ *  below run as if he had named the four engines whose terms say they keep API data private. */
+const OPT_IN = { PRIVATE_ENGINES: "workers-ai-llama,glm-flash,groq-gpt-oss,groq-qwen" };
 function deps(env: Record<string, unknown> = {}): HireDeps & { sent: Array<{ text: string; markup?: any }> } {
   const DB = (env.DB as any) ?? d1();
   const sent: Array<{ text: string; markup?: any }> = [];
@@ -363,17 +366,17 @@ describe("quote verification", () => {
 
 describe("engine allow-list", () => {
   it("only Workers AI, Groq and Z.ai; never Gemini, Gemma or OpenRouter", () => {
-    const env = { AI: {}, LLM_API_KEY: "g", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o" };
+    const env = { ...OPT_IN, AI: {}, LLM_API_KEY: "g", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o" };
     expect(usableEngines(env).map((e) => e.id)).toContain("gemini-flash-lite");
     expect(privateEngines(env).map((e) => e.id).sort()).toEqual(["glm-flash", "groq-gpt-oss", "groq-qwen", "workers-ai-llama"]);
     // an address override that points a private engine elsewhere takes it off the list
-    expect(privateEngines({ BACKUP_LLM_API_KEY: "z", BACKUP_LLM_BASE_URL: "https://proxy.example.com/v1" })).toEqual([]);
+    expect(privateEngines({ ...OPT_IN, BACKUP_LLM_API_KEY: "z", BACKUP_LLM_BASE_URL: "https://proxy.example.com/v1" })).toEqual([]);
     expect(isPrivateEngine({ id: "gemini-flash", binding: false, base_url: "https://api.groq.com/openai/v1", provider: "google" })).toBe(false);
   });
 
   it("Gemini and OpenRouter never receive applicant text; a private engine gets it redacted", async () => {
     const calls = stubFetch({ "openai/gpt-oss-120b": () => sheet([2, "closed 14 flat sales in Bashundhara"], [2, "visit sites across Dhaka every day"], [2, "Driving licence holder since 2020"]) });
-    const d = deps({ LLM_API_KEY: "g", OPENROUTER_API_KEY: "o", GROQ_API_KEY: "q" });
+    const d = deps({ ...OPT_IN, LLM_API_KEY: "g", OPENROUTER_API_KEY: "o", GROQ_API_KEY: "q" });
     const { role } = await openRole(d);
     await post(d, `/apply/${role.slug}`, GOOD);
     await hireTick(d);
@@ -386,6 +389,19 @@ describe("engine allow-list", () => {
     expect(app).toEqual({ stage: "scored", band: "shortlist", total: 10, max: 10 });
   });
 
+  it("by default (no PRIVATE_ENGINES) no engine sees applicant text, even with Groq, Z.ai and Workers AI set up", async () => {
+    const ai = { run: vi.fn(async () => ({ response: "{}" })) };
+    const calls = stubFetch({});
+    const d = deps({ AI: ai, LLM_API_KEY: "g", BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q", OPENROUTER_API_KEY: "o" });
+    expect(privateEngines(d.env)).toEqual([]);
+    const { role } = await openRole(d);
+    await post(d, `/apply/${role.slug}`, GOOD);
+    await hireTick(d);
+    expect(calls).toHaveLength(0);
+    expect(ai.run).not.toHaveBeenCalled();
+    expect((await q(d, "SELECT stage FROM hr_apps"))[0].stage).toBe("new");
+  });
+
   it("with no private engine, the application is stored unscored and the digest says so", async () => {
     const calls = stubFetch({});
     const d = deps({ LLM_API_KEY: "g", OPENROUTER_API_KEY: "o" });
@@ -395,7 +411,7 @@ describe("engine allow-list", () => {
     expect(calls).toHaveLength(0);
     expect((await q(d, "SELECT stage FROM hr_apps"))[0].stage).toBe("new");
     expect(await morningDigest(d)).toBe(true);
-    expect(d.sent[0].text).toContain("stored unscored");
+    expect(d.sent[0].text).toContain("not scored");
     expect(d.sent[1].text).toContain(NO_PRIVATE_ENGINE);
   });
 });
@@ -410,7 +426,7 @@ describe("borderline second look", () => {
       "glm-4.7-flash": () => sheet([2, "closed 14 flat sales in Bashundhara"], [1, "visit sites across Dhaka every day"], [0, ""]),
       "openai/gpt-oss-120b": () => sheet([2, "closed 14 flat sales in Bashundhara"], [2, "visit sites across Dhaka every day"], [0, ""]),
     });
-    const d = deps({ AI: ai, BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
+    const d = deps({ ...OPT_IN, AI: ai, BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
     const { role } = await openRole(d);
     await post(d, `/apply/${role.slug}`, GOOD);
     await hireTick(d);
@@ -426,7 +442,7 @@ describe("borderline second look", () => {
 
   it("a clear result needs no second look", async () => {
     const calls = stubFetch({ "glm-4.7-flash": () => sheet([0, ""], [0, ""], [0, ""]) });
-    const d = deps({ BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
+    const d = deps({ ...OPT_IN, BACKUP_LLM_API_KEY: "z", GROQ_API_KEY: "q" });
     const { role } = await openRole(d);
     await post(d, `/apply/${role.slug}`, GOOD);
     await hireTick(d);
@@ -439,7 +455,7 @@ describe("borderline second look", () => {
 
 async function scoredApp(fields = GOOD) {
   stubFetch({ "openai/gpt-oss-120b": () => sheet([2, "closed 14 flat sales in Bashundhara"], [2, "visit sites across Dhaka every day"], [2, "Driving licence holder since 2020"]) });
-  const d = deps({ GROQ_API_KEY: "q" });
+  const d = deps({ ...OPT_IN, GROQ_API_KEY: "q" });
   const { role } = await openRole(d);
   await post(d, `/apply/${role.slug}`, fields);
   await hireTick(d);
