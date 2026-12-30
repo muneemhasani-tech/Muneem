@@ -311,8 +311,23 @@
      "title": "",
      "jobs": [
       "post_new",
-      "captions",
+      "write_m",
       "postmore_m"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "write_m",
+   "symbol": "✏",
+   "label": "Write and check",
+   "intro": "Writing, checked against MRA's rules.",
+   "groups": [
+    {
+     "title": "",
+     "jobs": [
+      "captions",
+      "content"
      ]
     }
    ]
@@ -1670,7 +1685,53 @@
    "does": "Captions for each platform in MRA's voice",
    "where": "cloud",
    "command": "/captions",
-   "prompt": "captions"
+   "prompt": "captions",
+   "next": [
+    "content"
+   ]
+  },
+  {
+   "id": "content",
+   "label": "Hooks, script and more",
+   "does": "Hooks, a script, a score, a call to action, a blog plan, other versions, a caption check",
+   "where": "cloud",
+   "command": "{v}",
+   "steps": [
+    {
+     "key": "v",
+     "ask": "Which one? Each checks MRA's rules for you.",
+     "chips": [
+      [
+       "Hooks",
+       "/prompt hooks"
+      ],
+      [
+       "Script",
+       "/prompt script"
+      ],
+      [
+       "Score it",
+       "/prompt score"
+      ],
+      [
+       "Call to action",
+       "/prompt cta"
+      ],
+      [
+       "Blog plan",
+       "/prompt blogbrief"
+      ],
+      [
+       "Other versions",
+       "/prompt repurpose"
+      ],
+      [
+       "Check a caption",
+       "/prompt review"
+      ]
+     ]
+    }
+   ]
   },
   {
    "id": "queue",

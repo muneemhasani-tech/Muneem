@@ -50,7 +50,7 @@ export const VOICE_CAPTIONS = [
   "- Never frame developers negatively. Use neutral wording such as \"read the installment sheet\". Never \"ripped off\", \"RAJUK-approved\" or \"clean title\".",
   "- No tax, stamp duty, fee or legal rate that is not in the owner's text. If the caption mentions one, add the line \"Rules can change. Verify before you pay.\"",
   "- No real estate promises: no guaranteed returns, no price predictions, no price claims beyond the script. No hype words (amazing, dream home, don't miss out).",
-  "- MRA does not offer general residential rentals. Only luxury residential rentals and full building leases may be mentioned.",
+  "- MRA does not offer residential rentals of any kind, luxury included. Only commercial leasing (offices, shops, showrooms, full commercial buildings) may be mentioned.",
   "- A question always ends with a question mark (?).",
   "- No emoji, no exclamation marks, no AI-sounding filler (\"Let's dive in\", \"In today's market\", \"game-changer\", \"unlock\", \"navigate\"). It must read like a person at MRA wrote it.",
   "- Never name clients, or leave notes like \"Threads version:\" inside a caption.",

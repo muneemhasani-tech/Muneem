@@ -3,6 +3,7 @@
 
 import { LearnCmd, feedbackData, parseLearnCommand } from "./learn";
 import { tapData } from "./buttons";
+import type { Tool } from "./mktg";
 import type { Incoming } from "./logic";
 import { tapShortcut } from "./tapmenu";
 
@@ -176,6 +177,8 @@ export type CloudCmd =
   | { op: "schedule"; arg: string }
   | { op: "queue"; arg: string }
   | { op: "captions"; arg: string }
+  /** MRA's writing tools (mktg.ts): hooks, HUMPS script, score, call to action, blog brief, other versions, review */
+  | { op: "mktg"; tool: Tool; arg: string }
   | { op: "posthow" }
   /** places, maps and 3D tours (spatial.ts) */
   | { op: "place"; arg: string }
@@ -263,6 +266,21 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "captions", arg };
     case "post":
       return { op: "posthow" };
+    case "hooks":
+    case "hook":
+      return { op: "mktg", tool: "hooks", arg };
+    case "script":
+      return { op: "mktg", tool: "script", arg };
+    case "score":
+      return { op: "mktg", tool: "score", arg };
+    case "cta":
+      return { op: "mktg", tool: "cta", arg };
+    case "blogbrief":
+      return { op: "mktg", tool: "blogbrief", arg };
+    case "repurpose":
+      return { op: "mktg", tool: "repurpose", arg };
+    case "review":
+      return { op: "mktg", tool: "review", arg };
     case "place":
     case "area":
       return { op: "place", arg };

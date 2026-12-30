@@ -133,9 +133,15 @@ MRA. To post, just send me the video or photo. Or tap one.
 == ✏ Post ==
 Posting.
 [ Post a video or photo ]
-[ Write captions ]       
+[ Write and check › ]    
 [ Waiting posts › ]      
 [ ‹ Back ]                [ ⌂ Home ]               
+
+== ✏ Write and check ==
+Writing, checked against MRA's rules.
+[ Write captions ]        
+[ Hooks, script and more ]
+[ ‹ Back ]                 [ ⌂ Home ]                
 
 == 🗂 Waiting posts ==
 Waiting posts, ideas and test mode.
@@ -297,4 +303,4 @@ I'm not sure what you mean. Is it one of these?
 [ Papers needed ]     
 [ ⌂ Home ]            
 
-Screens reachable: 336. Jobs: 73.
+Screens reachable: 348. Jobs: 74.

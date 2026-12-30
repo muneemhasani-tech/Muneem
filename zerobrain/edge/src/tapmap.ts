@@ -130,7 +130,13 @@ export const JOBS: Job[] = [
   // pictures in Telegram, then "Use these" opens the same post buttons as a photo he sends (in Jobs; Social is full)
   { id: "design", label: "Make a picture post", does: "A static or carousel in MRA's design from your idea; you approve before it posts", where: "laptop", command: "/skill mra-visual-posts make auto", prompt: "design", next: ["library"] },
   { id: "library", label: "Picture library", does: "MRA's own photos and free photos the designs use: add, find, see", where: "laptop", command: "/skill mra-visual-posts library" },
-  { id: "captions", label: "Write captions", does: "Captions for each platform in MRA's voice", where: "cloud", command: "/captions", prompt: "captions" },
+  { id: "captions", label: "Write captions", does: "Captions for each platform in MRA's voice", where: "cloud", command: "/captions", prompt: "captions", next: ["content"] },
+  // MRA's writing tools (30 Dec 2026, mktg.ts): one button with a chip for each tool, under MRA > Post > Write and check
+  // (Write captions also offers it under each answer)
+  {
+    id: "content", label: "Hooks, script and more", does: "Hooks, a script, a score, a call to action, a blog plan, other versions, a caption check", where: "cloud", command: "{v}",
+    steps: [{ key: "v", ask: "Which one? Each checks MRA's rules for you.", chips: [["Hooks", "/prompt hooks"], ["Script", "/prompt script"], ["Score it", "/prompt score"], ["Call to action", "/prompt cta"], ["Blog plan", "/prompt blogbrief"], ["Other versions", "/prompt repurpose"], ["Check a caption", "/prompt review"]] }],
+  },
   { id: "queue", label: "Waiting posts", does: "Posts waiting for your OK or their time", where: "cloud", command: "/queue" },
   { id: "p_fb", label: "Facebook", does: "Facebook replies and posting", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "Facebook. Replies to comments and messages:", chips: [["Ask me first", "/ig fb on"], ["Off", "/ig fb off"], ["Is it connected?", "/queue check"]] }], next: ["auto_replies", "post_new"] },
   { id: "p_ig", label: "Instagram", does: "Instagram replies and posting", where: "cloud", command: "{v}", steps: [{ key: "v", ask: "Instagram. Replies to comments and messages:", chips: [["Ask me first", "/ig ig on"], ["Off", "/ig ig off"], ["Is it connected?", "/queue check"]] }], next: ["auto_replies", "ig_leads"] },
@@ -203,7 +209,8 @@ export const MENUS: Area[] = [
   { id: "sell_m", symbol: "✍", label: "Sell", intro: "Selling.", groups: [{ title: "", jobs: ["listing", "designs_m", "visits"] }] },
   { id: "designs_m", symbol: "🎬", label: "Post designs", intro: "Picture posts and photos.", groups: [{ title: "", jobs: ["design", "library"] }] },
   { id: "mra", symbol: "📣", label: "MRA", intro: "MRA. To post, just send me the video or photo. Or tap one.", groups: [{ title: "", jobs: ["post_m", "people_m", "platforms_m"] }] },
-  { id: "post_m", symbol: "✏", label: "Post", intro: "Posting.", groups: [{ title: "", jobs: ["post_new", "captions", "postmore_m"] }] },
+  { id: "post_m", symbol: "✏", label: "Post", intro: "Posting.", groups: [{ title: "", jobs: ["post_new", "write_m", "postmore_m"] }] },
+  { id: "write_m", symbol: "✏", label: "Write and check", intro: "Writing, checked against MRA's rules.", groups: [{ title: "", jobs: ["captions", "content"] }] },
   { id: "postmore_m", symbol: "🗂", label: "Waiting posts", intro: "Waiting posts, ideas and test mode.", groups: [{ title: "", jobs: ["queue", "posts", "test_off"] }] },
   { id: "people_m", symbol: "💼", label: "People", intro: "Leads and meetings.", groups: [{ title: "", jobs: ["leads_m", "meetings_m"] }] },
   { id: "leads_m", symbol: "📸", label: "Replies and leads", intro: "Replies and leads.", groups: [{ title: "", jobs: ["ig", "ig_leads", "auto_replies"] }] },

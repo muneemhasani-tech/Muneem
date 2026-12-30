@@ -18,6 +18,7 @@ import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } 
 import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
 import { ALBUM_MAX, DRAFT_TTL_MS, allMask, mediaMessage, picked, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft, type WizResult } from "./postwiz";
 import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./voice";
+import { mktgCommand, splitTrigger, type Tool } from "./mktg";
 import { parseLearnCommand } from "./learn";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
@@ -141,6 +142,8 @@ import {
   kb,
   cmdBtn,
   promptBtn,
+  type Btn,
+  type PromptKind,
 } from "./buttons";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
@@ -155,6 +158,8 @@ import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, sched
 
 export interface Env {
   DB: D1Database;
+  /** "off" turns the writing tools off (/hooks /script /score /cta /blogbrief /repurpose /review); default on */
+  MKTG_TOOLS?: string;
   AI?: Ai;
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_USER_ID: string;
@@ -587,6 +592,7 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
     if (cr.kind === "cloud" && cr.cmd.op === "schedule") return okm(inc.text, await scheduleCommand(schedDeps(env), cr.cmd.arg, body, inc.edited));
     if (cr.kind === "cloud" && cr.cmd.op === "tap") return tapAnswer(env, cr.cmd.arg, inc, body, updateId, start, okm);
     if (cr.kind === "cloud" && cr.cmd.op === "captions") return okm(inc.text || "/captions", await captionsCommand(env, cr.cmd.arg, start));
+    if (cr.kind === "cloud" && cr.cmd.op === "mktg") return okm(inc.text || `/${cr.cmd.tool}`, await mktgRun(env, cr.cmd.tool, cr.cmd.arg, start));
     if (cr.kind === "video") {
       // a video he sends opens the posting buttons (postwiz.ts); nothing is posted until he approves each card
       const d: Draft = { kind: "video", message: mediaMessage(body?.message), text: inc.text.trim(), mask: 0, at: now() };
@@ -996,6 +1002,30 @@ async function captionsCommand(env: Env, arg: string, start: number): Promise<Ou
   return { text: `✍️ ${got.length} captions above, in MRA's voice. Check every line before you use one.\n\nTo post one: send the video, tap where it goes, then "✏️ Type new text" and paste the caption.` };
 }
 
+/** Buttons under a writing tool's answer: the next likely tool (the tools read the owner's text, so each opens its
+ *  one-line prompt). */
+const MKTG_NEXT: Record<Tool, Array<[string, PromptKind]>> = {
+  hooks: [["Script", "script"], ["Call to action", "cta"]],
+  script: [["Score it", "score"], ["Other versions", "repurpose"]],
+  score: [["Check a caption", "review"], ["Hooks", "hooks"]],
+  cta: [["Write captions", "captions"], ["Check a caption", "review"]],
+  blogbrief: [["Hooks", "hooks"], ["Script", "script"]],
+  repurpose: [["Write captions", "captions"], ["Blog plan", "blogbrief"]],
+  review: [["Score it", "score"], ["Write captions", "captions"]],
+};
+
+/** /hooks /script /score /cta /blogbrief /repurpose /review (mktg.ts): free AI for content only, rulebook checks in
+ *  code, at most 3 calls inside the one answer's time budget. Every message but the last goes out on its own. */
+async function mktgRun(env: Env, tool: Tool, arg: string, start: number): Promise<Out> {
+  const r = await mktgCommand({ on: (env.MKTG_TOOLS ?? "").trim().toLowerCase() !== "off", ask: (messages, o) => askLLM(env, messages, start, o.kind) }, tool, arg);
+  for (const m of r.messages.slice(0, -1)) await tgSend(env, m);
+  const rows: Btn[][] = [MKTG_NEXT[tool].map(([label, k]) => promptBtn(label, k))];
+  // a call to action with a trigger word: one tap sets up its reply, if nothing answers the word yet
+  const kw = tool === "cta" && r.calls ? splitTrigger(arg).word : null;
+  if (kw && !(await hasRule(env.DB, kw).catch(() => true))) rows.unshift([cmdBtn(`🔗 Reply to ${kw} with the checklist`, `/ig checklist ${kw}`)]);
+  return { text: r.messages.at(-1) ?? "", markup: r.calls ? kb(rows) : undefined };
+}
+
 /** A tap in the button menu (tapmenu.ts). Screens replace the message that was tapped, so the chat stays short;
  *  a finished job runs its command and adds next-step, Back and Home buttons under the answer. */
 async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, updateId: number, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
@@ -1383,6 +1413,8 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return queueCommand(schedDeps(env), cmd.arg);
     case "captions":
       return captionsCommand(env, cmd.arg, now());
+    case "mktg":
+      return mktgRun(env, cmd.tool, cmd.arg, now());
     case "posthow":
       return { text: POST_HOW };
     case "place":

@@ -97,7 +97,7 @@ describe("MRA's voice", () => {
     expect(all).toMatch(/Never frame developers negatively[^\n]*read the installment sheet/);
     expect(all).toMatch(/No tax, stamp duty, fee or legal rate that is not in the owner's text/);
     expect(all).toMatch(/no guaranteed returns, no price predictions, no price claims beyond the script/);
-    expect(all).toMatch(/does not offer general residential rentals\. Only luxury residential rentals and full building leases/);
+    expect(all).toMatch(/does not offer residential rentals of any kind, luxury included\. Only commercial leasing/);
     // platforms
     expect(all).toMatch(/FACEBOOK: the full structure spelled out in plain sentences[^\n]*opening line states the topic, then the points, then one safety rule, then the call to action/);
     expect(all).toMatch(/INSTAGRAM:[^\n]*payoff line[^\n]*save it and send it to someone[^\n]*"link in bio" only, never a raw link[^\n]*5 to 7 hashtags in layers: broad topic, local, intent, brand/);
