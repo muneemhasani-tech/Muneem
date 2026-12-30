@@ -53,6 +53,31 @@ describe("judging a transcript", () => {
     expect(nonsenseWhy(EN)).toBeNull();
     expect(nonsenseWhy(BN)).toBeNull();
   });
+  it("long real speech is not nonsense: a few minutes of Bangla, a long English meeting, short answers", () => {
+    const bnPara = [
+      "আজ সকালে আমরা উত্তরার নতুন ফ্ল্যাটটা দেখতে গিয়েছিলাম।",
+      "মালিক বললেন দাম একটু কমানো যাবে, তবে রেজিস্ট্রেশনের খরচ ক্রেতাকে দিতে হবে।",
+      "আগামী সপ্তাহে ব্যাংকের সাথে লোনের ব্যাপারে কথা বলতে হবে, আর কাগজপত্র সব গুছিয়ে রাখতে হবে।",
+      "বিকেলে বসুন্ধরার প্লটের খতিয়ান আর ডিএপি রিপোর্ট মিলিয়ে দেখব।",
+      "মিটিংয়ের পরে করিম ভাইকে ফোন করে জানাতে হবে যে আমরা রাজি আছি, কিন্তু কিস্তির সময় আরও তিন মাস চাই।",
+    ];
+    const bnLong = Array.from({ length: 24 }, (_, i) => bnPara[i % bnPara.length]).join(" ");
+    expect(bnLong.split(" ").length).toBeGreaterThan(250);
+    expect(nonsenseWhy(bnLong)).toBeNull();
+    expect(judgeTranscript({ text: bnLong, transcription_info: { language: "bn" } })).toMatchObject({ ok: true, lang: "bn" });
+    const enPara =
+      "We looked at the flat in Uttara this morning and the owner said the price can come down a little, but the buyer pays the registration. " +
+      "Next week we talk to the bank about the loan, and the papers have to be ready before the site visit on Thursday afternoon. " +
+      "After that we check the plot records in Bashundhara against the planning report, then call the developer about the handover date.";
+    const enLong = Array.from({ length: 50 }, () => enPara).join(" ");
+    expect(enLong.split(" ").length).toBeGreaterThan(3000);
+    expect(nonsenseWhy(enLong)).toBeNull();
+    expect(judgeTranscript({ text: "না", transcription_info: { language: "bn" } })).toEqual({ ok: true, text: "না", lang: "bn" });
+    expect(judgeTranscript({ text: "500", transcription_info: { language: "en" } })).toEqual({ ok: true, text: "500", lang: "en" });
+    expect(judgeTranscript({ text: "৫০০", transcription_info: { language: "bn" } })).toEqual({ ok: true, text: "৫০০", lang: "bn" });
+    // a loop inside a long note is still caught
+    expect(nonsenseWhy(`${enPara} call me call me call me call me call me`)).toBe("the same words over and over");
+  });
   it("a model that does not say the language: the letters decide", () => {
     expect(judgeTranscript(out(BN))).toMatchObject({ ok: true, lang: "bn" });
     expect(judgeTranscript(out(EN))).toMatchObject({ ok: true, lang: null });
@@ -88,6 +113,11 @@ describe("hearing a voice note", () => {
   it("auto: nonsense is not heard again (another try would not help)", async () => {
     const w = whisper({ text: "Thank you.", transcription_info: { language: "en" } });
     expect(await hearVoice(w.run, "QUJD")).toMatchObject({ ok: false, why: "nonsense" });
+    expect(w.inputs).toHaveLength(1);
+  });
+  it("no time left for a second hearing: the first answer stands, and it is not taken", async () => {
+    const w = whisper({ text: TR, transcription_info: { language: "tr" } }, { text: BN, transcription_info: { language: "bn" } });
+    expect(await hearVoice(w.run, "QUJD", "auto", () => false)).toMatchObject({ ok: false, why: "language" });
     expect(w.inputs).toHaveLength(1);
   });
   it("a fixed language is sent with the one call", async () => {

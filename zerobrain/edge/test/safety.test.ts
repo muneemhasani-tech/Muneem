@@ -308,6 +308,7 @@ describe("/stop through the Worker", () => {
 
   it("the laptop's /edge/ctl: needs the key, stops and resumes silently, newest wins, and the heartbeat says so", async () => {
     const h = await worker();
+    await setJob(h.DB, "hiring", true); // hiring is off by default (30 Dec); this test is about the brief's switch
     const w = (await import("../src/index")).default;
     const bad = await w.fetch(new Request("https://zb.example/edge/ctl", { method: "GET" }) as any, h.env, { waitUntil() {}, passThroughOnException() {} } as any);
     expect(bad.status).toBe(401);
@@ -321,9 +322,8 @@ describe("/stop through the Worker", () => {
     expect(await isStopped(h.DB)).toBe(false);
     // the laptop relays its older /stop late: it changes nothing
     expect((await h.ctl("POST", { op: "stop", at: t1 })).j).toMatchObject({ stopped: false, stale: true });
-    // hiring is off by default (30 Dec), so it is listed too
-    expect((await h.ctl("POST", { op: "job", name: "brief", on: false })).j).toMatchObject({ ok: true, jobs_off: ["brief", "hiring"] });
-    expect((await h.ctl("GET")).j).toMatchObject({ ok: true, stopped: false, jobs_off: ["brief", "hiring"] });
+    expect((await h.ctl("POST", { op: "job", name: "brief", on: false })).j).toMatchObject({ ok: true, jobs_off: ["brief"] });
+    expect((await h.ctl("GET")).j).toMatchObject({ ok: true, stopped: false, jobs_off: ["brief"] });
     expect((await h.ctl("POST", { op: "dance" })).status).toBe(400);
   });
 

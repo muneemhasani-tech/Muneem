@@ -156,6 +156,7 @@ describe("typing still works, and loose messages get 'Did you mean' buttons", ()
     ["khatian check", "landcheck"],
     ["laptop on?", "status"],
     ["insta dms", "ig"],
+    ["any new applicants", "hire_digest"],
     ["find karim number", "find"],
     ["that's wrong", "bad"],
     ["near schools gulshan 2", "place"],
@@ -165,8 +166,6 @@ describe("typing still works, and loose messages get 'Did you mean' buttons", ()
   ];
   it("each loose message has the right job in its top 3", () => {
     for (const [t, want] of DUMB) expect(didYouMean(t), t).toContain(want);
-    // hiring is switched off (30 Dec): its jobs are parked, so no hint offers them
-    expect(didYouMean("any new applicants")).not.toContain("hire_digest");
   });
   it("typed commands and plain sentences go through exactly as before", () => {
     const upd = (text: string) => ({ message: { text, chat: { id: 1, type: "private" }, from: { id: 1 } } });

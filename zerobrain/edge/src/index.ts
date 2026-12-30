@@ -798,10 +798,13 @@ async function tgFile(env: Env, f: FileRef, max: number): Promise<Uint8Array> {
   return bytes;
 }
 
-/** Voice note -> text with Workers AI Whisper: Bangla or English only (speech.ts). */
+/** Voice note -> text with Workers AI Whisper: Bangla or English only (speech.ts). Both hearings share one 25 s
+ *  budget, so a second hearing never runs the Worker past its time. */
 async function transcribe(env: Env, bytes: Uint8Array): Promise<Heard> {
   const model = (env.WHISPER_MODEL || "@cf/openai/whisper-large-v3-turbo") as any;
-  return hearVoice((input) => withTimeout(env.AI!.run(model, input as any) as Promise<unknown>, 20_000), toBase64(bytes), speechMode(env.WHISPER_LANGUAGE));
+  const until = Date.now() + 25_000;
+  const left = () => until - Date.now();
+  return hearVoice((input) => withTimeout(env.AI!.run(model, input as any) as Promise<unknown>, Math.min(20_000, Math.max(1_000, left()))), toBase64(bytes), speechMode(env.WHISPER_LANGUAGE), () => left() > 8_000);
 }
 
 /** Type out a voice note, then treat it exactly like a typed message (laptop first, the cloud when it is off).

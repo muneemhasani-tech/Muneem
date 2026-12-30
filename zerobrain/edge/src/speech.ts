@@ -50,20 +50,40 @@ export function scriptMix(text: string) {
 // what Whisper writes on silence or noise (from its training subtitles)
 const HALLUCINATIONS = new Set(["you", "thank you", "thanks", "thanks for watching", "thank you for watching", "thank you very much", "bye", "subscribe", "please subscribe"]);
 
+const WINDOW = 20;
+
+/** Whisper's loop: one word filling over half of some 20-word stretch, or a 1 to 4 word phrase said 4 times in a
+ *  row (5 for one word). Looked at locally, so a long recording that comes back to the same words is fine. */
+function loops(words: string[]): boolean {
+  if (words.length < 6) return false;
+  for (let i = 0; i === 0 || i + 6 <= words.length; i += 5) {
+    const win = words.slice(i, i + WINDOW);
+    const counts = new Map<string, number>();
+    for (const w of win) counts.set(w, (counts.get(w) ?? 0) + 1);
+    if (Math.max(...counts.values()) / win.length > 0.5) return true;
+  }
+  for (let n = 1; n <= 4; n++) {
+    const need = n === 1 ? 5 : 4;
+    for (let i = 0; i + n * need <= words.length; i++) {
+      const g = words.slice(i, i + n).join(" ");
+      let k = 1;
+      while (k < need && words.slice(i + k * n, i + (k + 1) * n).join(" ") === g) k++;
+      if (k >= need) return true;
+    }
+  }
+  return false;
+}
+
 /** Why a transcript is nonsense, or null when it reads like something said. */
 export function nonsenseWhy(text: string): string | null {
   const mix = scriptMix(text);
-  if (mix.letters < 2) return "no words";
-  if (mix.other / mix.letters > 0.2) return "letters of another script";
-  const plain = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  // letters with their vowel signs, and digits: "না" and "500" are answers
+  const content = [...text].filter((ch) => /[\p{L}\p{M}\p{N}]/u.test(ch)).length;
+  if (content < 2) return "no words";
+  if (mix.letters && mix.other / mix.letters > 0.2) return "letters of another script";
+  const plain = text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
   if (HALLUCINATIONS.has(plain) || /amara\.org|subtitles by|subscribe to (my|the|our) channel/i.test(text)) return "what Whisper writes on silence";
-  const words = plain.split(" ").filter(Boolean);
-  if (words.length >= 6) {
-    const counts = new Map<string, number>();
-    for (const w of words) counts.set(w, (counts.get(w) ?? 0) + 1);
-    const top = Math.max(...counts.values());
-    if (top / words.length > 0.5 || (words.length >= 8 && counts.size / words.length < 0.25)) return "the same words over and over";
-  }
+  if (loops(plain.split(" ").filter(Boolean))) return "the same words over and over";
   return null;
 }
 
@@ -77,6 +97,7 @@ export function judgeTranscript(out: unknown, forced?: SpeechLang): Heard {
   const odd = nonsenseWhy(text);
   if (odd) return { ok: false, why: "nonsense", detail: odd };
   const mix = scriptMix(text);
+  if (!mix.letters) return { ok: true, text, lang: detected === "bn" || detected === "en" ? detected : null }; // only numbers
   const bangla = mix.bengali / mix.letters >= 0.5;
   // English with many accented letters is Spanish or Turkish under the wrong name
   const english = mix.latin / mix.letters >= 0.8 && mix.accented <= 0.15 * mix.latin;
@@ -96,10 +117,16 @@ export function speechMode(v: string | undefined): SpeechLang | "auto" {
 
 /** Types out a voice note. Auto: Whisper picks Bangla or English; when it hears another language, the note is
  *  heard once more as Bangla (his usual language). A failed call throws (the caller keeps the note as it came). */
-export async function hearVoice(run: (input: ReturnType<typeof whisperInput>) => Promise<unknown>, audio: string, mode: SpeechLang | "auto" = "auto"): Promise<Heard> {
+export async function hearVoice(
+  run: (input: ReturnType<typeof whisperInput>) => Promise<unknown>,
+  audio: string,
+  mode: SpeechLang | "auto" = "auto",
+  /** false when there is no time left for a second hearing (the first answer stands) */
+  timeLeft: () => boolean = () => true,
+): Promise<Heard> {
   if (mode !== "auto") return judgeTranscript(await run(whisperInput(audio, mode)), mode);
   const first = judgeTranscript(await run(whisperInput(audio)));
-  if (first.ok || first.why !== "language") return first;
+  if (first.ok || first.why !== "language" || !timeLeft()) return first;
   const again = judgeTranscript(await run(whisperInput(audio, "bn")), "bn");
   return again.ok ? again : first;
 }

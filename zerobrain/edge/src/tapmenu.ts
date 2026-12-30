@@ -244,14 +244,15 @@ export function didYouMean(text: string): string[] {
   const scores = new Map<string, number>();
   HINTS.forEach(([re, ids], rank) => {
     if (!re.test(text)) return;
-    ids.forEach((id, i) => PARKED.has(id) || scores.set(id, (scores.get(id) ?? 0) + 10 - i - rank / 100));
+    ids.forEach((id, i) => scores.set(id, (scores.get(id) ?? 0) + 10 - i - rank / 100));
   });
   return [...scores].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => id);
 }
 
 /** "Also useful" buttons under a cloud answer to a loose message. */
 export function relatedRows(text: string): Btn[][] {
-  const bs = didYouMean(text).map((id) => jobButton(findJob(id)!));
+  // a switched-off job (tapmap.ts PARKED, hiring since 30 Dec) is never offered
+  const bs = didYouMean(text).filter((id) => !PARKED.has(id)).map((id) => jobButton(findJob(id)!));
   return bs.length ? col(bs) : [];
 }
 
