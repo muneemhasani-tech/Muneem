@@ -260,14 +260,19 @@ describe("Instagram trial reels in the video buttons (30 Dec 2026)", () => {
   afterEach(() => vi.unstubAllGlobals());
   const labels = (r: any) => ((r.markup?.inline_keyboard ?? []) as any[][]).flat().map((b) => b.text as string);
   const datas = (r: any) => ((r.markup?.inline_keyboard ?? []) as any[][]).flat().map((b) => b.callback_data as string);
-  it("with Instagram ticked on a video: Reel, or a trial reel, as chips on the same screen", () => {
-    expect(labels(platformsScreen(video, 1)).join(" ")).not.toMatch(/Trial/); // no Instagram, no choice
+  it("with Instagram ticked on a video: Reel or a trial reel, one button on the same screen (3-choice look)", () => {
+    expect(labels(platformsScreen(video, 1)).join(" ")).not.toMatch(/Trial|Reel/); // no Instagram, no choice
     const s = platformsScreen(video, 2);
-    expect(labels(s)).toEqual(expect.arrayContaining(["✅ Reel", "▫️ Trial reel (non-followers first)", "▫️ Trial reel, shared if it does well"]));
-    expect(datas(s)).toEqual(expect.arrayContaining(["t:w:r:2:n", "t:w:r:2:m", "t:w:r:2:a"]));
-    expect(labels(platformsScreen({ ...video, igTrial: "MANUAL" }, 3))).toEqual(expect.arrayContaining(["▫️ Reel", "✅ Trial reel (non-followers first)"]));
+    // one button cycles Reel -> trial reel (non-followers first) -> trial reel shared if it does well -> Reel
+    expect(labels(s)).toContain("Instagram: Reel (tap to change)");
+    expect(datas(s)).toContain("t:w:r:2:m");
+    const m = platformsScreen({ ...video, igTrial: "MANUAL" }, 3);
+    expect(labels(m)).toContain("Instagram: Trial reel, non-followers first");
+    expect(datas(m)).toContain("t:w:r:3:a");
+    expect(datas(platformsScreen({ ...video, igTrial: "SS_PERFORMANCE" }, 3))).toContain("t:w:r:3:n");
     expect(labels(platformsScreen(photo, 2)).join(" ")).not.toMatch(/Trial|Reel/); // photos have no reels
     expect(wizScreen("r:3:m", video)).toEqual(platformsScreen(video, 3));
+    expect(platformsScreen({ ...video, igTrial: "MANUAL" }, 3).text).toMatch(/trial reel, shown to non-followers first/);
     for (const d of datas(platformsScreen(video, 31))) expect(new TextEncoder().encode(d).length).toBeLessThanOrEqual(64);
     expect(trialNote({ ...video, igTrial: "MANUAL" }, 3)).toMatch(/trial reel, shown to non-followers first/);
     expect(trialNote({ ...video, igTrial: "MANUAL" }, 1)).toBe("");
