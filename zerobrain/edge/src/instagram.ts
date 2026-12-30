@@ -15,6 +15,7 @@
 // Tokens only ever travel in an Authorization header or, where Meta's docs require it, the refresh URL. They are
 // never logged, and every Graph error text is scrubbed of them before he sees it.
 
+import { isStopped } from "./safety";
 import { VOICE_REPLY } from "./voice";
 import type { Answer, Kind, Msg } from "./engines";
 import { setVerdictRow } from "./engines";
@@ -617,9 +618,12 @@ export const WA_SETUP =
 const SETUP: Record<Channel, string> = { instagram: IG_SETUP, facebook: FB_SETUP, whatsapp: WA_SETUP };
 
 export async function outboundPaused(DB: D1Database): Promise<boolean> {
-  // posting_paused is the post queue's switch before 24 Dec 2026: a pause set then still holds
+  // the global /stop (safety.ts) holds every send too; posting_paused is the post queue's switch before 24 Dec 2026
+  if (await isStopped(DB)) return true;
   return (await kvGet(DB, PAUSE_KEY)) === "1" || (await kvGet(DB, "posting_paused")) === "1";
 }
+/** Said after /ig resume or /queue resume while the global /stop still holds. */
+export const STILL_STOPPED = " But everything is still stopped, so nothing goes out until you tap Start again.";
 export async function setPaused(DB: D1Database, on: boolean) {
   await kvSet(DB, PAUSE_KEY, on ? "1" : "0");
   if (!on) await kvSet(DB, "posting_paused", "0");
@@ -1087,7 +1091,7 @@ async function switchCommand(d: IgDeps, arg: string): Promise<Out | null> {
   }
   if (t === "resume" || t === "start") {
     await setPaused(d.DB, false);
-    return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig)." };
+    return { text: `▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting (/ig).${(await isStopped(d.DB)) ? STILL_STOPPED : ""}` };
   }
   const m = t.match(/^(\S+)\s*(on|off|ask|auto)?$/);
   const ch = m ? CH_ALIAS[m[1]] : undefined;

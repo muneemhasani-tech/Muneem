@@ -16,12 +16,13 @@
 // (Instagram and Threads containers say PUBLISHED); where there is nothing to check (Facebook, LinkedIn) the post
 // is marked unsure and he is told to look before tapping Retry.
 
+import { isStopped } from "./safety";
 import type { Markup } from "./buttons";
 import { cmdBtn, kb } from "./buttons";
 import { fmtDay, fmtTime, parseWhen } from "./extras";
 import { ytCardLine, ytCheckLine, ytCheckPost, ytMissingLine, ytPrivacyCommand, ytSecrets, ytStep, type YtEnv } from "./youtube";
 import { ttConfigured, ttStarted, ttDoneNote, ttKeepAlive, ttMissing, ttMode, ttSecrets, ttStep, ttStoredAccess, ttCheckLine, ttFetchVideo, TT_TITLE_MAX, type TtEnv, type TtRes } from "./tiktok";
-import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, kvGet, kvSet, outboundPaused, refreshToken, setPaused, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
+import { Budget, FB_HOST, GRAPH_VERSION, Stop, igHost, igReady, igViaPage, call, currentToken, kvGet, kvSet, outboundPaused, refreshToken, setPaused, STILL_STOPPED, tokensOf, type CallOpts, type GraphRes, type IgEnv, type Out } from "./instagram";
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -527,7 +528,7 @@ export async function queueCommand(d: SchedDeps, arg: string): Promise<Out> {
   }
   if (word === "resume" || word === "start") {
     await setPaused(d.DB, false);
-    return { text: "▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting." };
+    return { text: `▶️ Sending is on again: approved posts go out at their times, and replies follow each channel's setting.${(await isStopped(d.DB)) ? STILL_STOPPED : ""}` };
   }
   const m = arg.trim().match(/^(now|move|del|delete|cancel|retry|ok|approve|yes)?\s*#?(\d+)?\s*([\s\S]*)$/i);
   const op = (m?.[1] ?? "").toLowerCase();

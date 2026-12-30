@@ -168,6 +168,9 @@ export type CloudCmd =
   | { op: "work"; arg: string }
   /** today's engine table */
   | { op: "engines" }
+  /** the cloud's automatic jobs and their switches (safety.ts) */
+  | { op: "cloudjobs" }
+  | { op: "job"; arg: string }
   /** the hiring engine (hiring.ts): roles, the digest and his decisions */
   | { op: "hire"; arg: string }
   /** Instagram comment and DM replies (instagram.ts) */
@@ -247,6 +250,11 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "work", arg };
     case "engines":
       return { op: "engines" };
+    case "cloudjobs":
+    case "switches":
+      return { op: "cloudjobs" };
+    case "job":
+      return { op: "job", arg };
     case "hire":
       return { op: "hire", arg };
     case "ig":
@@ -806,4 +814,4 @@ export function snippet(text: string, terms: string[], width = 140): string {
 }
 
 export const CLOUD_HELP =
-  "\n\nAlways answered here (laptop on or off):\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what>; /reminders; /unremind <n>\n/today, /tomorrow, /week: your calendar\n/brief on|off|now: the 9 AM morning brief\n/alerts on|off: tell you when the laptop goes offline or comes back\n/find <words>: search your notes and past chats\n/work <what to do>: a bigger job done step by step by the free engines, checked by a second one (plans and long asks start one by themselves when the laptop is off); /work lists them, ⏹ Stop ends one\n/engines: today's calls, tokens and right/wrong per engine\n/menu: buttons, so you can tap instead of typing\nVoice notes are typed out; photos and PDFs are read here (add a caption with your question).";
+  "\n\nAlways answered here (laptop on or off):\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what>; /reminders; /unremind <n>\n/today, /tomorrow, /week: your calendar\n/brief on|off|now: the 9 AM morning brief\n/alerts on|off: tell you when the laptop goes offline or comes back\n/cloudjobs: what runs here by itself; /job off <name>, /job on <name>\n/find <words>: search your notes and past chats\n/work <what to do>: a bigger job done step by step by the free engines, checked by a second one (plans and long asks start one by themselves when the laptop is off); /work lists them, ⏹ Stop ends one\n/engines: today's calls, tokens and right/wrong per engine\n/menu: buttons, so you can tap instead of typing\nVoice notes are typed out; photos and PDFs are read here (add a caption with your question).";

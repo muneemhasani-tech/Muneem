@@ -145,6 +145,7 @@ import {
   promptBtn,
 } from "./buttons";
 import { guardMessages } from "./privacy";
+import { JOB_NAMES as JOB_LIST, jobOf as jobOfName, flushHeld, govHousekeeping, governedSend, isStopped, jobCommand, jobOn, jobsText, setStop, stopCommandOf, stopState, type GovDeps, type JobName, type MsgClass, type StopBy } from "./safety";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
 import { PROPERTY_HELP, costCommand, docsCommand, emiCommand, feeCommand, listingCommand, rateCommand, unitsCommand, yieldCommand, type PropDeps } from "./property";
@@ -220,6 +221,10 @@ export interface Env {
   MEM_TURN_DAYS?: string;
   /** Owner's clock for reminders, the brief and the calendar: "+06:00" (default, Dhaka) or minutes. */
   TZ_OFFSET?: string;
+  /** "pass": automatic jobs' messages skip the limiter (safety.ts); the stop and the job switches still hold */
+  GOVERNOR?: string;
+  /** engine ids allowed to see lead/seller/customer/buyer/applicant data (privacy.ts); empty by default */
+  PRIVATE_ENGINES?: string;
   /** Local hour of the morning brief (default 9). */
   BRIEF_HOUR?: string;
   /** Secret: the private iCal address of the owner's calendar (read-only). */
@@ -672,15 +677,14 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
     case "hold": {
       // /stop while the laptop is off: cloud jobs end, and reminders, the brief and new jobs wait until /resume;
       // the laptop gets the same command when it is back (so it stops too, then resumes in order)
-      const ctl = inc.text.trim().match(/^\/(stop|resume)(?:@\S+)?$/i)?.[1]?.toLowerCase();
+      const ctl = stopCommandOf(inc.text);
       if (ctl) {
         await env.DB.prepare("UPDATE updates SET state = 'held' WHERE update_id = ?").bind(updateId).run();
+        // the webhook already set the flag (laptop on or off); applying it again changes nothing
+        const st = await applyStop(env, ctl, stopAtOf(body) ?? now(), "telegram");
         if (ctl === "stop") {
-          const st = await stopWork(workDeps(env), null);
-          await kvSet(env, "paused", String(now()));
-          await tgSend(env, `Stopped.${st.stopped.length ? ` I ended cloud job${st.stopped.length > 1 ? "s" : ""} #${st.stopped.join(", #")}.` : ""}\n\nReminders, the morning brief and new cloud jobs wait until you tap Start again. Your laptop stops too when it's back.`);
+          await tgSend(env, `Stopped.${st.ended.length ? ` I ended cloud job${st.ended.length > 1 ? "s" : ""} #${st.ended.join(", #")}.` : ""}\n\nNothing goes out now: no posts, no replies, no reminders, no brief, no cloud jobs, until you tap Start again. Your laptop stops too when it's back.`);
         } else {
-          await kvSet(env, "paused", "");
           await tgSend(env, "Carrying on. Reminders that came due while I was stopped arrive now.");
         }
         return false;
@@ -1163,8 +1167,9 @@ async function geminiFile(env: Env, base: string, key: string, pdf: Uint8Array):
 
 async function acqJob(env: Env) {
   try {
+    if (await isPaused(env)) return;
     const msg = await acquiredTick(acqDeps(env));
-    if (msg) await tgSend(env, msg);
+    if (msg) await govSend(env, "alert", "rajuk")(msg);
   } catch (e) {
     console.log("rajuk la failed", String(e).slice(0, 300));
   }
@@ -1274,7 +1279,7 @@ async function findText(env: Env, q: string): Promise<string> {
   return [`🔎 "${q.trim()}":`, ...lines].join("\n");
 }
 
-async function sendBrief(env: Env): Promise<boolean> {
+async function sendBrief(env: Env, send: (t: string, m?: Markup) => Promise<boolean> = (t, m) => tgSend(env, t, m)): Promise<boolean> {
   const off = tzOff(env);
   const t = now();
   const from = localMidnight(t, off);
@@ -1298,7 +1303,7 @@ async function sendBrief(env: Env): Promise<boolean> {
   } catch (e) {
     console.log("learning report skipped", String(e));
   }
-  return tgSend(env, text, BRIEF_BUTTONS);
+  return send(text, BRIEF_BUTTONS);
 }
 
 /** /remind, /reminders, /unremind, /today, /tomorrow, /week, /brief, /alerts, /find. */
@@ -1375,6 +1380,10 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return workCommand(env, cmd.arg, inc, updateId);
     case "engines":
       return { text: await enginesText(env, dayStart(env)), markup: kb([[cmdBtn("🔄 Refresh", "/engines"), cmdBtn("🛠 Jobs", "/work")]]) };
+    case "cloudjobs":
+      return { text: await jobsText(govDeps(env), govDeps(env).pass) };
+    case "job":
+      return { text: await jobCommand(govDeps(env), cmd.arg) };
     case "hire":
       return hireCommand(hireDeps(env), cmd.arg, inc);
     case "ig":
@@ -1823,19 +1832,36 @@ async function postsReply(env: Env, updateId: number, question: string, m: Mirro
   return sent;
 }
 
-/** /stop while the laptop was off: reminders, the brief and new cloud jobs wait until /resume. */
+/** The one global stop (safety.ts): set by /stop from Telegram or the laptop, cleared by /resume. */
 async function isPaused(env: Env): Promise<boolean> {
-  return !!(await kvGet(env, "paused"));
+  return isStopped(env.DB);
 }
+
+/** /stop or /resume, from Telegram or relayed by the laptop. A stop ends the running cloud jobs too. Sends nothing. */
+async function applyStop(env: Env, which: "stop" | "resume", at: number, by: StopBy) {
+  const r = await setStop(env.DB, which === "stop", at, by, now());
+  const ended = which === "stop" && !r.stale ? (await stopWork(workDeps(env), null)).stopped : [];
+  if (r.changed) console.log(which === "stop" ? "stopped by" : "resumed by", by);
+  return { ...r, ended };
+}
+
+/** The sender for messages automatic jobs make (safety.ts): limits, quiet hours, the stop and the job switches. */
+function govDeps(env: Env): GovDeps {
+  return { DB: env.DB, now, off: tzOff(env), raw: (t, m) => tgSend(env, t, m as Markup | undefined), pass: (env.GOVERNOR || "").trim().toLowerCase() === "pass" };
+}
+const govSend = (env: Env, cls: MsgClass, job: JobName) => (t: string, m?: Markup) => governedSend(govDeps(env), cls, job, t, m);
 
 /** Every minute: the running cloud job moves one step; old jobs and ledger rows go. */
 async function workJob(env: Env) {
   try {
     await ensureSchema(env);
-    if (!(await isPaused(env))) await workTick(workDeps(env));
+    if (!(await isPaused(env)) && (await jobOn(env.DB, "work"))) await workTick(workDeps(env));
   } catch (e) {
     console.log("work tick failed", String(e).slice(0, 300));
   }
+  await workHousekeeping(env);
+}
+async function workHousekeeping(env: Env) {
   try {
     await workSchema(env.DB);
     await env.DB.prepare("DELETE FROM work_jobs WHERE state IN ('done','stopped','failed') AND at < ?").bind(now() - 30 * 86_400_000).run();
@@ -1849,8 +1875,9 @@ async function workJob(env: Env) {
 async function learnJob(env: Env) {
   try {
     await ensureSchema(env);
+    if (await isPaused(env)) return;
     const msg = await learnTick(learnDeps(env));
-    if (msg) await tgSend(env, msg, msg.startsWith("🧪") ? EVAL_BUTTONS : learnButtons(await learnOn(env.DB), !!(await lastChangedRun(env.DB))));
+    if (msg) await govSend(env, "digest", "learning")(msg, msg.startsWith("🧪") ? EVAL_BUTTONS : learnButtons(await learnOn(env.DB), !!(await lastChangedRun(env.DB))));
   } catch (e) {
     console.log("learning failed", String(e).slice(0, 300));
   }
@@ -1880,14 +1907,15 @@ async function morningBrief(env: Env) {
   if (!briefDue(now(), off, hour, await kvGet(env, "brief_date"), await flag(env, "brief_on", true))) return;
   if (await isPaused(env)) return;
   await kvSet(env, "brief_date", localDateKey(now(), off)); // claimed first: never twice in a day
-  await sendBrief(env);
+  await sendBrief(env, govSend(env, "digest", "brief"));
 }
 
 async function laptopAlerts(env: Env) {
+  if (await isPaused(env)) return;
   const alerted = (await kvGet(env, "down_alerted")) === "1";
   const step = alertStep({ on: await flag(env, "alerts_on", true), online: await isOnline(env), lastSeen: await lastSeen(env), alerted, now: now(), off: tzOff(env) });
   if (step.alerted !== alerted) await kvSet(env, "down_alerted", step.alerted ? "1" : "0");
-  if (step.send) await tgSend(env, step.send, ALERT_BUTTONS);
+  if (step.send) await govSend(env, "alert", "alerts")(step.send, ALERT_BUTTONS);
 }
 
 // ---------- hiring (hiring.ts) ----------
@@ -1928,8 +1956,10 @@ function hireDeps(env: Env): HireDeps {
 /** Every minute: score a couple of new applications, delete what is past its date, and the morning digest. */
 async function hiringJob(env: Env) {
   try {
-    await hireTick(hireDeps(env));
-    await morningDigest(hireDeps(env));
+    if (await isPaused(env)) return;
+    const d: HireDeps = { ...hireDeps(env), send: govSend(env, "digest", "hiring") };
+    await hireTick(d);
+    await morningDigest(d);
   } catch (e) {
     console.log("hiring failed", String(e).slice(0, 300));
   }
@@ -1969,11 +1999,12 @@ function schedDeps(env: Env): SchedDeps {
 
 /** Every minute: answer Instagram comments and DMs, publish what is due. Each is off until its secrets are set. */
 async function socialJob(env: Env) {
-  for (const [name, job] of [
-    ["instagram", () => igTick(igDeps(env))],
-    ["post queue", () => schedTick(schedDeps(env))],
+  for (const [name, sw, job] of [
+    ["instagram", "replies", () => igTick({ ...igDeps(env), send: govSend(env, "inbox", "replies") })],
+    ["post queue", "posting", () => schedTick({ ...schedDeps(env), send: govSend(env, "inbox", "posting") })],
   ] as const) {
     try {
+      if ((await isPaused(env)) || !(await jobOn(env.DB, sw))) continue;
       await job();
     } catch (e) {
       console.log(`${name} failed`, String(e).slice(0, 300));
@@ -1993,6 +2024,40 @@ async function newMenuOnce(env: Env) {
   }
 }
 
+/** When he typed it (Telegram's own time), so a late relay of an older /stop never undoes a newer /resume. A button
+ *  press has no time of its own: null (the time it arrived is used). */
+function stopAtOf(u: any): number | null {
+  const d = Number(u?.message?.date ?? u?.edited_message?.date);
+  return Number.isFinite(d) && d > 0 ? d * 1000 : null;
+}
+
+/** The laptop's side of the one stop (key: EDGE_KEY, like /edge/heartbeat). GET: the state. POST {"op":"stop"|"resume","at":ms}:
+ *  applies it (newest wins). POST {"op":"job","name":"brief","on":false}: a job switch. Sends no message. */
+async function onCtl(req: Request, env: Env): Promise<Response> {
+  if (req.method === "POST") {
+    let p: any = {};
+    try {
+      p = await req.json();
+    } catch {
+      return json({ ok: false, error_code: 400, description: "not JSON" }, 400);
+    }
+    if (p?.op === "stop" || p?.op === "resume") {
+      const at = Number(p.at);
+      const r = await applyStop(env, p.op, Number.isFinite(at) && at > 0 ? at : now(), "laptop");
+      return json({ ok: true, ...r.state, changed: r.changed, stale: r.stale, ended: r.ended });
+    }
+    if (p?.op === "job") {
+      const j = jobOfName(String(p.name ?? ""));
+      if (!j || typeof p.on !== "boolean") return json({ ok: false, error_code: 400, description: "job needs a known name and on: true|false" }, 400);
+      await jobCommand(govDeps(env), `${p.on ? "on" : "off"} ${j}`);
+    } else return json({ ok: false, error_code: 400, description: "op must be stop, resume or job" }, 400);
+  } else if (req.method !== "GET") return json({ ok: false, error_code: 405, description: "GET or POST" }, 405);
+  const st = await stopState(env.DB);
+  const off: string[] = [];
+  for (const j of JOB_LIST) if (!(await jobOn(env.DB, j))) off.push(j);
+  return json({ ok: true, ...st, jobs_off: off });
+}
+
 async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!safeEqual(req.headers.get("x-telegram-bot-api-secret-token") || "", env.WEBHOOK_SECRET)) return new Response("forbidden", { status: 403 });
   let u: any;
@@ -2008,6 +2073,9 @@ async function onWebhook(req: Request, env: Env, ctx: ExecutionContext): Promise
   // his reply to an Instagram draft's Edit prompt becomes /ig send <id> <his words>
   rewriteIgEdit(u);
   const inc = extractOwner(u, Number(env.TELEGRAM_USER_ID));
+  // /stop and /resume act on the cloud at once, laptop on or off; the laptop still gets the message and answers it
+  const ctl = inc && !inc.forwarded ? stopCommandOf(inc.text) : null;
+  if (ctl) await applyStop(env, ctl, stopAtOf(u) ?? now(), "telegram");
   // voice notes are typed out first ('enriching' is invisible to the laptop); cloud-only commands, photos and
   // documents are answered here whether or not the laptop is on ('cloud' is invisible to the laptop too)
   const speech = isSpeech(inc, u) && !!env.AI;
@@ -2099,7 +2167,8 @@ async function onHeartbeat(req: Request, env: Env): Promise<Response> {
   const asked = Number((await kvGet(env, "teach_request")) ?? 0);
   const teach = asked > Number((await kvGet(env, "teach_ack")) ?? 0);
   if (teach) await kvSet(env, "teach_ack", String(asked));
-  return json({ ok: true, log: rows.results, teach });
+  const st = await stopState(env.DB);
+  return json({ ok: true, log: rows.results, teach, stopped: st.stopped, stop_at: st.at });
 }
 
 /** Make sure Telegram sends every update type the edge handles (edits and button presses too). Runs from the
@@ -2120,7 +2189,7 @@ async function ensureWebhookUpdates(env: Env) {
 }
 
 /** Every minute: messages the laptop stopped collecting (it went off mid-way) are handled in the cloud. */
-async function sweep(env: Env) {
+async function sweep(env: Env, stopped = false) {
   await kvSet(env, "sweep_at", String(now()));
   // housekeeping runs whether or not the laptop is online
   // a background answer that was cut off (Worker stopped) goes back to the queue (the laptop or the cloud takes it)
@@ -2139,8 +2208,10 @@ async function sweep(env: Env) {
   for (const r of retry.results) await edgeHandle(env, r.update_id, JSON.parse(r.body));
   // a saved reply whose message is finished or dropped is never needed again
   await env.DB.prepare("DELETE FROM kv WHERE k LIKE 'unsent:%' AND CAST(substr(k, 8) AS INTEGER) NOT IN (SELECT update_id FROM updates WHERE state IN ('cloud','edge_working','queued','enriching'))").run();
+  // automatic sends: none while stopped; each has its own switch (/job)
   for (const [name, job] of [["reminders", fireReminders], ["brief", morningBrief], ["alerts", laptopAlerts]] as const) {
     try {
+      if (stopped || !(await jobOn(env.DB, name))) continue;
       await job(env);
     } catch (e) {
       console.log(`${name} failed`, String(e));
@@ -2148,6 +2219,12 @@ async function sweep(env: Env) {
   }
   await env.DB.prepare("DELETE FROM updates WHERE state IN ('delivered','edge_done','ignored') AND received_at < ?").bind(now() - 7 * 86400_000).run();
   await env.DB.prepare("DELETE FROM edge_log WHERE at < ?").bind(now() - 30 * 86400_000).run();
+  try {
+    if (!stopped) await flushHeld(govDeps(env)); // from 8 AM: what the quiet hours held
+    await govHousekeeping(env.DB, now(), tzOff(env));
+  } catch (e) {
+    console.log("held messages failed", String(e).slice(0, 200));
+  }
   try {
     await memoryHousekeeping(env);
   } catch (e) {
@@ -2182,6 +2259,7 @@ export default {
     if (url.pathname === "/edge/mem/sync" && req.method === "POST") return keyOk(req, env) ? onMemSync(req, env) : unauthorized();
     if (url.pathname === "/edge/mirror" && req.method === "POST") return keyOk(req, env) ? onMirror(req, env) : unauthorized();
     if (url.pathname === "/edge/heartbeat" && req.method === "POST") return keyOk(req, env) ? onHeartbeat(req, env) : unauthorized();
+    if (url.pathname === "/edge/ctl") return keyOk(req, env) ? onCtl(req, env) : unauthorized();
     if (url.pathname === "/edge/learn/queue" && req.method === "GET") return keyOk(req, env) ? onLearnQueue(env, url) : unauthorized();
     if (url.pathname === "/edge/learn/import" && req.method === "POST") return keyOk(req, env) ? onLearnImport(req, env) : unauthorized();
     if (url.pathname === "/edge/post/media" && req.method === "POST") return keyOk(req, env) ? onPostMedia(req, env) : unauthorized();
@@ -2202,23 +2280,39 @@ export default {
     // public apply pages for open roles: no key, but rate limited and size limited
     if (url.pathname.startsWith("/apply/")) return onApply(req, hireDeps(env), url);
     if (url.pathname.startsWith("/tour/") && req.method === "GET") return onTour(env.DB, url);
-    if (url.pathname === "/video/next" && req.method === "POST") return videoKeyOk(req, env.VIDEO_KEY) ? onVideoNext({ DB: env.DB, now }) : unauthorized();
+    if (url.pathname === "/video/next" && req.method === "POST") {
+      if (!videoKeyOk(req, env.VIDEO_KEY)) return unauthorized();
+      return (await isStopped(env.DB)) ? json({ job: null }) : onVideoNext({ DB: env.DB, now }); // stopped: no new video job
+    }
     if (url.pathname === "/video/done" && req.method === "POST")
       return videoKeyOk(req, env.VIDEO_KEY) ? onVideoDone(req, { DB: env.DB, now }, (t) => tgSend(env, t)) : unauthorized();
     // media links for scheduled posts (Meta fetches them at publish time)
     if (url.pathname.startsWith("/m/") && req.method === "GET") return serveMedia(env, url.pathname.slice(3));
     // WhatsApp Cloud API webhook: GET is Meta's one-time check, POST must carry Meta's signature (whatsapp.ts)
     if (url.pathname === "/wa/webhook" && req.method === "GET") return waVerify(url, env.WA_VERIFY_TOKEN);
-    if (url.pathname === "/wa/webhook" && req.method === "POST") return waReceive(req, igDeps(env));
+    if (url.pathname === "/wa/webhook" && req.method === "POST") return waReceive(req, { ...igDeps(env), send: govSend(env, "inbox", "replies") });
     return new Response("not found", { status: 404 });
   },
   async scheduled(_e: ScheduledController, env: Env, ctx: ExecutionContext) {
     const e = cleanEnv(env);
-    ctx.waitUntil(sweep(e));
-    ctx.waitUntil(learnJob(e));
+    // the stop is checked FIRST: while stopped only his own messages are answered and housekeeping runs (nothing
+    // that sends by itself). If the flag can't be read, nothing automatic runs either.
+    let stopped = true;
+    try {
+      stopped = await isStopped(e.DB);
+    } catch (err) {
+      console.log("stop flag unreadable, running nothing automatic", String(err).slice(0, 200));
+    }
+    ctx.waitUntil(sweep(e, stopped));
+    if (stopped) {
+      ctx.waitUntil(workHousekeeping(e));
+      return;
+    }
+    const gate = (job: JobName, run: (env: Env) => Promise<void>) => ctx.waitUntil((async () => ((await jobOn(e.DB, job)) ? run(e) : undefined))().catch((err) => console.log(job, "failed", String(err).slice(0, 200))));
+    gate("learning", learnJob);
     ctx.waitUntil(workJob(e));
-    ctx.waitUntil(hiringJob(e));
+    gate("hiring", hiringJob);
     ctx.waitUntil(socialJob(e));
-    ctx.waitUntil(acqJob(e));
+    gate("rajuk", acqJob);
   },
 } satisfies ExportedHandler<Env>;
