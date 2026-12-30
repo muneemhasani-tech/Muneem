@@ -17,7 +17,7 @@ His rule (28 Dec 2026): a user is never shown more than 3 choices at a step.
 | Home | Next | Then |
 |---|---|---|
 | My day | Calendar | Today · Tomorrow · This week |
-| | ⏰ Remind me | New reminder · My reminders · Morning brief (now, on or off, link calendar) |
+| | Remind me | New reminder · My reminders · Morning brief (now, on or off, link calendar) |
 | | Do a job | New job · Check on jobs (my jobs, recent tasks, schedules) · Laptop helpers (Claude Code, skills, stop) |
 | Property | Money | Registration cost · Loan and rent (loan, rent or buy, rental income) · Price check (per sqft, katha to sqft, MRA fee) |
 | | Land | Check a plot (land look, find a plot, plot report) · Papers needed (papers, free land checks) · Saved places (nearby, pins) |
