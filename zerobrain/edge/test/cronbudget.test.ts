@@ -18,12 +18,14 @@
 // Measured on c0cd2de (31 Dec 2026); the gate below FAILS on that commit, on purpose (not weakened):
 //   minute                              D1 queries   fetches
 //   cold isolate, nothing due                143         7
-//   busy minute                              551        56   <- over Cloudflare's hard 50
-//   busy minute again                        493        40
-//   next minute, backlog drains              244        25
+//   busy minute                              552        56   <- over Cloudflare's hard 50
+//   busy minute again                        478        40
+//   next minute, backlog drains              212        25
 //   idle minute                              105         6
 // Busy minute by job: socialJob 273 D1 / 38 fetch (igTick 236/33: 15 Graph + 14 Telegram + 4 AI; schedTick 37/5),
-// learnJob 134/5, sweep 84/8 (edgeHandle 44/4), hiringJob 24/2, workJob 18/1, acqJob 3/0, unattributed 15/2.
+// learnJob 134/5, sweep 84/8 (edgeHandle 44/4), hiringJob 25/2, workJob 18/1, acqJob 3/0, unattributed 15/2.
+// The 56 needs the daily jobs in the same minute (learning 5, brief 1, hiring digest 2; live hours 3, 9 and 20):
+// without them the busy minute is about 48, at the wall rather than over it.
 // Most of the D1 count is single-key kv reads (SELECT v FROM kv WHERE k = ?: 82 in the busy minute, 54 idle) and
 // the engine-choice queries (6 per AI call). Proposed fixes, not made here:
 //   fetches: the Graph Budget (Instagram 12 + Facebook 10 + WhatsApp 6 + posts 14 = 42) does not count the
@@ -68,7 +70,9 @@ const zero = (): Tally => ({ d1: 0, fetch: 0, internal: 0 });
 function who(): { job: string; sub: string } {
   const st = new Error().stack ?? "";
   const has = (n: string) => new RegExp(`\\bat (async )?(Object\\.)?${n} `).test(st);
-  return { job: JOBS.find(has) ?? "(unattributed)", sub: SUBJOBS.find(has) ?? "(rest of job)" };
+  // a job another branch adds is named by its outermost function in src/index.ts (scheduled itself excluded)
+  const outer = [...st.matchAll(/at (?:async )?(?:Object\.)?([\w$]+) \([^)]*src[\\/]index\.ts/g)].map((m) => m[1]).filter((n) => n !== "scheduled").at(-1);
+  return { job: JOBS.find(has) ?? (outer ? `${outer}?` : "(unattributed)"), sub: SUBJOBS.find(has) ?? "(rest of job)" };
 }
 const bump = (o: Record<string, number>, k: string) => void (o[k] = (o[k] ?? 0) + 1);
 
@@ -214,7 +218,15 @@ async function harness() {
     return outside(u, String(init.method ?? input?.method ?? "GET").toUpperCase());
   });
   const internal = () => c.add("internal");
-  const AI = { run: async () => (internal(), { response: LLM_TEXT, choices: [{ message: { content: LLM_TEXT } }] }) };
+  // the private engine (Workers AI) scores job applications: a scoring prompt gets a scorecard, as on live
+  const SCORE = JSON.stringify({ points: [{ n: 1, score: 2, quote: "I sold 12 flats last year", reason: "sold flats" }, { n: 2, score: 0, quote: "", reason: "not said" }] });
+  const AI = {
+    run: async (_m: string, input: unknown) => {
+      internal();
+      const text = /score|points/i.test(JSON.stringify(input ?? "")) ? SCORE : LLM_TEXT;
+      return { response: text, choices: [{ message: { content: text } }] };
+    },
+  };
   const store = new Map<string, unknown>();
   const MEDIA_KV = { get: async (k: string) => (internal(), store.get(k) ?? null), put: async (k: string, v: unknown) => (internal(), store.set(k, v)), delete: async (k: string) => (internal(), store.delete(k)), getWithMetadata: async (k: string) => (internal(), { value: store.get(k) ?? null, metadata: null }) };
   const env: any = {
@@ -305,10 +317,17 @@ function measure(): Promise<Measured> {
       briefDate: kvv("brief_date"),
       learnDate: kvv("learn_date"),
       failedBusy: [...h.failed],
+      appStage: one("SELECT stage, tries, note FROM hr_apps ORDER BY id LIMIT 1"),
+      engFails: h.raw.prepare("SELECT engine, kind, err FROM eng_calls WHERE ok = 0").all(),
+      learnJobRow: kvv("learn_job"),
+      workJob: one("SELECT state, phase, note FROM work_jobs ORDER BY id LIMIT 1"),
     };
+    if (process.env.CRONBUDGET_PROBE) writeFileSync(process.env.CRONBUDGET_PROBE, JSON.stringify(facts, null, 1));
     // the next minute: the same load again (new reminders, posts, comments, WhatsApp messages)
     await seed(h.plain, T + MIN);
     ticks.push({ label: "busy minute again (T+1 min)", r: await h.tick(T + MIN) });
+    facts.backoffNext = ["ig", "fb", "wa"].map((p) => Number(kvv(`${p}_backoff_until`) ?? 0));
+    facts.failedLater = [...h.failed];
     facts.publishedPosts = one("SELECT COUNT(*) AS n FROM sched_results WHERE ext_id IS NOT NULL").n;
     // the floor: a minute with nothing new anywhere (what a quiet minute of the day costs)
     fresh = false;
@@ -339,7 +358,12 @@ describe("cron budget: one busy minute on the free plan", () => {
     expect(facts.briefDate).toBe("2026-12-31");
     expect(facts.learnDate).toBe("2026-12-31");
     expect(facts.publishedPosts as number).toBeGreaterThan(0);
-  });
+    expect((facts.appStage as any).stage).toBe("scored"); // the application was really scored, not retried
+    expect(facts.engFails).toEqual([]);
+    expect(JSON.parse(facts.learnJobRow as string)).toMatchObject({ run: "2026-12-31", failures: 0 });
+    expect(facts.backoffNext).toEqual([0, 0, 0]);
+    expect(facts.failedLater).toEqual([]);
+  }, 60_000); // seventeen cron minutes with deep stack traces: slow when the whole suite runs in parallel
 
   it(`every minute stays within ${BUDGET.d1} D1 queries and ${BUDGET.fetch} fetches`, async () => {
     const { ticks } = await measure();
@@ -347,5 +371,5 @@ describe("cron budget: one busy minute on the free plan", () => {
       expect.soft(r.total.d1, report(`${label}: over the D1 budget`, r)).toBeLessThanOrEqual(BUDGET.d1);
       expect.soft(r.total.fetch, report(`${label}: over the fetch budget`, r)).toBeLessThanOrEqual(BUDGET.fetch);
     }
-  });
+  }, 60_000);
 });
