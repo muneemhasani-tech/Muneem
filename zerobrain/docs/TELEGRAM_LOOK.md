@@ -21,7 +21,7 @@ wallpaper or its own photo by itself, so this is a pack he applies once. The col
 - **Name:** ZeroBrain by MRA
 - **About (113 of 120 characters):** Own Dhaka property with certainty. ZeroBrain is MRA Real Estate's helper: costs, land checks, listings and posts.
 - **Description:** Own Dhaka property with certainty.
-  Hi, I'm ZeroBrain, MRA Real Estate's helper. I help with buying costs, loan payments, land records, listings and MRA's posts, and I check the paperwork before you sign.
+  Hi, I'm ZeroBrain, MRA Real Estate's helper. I help with buying costs, loan payments, land records, listings and MRA's posts.
   Tap Start, then pick one of three buttons: My day, Property or MRA. You can also type or send a voice note.
   mrarealestatebd.com
 
