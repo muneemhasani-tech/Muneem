@@ -46,7 +46,7 @@ fn engine(id: &str) -> Engine {
 }
 
 #[tokio::test]
-async fn p15_the_fallback_engine_sees_the_scrubbed_text_and_a_lead_turn_reaches_no_engine() {
+async fn p15_the_fallback_engine_sees_the_scrubbed_text_and_a_seller_turn_reaches_no_engine() {
     let d = tempfile::tempdir().unwrap();
     let a = Arc::new(Seen { fail: false.into(), seen: Mutex::new(vec![]) });
     let b = Arc::new(Seen { fail: false.into(), seen: Mutex::new(vec![]) });
@@ -63,10 +63,29 @@ async fn p15_the_fallback_engine_sees_the_scrubbed_text_and_a_lead_turn_reaches_
     for s in &all {
         assert!(s.contains("[PHONE]") && !s.contains("01700000001") && s.contains("1450 sqft"), "{s}");
     }
-    let tag = TurnTag { data_class: Some("lead".into()), ..TurnTag::new("chat", "t-lead") };
+    let tag = TurnTag { data_class: Some("seller".into()), ..TurnTag::new("chat", "t-seller") };
     let e = with_turn(tag, r.chat(req)).await.unwrap_err();
     assert!(format!("{e:#}").contains("privacy_block"), "{e:#}");
-    assert_eq!(a.seen.lock().unwrap().len() + b.seen.lock().unwrap().len(), 2, "no engine saw the lead turn");
+    assert_eq!(a.seen.lock().unwrap().len() + b.seen.lock().unwrap().len(), 2, "no engine saw the seller turn");
+}
+
+#[tokio::test]
+async fn a_lead_turn_reaches_a_free_engine_with_phones_hidden_but_customer_and_seller_turns_do_not() {
+    // the owner's decision (31 Dec): lead data stays on the free models; phones stay scrubbed
+    let d = tempfile::tempdir().unwrap();
+    let f = Arc::new(Seen { fail: false.into(), seen: Mutex::new(vec![]) });
+    let r = RoutedLlm::new(vec![Link { engine: engine("free1"), llm: f.clone() }], zerobrain::engines::catalog().router.clone(), Arc::new(EngineLedger::open(d.path(), 0)));
+    let req = ChatRequest { messages: vec![Message::new("user", "lead @test_user commented 'price?' on the 1450 sqft flat, call 01700000001")], ..Default::default() };
+    let tag = TurnTag { data_class: Some("lead".into()), ..TurnTag::new("chat", "t-lead") };
+    assert_eq!(with_turn(tag, r.chat(req.clone())).await.unwrap().content, "ok");
+    let s = f.seen.lock().unwrap()[0].clone();
+    assert!(s.contains("@test_user") && s.contains("price?") && s.contains("1450 sqft") && s.contains("[PHONE]") && !s.contains("01700000001"), "{s}");
+    for c in ["customer", "seller"] {
+        let tag = TurnTag { data_class: Some(c.into()), ..TurnTag::new("chat", "t-x") };
+        let e = with_turn(tag, r.chat(req.clone())).await.unwrap_err();
+        assert!(format!("{e:#}").contains("privacy_block"), "{c}: {e:#}");
+    }
+    assert_eq!(f.seen.lock().unwrap().len(), 1, "only the lead turn reached the engine");
 }
 
 #[tokio::test]

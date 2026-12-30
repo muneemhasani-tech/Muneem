@@ -773,7 +773,7 @@ impl LlmProvider for Private {
     }
     async fn chat(&self, mut req: ChatRequest) -> Result<Message> {
         let tag = current_turn().unwrap_or_default();
-        privacy_filter(&mut req, tag.data_class.as_deref(), &tag.names).map_err(anyhow::Error::new)?;
+        privacy_filter(&mut req, crate::privacy::call_class(tag.data_class.as_deref()), &tag.names).map_err(anyhow::Error::new)?;
         self.inner.chat(req).await
     }
 }
@@ -908,7 +908,8 @@ impl RoutedLlm {
         if is_free(&link.engine.id) {
             let tag = current_turn().unwrap_or_default();
             // an engine the owner named in PRIVATE_ENGINES may see protected data (still scrubbed); none by default
-            let class = if private_engine(&link.engine.id) { None } else { tag.data_class.as_deref() };
+            // lead text may go to a free engine (owner, 31 Dec), scrubbed; buyer/seller/customer/applicant may not
+            let class = if private_engine(&link.engine.id) { None } else { crate::privacy::call_class(tag.data_class.as_deref()) };
             if let Err(b) = privacy_filter(&mut req, class, &tag.names) {
                 self.ledger.record(&Row { at: Utc::now().timestamp_millis(), engine: link.engine.id.clone(), kind: kind.into(), reference: reference.into(), err: "privacy".into(), ..Default::default() });
                 return Err(anyhow::Error::new(b));

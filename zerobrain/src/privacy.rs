@@ -1,5 +1,6 @@
 //! Privacy filter for every free-engine call (research-safe-dayplan.md section 1j). Two layers:
-//! 1. Fail closed by data class: a request marked lead, seller, customer or applicant never goes to a free engine.
+//! 1. Fail closed by data class: a request marked seller, customer, buyer or applicant never goes to a free engine
+//!    (lead requests do since 31 Dec, scrubbed, by the owner's decision: see `call_class`).
 //! 2. Scrub the rest: phones (Bangla and full-width digits too), WhatsApp / tel / viber links, emails, landlines
 //!    after a phone word, and names after an honorific or given as structured fields. Prices, sizes, dag,
 //!    khatian, plot and road numbers and dates are kept.
@@ -41,6 +42,14 @@ impl std::fmt::Display for Blocked {
     }
 }
 impl std::error::Error for Blocked {}
+
+/// The class a model call carries. Lead data runs on the free engines, Gemini included (the owner's decision,
+/// 31 Dec: "keep lead data on free models"), with phones and contacts still scrubbed; buyer, seller, customer
+/// and applicant text stays blocked. Mirrors the Worker's jobClass (edge/src/work.ts): the class itself, and the
+/// shared vectors, still list lead as restricted.
+pub fn call_class(class: Option<&str>) -> Option<&str> {
+    class.filter(|c| !c.trim().eq_ignore_ascii_case("lead"))
+}
 
 /// Refuse a blocked data class.
 pub fn check_class(class: Option<&str>) -> Result<(), Blocked> {
@@ -236,6 +245,18 @@ mod tests {
         }
         assert!(check_class(Some("public")).is_ok() && check_class(None).is_ok());
         assert!(filter_texts(Some("lead"), &[], &["nothing private"]).unwrap_err().to_string().starts_with("privacy_block"));
+    }
+
+    #[test]
+    fn lead_calls_go_through_scrubbed_but_the_other_private_classes_stay_blocked() {
+        assert_eq!(call_class(Some("lead")), None);
+        assert_eq!(call_class(Some(" Lead ")), None);
+        let (out, h) = filter_texts(call_class(Some("lead")), &[], &["lead @test_user asked about 5 katha, call 01700000001"]).unwrap();
+        assert_eq!(out[0], "lead @test_user asked about 5 katha, call [PHONE]");
+        assert_eq!(h.phone, 1);
+        for c in ["seller", "customer", "buyer", "applicant"] {
+            assert!(filter_texts(call_class(Some(c)), &[], &["anything"]).is_err(), "{c}");
+        }
     }
 
     #[test]
