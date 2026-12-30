@@ -224,7 +224,8 @@ impl Executor {
         let system = format!("{PROTOCOL}{}{}", crate::swarm::playbook(swarm, self.cfg.swarm_max_agents), if map.is_some() { crate::codemap::MAP_NOTE } else { "" });
         let tools = if agents.is_some() { format!("{},Agent", self.cfg.allowed_tools) } else { self.cfg.allowed_tools.clone() };
         let tools = if map.is_some() { crate::codemap::CodeMap::tools(&tools) } else { tools };
-        let engine = self.cfg.code_engine;
+        // CODE_ENGINE=claude-for-self: Claude Code only for jobs in ZeroBrain's own code folders
+        let engine = self.cfg.code_engine.for_job(&ws, &self.cfg.claude_only_dirs);
         let mut claude_out: Option<Result<std::process::Output, String>> = None;
         if engine != CodeEngine::OpenCode {
             let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
@@ -287,7 +288,19 @@ impl Executor {
                 allowed_tools: tools.clone(),
                 agents: agents.clone(),
                 mcp: map.map(|m| m.mcp_config(&ws)),
-                instructions: vec![crate::opencode::lessons_path(&self.cfg.data_dir)],
+                instructions: {
+                    // what Claude Code would have read: the folder's CLAUDE.md files, the code lessons, and
+                    // worked examples from finished jobs like this one (handoff.rs)
+                    let mut v = crate::handoff::role_files(&ws);
+                    v.push(crate::opencode::lessons_path(&self.cfg.data_dir));
+                    if let Some(book) = crate::handoff::casebook(doc.tasks(), &task.directive, id) {
+                        let p = artifacts.join("casebook.md");
+                        if std::fs::create_dir_all(&artifacts).is_ok() && std::fs::write(&p, redact(&book, &self.cfg.secrets())).is_ok() {
+                            v.push(p);
+                        }
+                    }
+                    v
+                },
                 private: !crate::opencode::is_public(&ws, &self.cfg.opencode_public_dirs),
                 max_steps: self.cfg.opencode_max_steps,
                 env,
