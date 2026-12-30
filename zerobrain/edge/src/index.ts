@@ -155,6 +155,7 @@ import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rem
 import { IgDeps, hasRule, igCommand, igTick, rewriteIgEdit, triggerWord } from "./instagram";
 import { waReceive, waVerify } from "./whatsapp";
 import { kvMedia } from "./kvmedia";
+import { chiefCommand, onRadarGet, onRnd, radarTick, type ChiefDeps } from "./chief";
 import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, scheduleStored, schedTick, storeDesign, serveMedia } from "./scheduler";
 
 export interface Env {
@@ -1444,6 +1445,8 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return { text: await enginesText(env, dayStart(env)), markup: kb([[cmdBtn("🔄 Refresh", "/engines"), cmdBtn("🛠 Jobs", "/work")]]) };
     case "hire":
       return hireCommand(hireDeps(env), cmd.arg, inc);
+    case "chief":
+      return chiefCommand(chiefDeps(env), cmd.arg);
     case "ig":
       return igCommand(igDeps(env), cmd.arg, inc.edited);
     case "queue":
@@ -2012,6 +2015,21 @@ function hireDeps(env: Env): HireDeps {
   return { env, now, off: tzOff(env), dayStart: () => dayStart(env), send: (t, m) => tgSend(env, t, m), salt: env.EDGE_KEY, digestHour: Number(env.BRIEF_HOUR || BRIEF_HOUR_DEFAULT) };
 }
 
+// ---------- department chiefs (chief.ts) ----------
+
+function chiefDeps(env: Env): ChiefDeps {
+  return { DB: env.DB, now, off: tzOff(env) };
+}
+
+/** Every minute: the weekly official-feeds check reads at most one feed (off until /chief radar on). */
+async function chiefJob(env: Env) {
+  try {
+    await radarTick(chiefDeps(env));
+  } catch (e) {
+    console.log("chief radar failed", String(e).slice(0, 300));
+  }
+}
+
 /** Every minute: score a couple of new applications, delete what is past its date, and the morning digest. */
 async function hiringJob(env: Env) {
   try {
@@ -2273,6 +2291,8 @@ export default {
     if (url.pathname === "/edge/learn/import" && req.method === "POST") return keyOk(req, env) ? onLearnImport(req, env) : unauthorized();
     if (url.pathname === "/edge/post/media" && req.method === "POST") return keyOk(req, env) ? onPostMedia(req, env) : unauthorized();
     if (url.pathname === "/edge/post/start" && req.method === "POST") return keyOk(req, env) ? onPostStart(req, env) : unauthorized();
+    if (url.pathname === "/edge/rnd" && req.method === "POST") return keyOk(req, env) ? onRnd(req, chiefDeps(env)) : unauthorized();
+    if (url.pathname === "/edge/rnd/radar" && req.method === "GET") return keyOk(req, env) ? onRadarGet(chiefDeps(env), url) : unauthorized();
     if (url.pathname === "/health") {
       if (!keyOk(req, env)) return unauthorized();
       const seen = await lastSeen(env);
@@ -2307,5 +2327,6 @@ export default {
     ctx.waitUntil(hiringJob(e));
     ctx.waitUntil(socialJob(e));
     ctx.waitUntil(acqJob(e));
+    ctx.waitUntil(chiefJob(e));
   },
 } satisfies ExportedHandler<Env>;

@@ -173,6 +173,8 @@ export type CloudCmd =
   | { op: "engines" }
   /** the hiring engine (hiring.ts): roles, the digest and his decisions */
   | { op: "hire"; arg: string }
+  /** department chiefs (chief.ts): scorecards, R&D ideas, experiments */
+  | { op: "chief"; arg: string }
   /** Instagram comment and DM replies (instagram.ts) */
   | { op: "ig"; arg: string }
   /** the post queue (scheduler.ts): schedule a post, list and change the queue */
@@ -256,6 +258,9 @@ export function parseCloudCommand(text: string): CloudCmd | null {
       return { op: "engines" };
     case "hire":
       return { op: "hire", arg };
+    case "chief":
+    case "chiefs":
+      return { op: "chief", arg };
     case "ig":
     case "instagram":
     case "inbox":
