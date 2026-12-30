@@ -1,0 +1,19 @@
+{
+  "name": "mra-rnd-seo",
+  "version": 1,
+  "desc": "MRA chief of SEO: weekly research of the last 90 days from trusted sources, compared with MRA's numbers. Proposals only. Runs in Claude Code.",
+  "kind": "claude",
+  "phrases": [
+    "seo research",
+    "research seo"
+  ],
+  "directive": "Use the mra-rnd-seo skill.",
+  "workspace_env": "MRA_WORKSPACE",
+  "schedule": {
+    "days": "tue",
+    "time": "19:15",
+    "tz_offset_minutes": 360,
+    "not_before": "19:00",
+    "catchup_minutes": 45
+  }
+}

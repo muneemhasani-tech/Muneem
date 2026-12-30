@@ -1,0 +1,19 @@
+{
+  "name": "mra-rnd-ads",
+  "version": 1,
+  "desc": "MRA chief of Paid ads: weekly research of the last 90 days from trusted sources, compared with MRA's numbers. Proposals only. Runs in Claude Code.",
+  "kind": "claude",
+  "phrases": [
+    "ads research",
+    "research ads"
+  ],
+  "directive": "Use the mra-rnd-ads skill.",
+  "workspace_env": "MRA_WORKSPACE",
+  "schedule": {
+    "days": "wed",
+    "time": "19:15",
+    "tz_offset_minutes": 360,
+    "not_before": "19:00",
+    "catchup_minutes": 45
+  }
+}

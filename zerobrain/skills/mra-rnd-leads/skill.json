@@ -1,0 +1,19 @@
+{
+  "name": "mra-rnd-leads",
+  "version": 1,
+  "desc": "MRA chief of Leads & sales: weekly research of the last 90 days from trusted sources, compared with MRA's numbers. Proposals only. Runs in Claude Code.",
+  "kind": "claude",
+  "phrases": [
+    "leads research",
+    "research leads"
+  ],
+  "directive": "Use the mra-rnd-leads skill.",
+  "workspace_env": "MRA_WORKSPACE",
+  "schedule": {
+    "days": "sun",
+    "time": "19:15",
+    "tz_offset_minutes": 360,
+    "not_before": "19:00",
+    "catchup_minutes": 45
+  }
+}

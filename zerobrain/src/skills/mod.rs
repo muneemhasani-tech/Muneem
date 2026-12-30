@@ -162,6 +162,18 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("mra-chrome-helper/SKILL.md", include_str!("../../skills/mra-chrome-helper/SKILL.md")),
     ("mra-website-manager/skill.json", include_str!("../../skills/mra-website-manager/skill.json")),
     ("mra-website-manager/SKILL.md", include_str!("../../skills/mra-website-manager/SKILL.md")),
+    ("mra-rnd-leads/skill.json", include_str!("../../skills/mra-rnd-leads/skill.json")),
+    ("mra-rnd-leads/SKILL.md", include_str!("../../skills/mra-rnd-leads/SKILL.md")),
+    ("mra-rnd-content/skill.json", include_str!("../../skills/mra-rnd-content/skill.json")),
+    ("mra-rnd-content/SKILL.md", include_str!("../../skills/mra-rnd-content/SKILL.md")),
+    ("mra-rnd-seo/skill.json", include_str!("../../skills/mra-rnd-seo/skill.json")),
+    ("mra-rnd-seo/SKILL.md", include_str!("../../skills/mra-rnd-seo/SKILL.md")),
+    ("mra-rnd-ads/skill.json", include_str!("../../skills/mra-rnd-ads/skill.json")),
+    ("mra-rnd-ads/SKILL.md", include_str!("../../skills/mra-rnd-ads/SKILL.md")),
+    ("mra-rnd-land/skill.json", include_str!("../../skills/mra-rnd-land/skill.json")),
+    ("mra-rnd-land/SKILL.md", include_str!("../../skills/mra-rnd-land/SKILL.md")),
+    ("mra-rnd-ops/skill.json", include_str!("../../skills/mra-rnd-ops/skill.json")),
+    ("mra-rnd-ops/SKILL.md", include_str!("../../skills/mra-rnd-ops/SKILL.md")),
 ];
 
 /// Returns how many files were written. A skill folder that already exists is left alone entirely.
