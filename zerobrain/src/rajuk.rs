@@ -111,23 +111,32 @@ pub async fn run(arg: &str) -> String {
     if !m.is_empty() {
         return format!("For RAJUK's free owner search I still need: {}.\n\n{USAGE}", m.join("; "));
     }
+    let _browser = match crate::landlook::owner_browser("rajuk").await {
+        Ok(g) => g,
+        Err(e) => return e,
+    };
     let Ok(_turn) = crate::landlook::ONE_AT_A_TIME.try_lock() else {
         return "⏳ Another land lookup is running. Send this one again when it answers.".into();
     };
     if !crate::landlook::take_slot(std::time::Instant::now(), &mut crate::landlook::RECENT.lock().unwrap()) {
         return format!("⏳ That's {} land lookups this hour, which is my limit for the government sites. Send it again in a while.", crate::landlook::PER_HOUR);
     }
-    let argv = command_line(&a);
+    match lookup_value(&a).await {
+        Ok(v) => answer(&a, &v),
+        Err(e) => e,
+    }
+}
+
+/// Run RAJUK's search for one ask and read its JSON (the caller holds the lock and the hourly slot).
+pub async fn lookup_value(a: &Ask) -> Result<Value, String> {
+    let argv = command_line(a);
     let mut cmd = tokio::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     match crate::executor::output_reaped(cmd, 120, None).await {
-        Err(e) => format!("❌ The RAJUK lookup {e}. The site may be slow; try again later."),
+        Err(e) => Err(format!("❌ The RAJUK lookup {e}. The site may be slow; try again later.")),
         Ok(out) => {
             let text = String::from_utf8_lossy(&out.stdout);
-            match text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
-                Some(v) => answer(&a, &v),
-                None => "❌ The RAJUK lookup gave no answer I could read. Try again later.".into(),
-            }
+            text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok()).ok_or_else(|| "❌ The RAJUK lookup gave no answer I could read. Try again later.".into())
         }
     }
 }

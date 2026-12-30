@@ -338,10 +338,40 @@ pub(crate) fn take_slot(now: std::time::Instant, recent: &mut Vec<std::time::Ins
     true
 }
 
+/// The owner's own lookups take the browser lock (src/browserlock.rs): they wait up to 2 minutes for a scheduled
+/// browser job to finish, then need enough free memory. None = go ahead (the guard is held by the caller).
+pub(crate) async fn owner_browser(job: &str) -> Result<crate::browserlock::Guard, String> {
+    crate::browserlock::acquire_owner(job, std::time::Duration::from_secs(crate::browserlock::OWNER_WAIT_SECS))
+        .await
+        .map_err(|e| format!("⏳ I can't start the browser yet: {e}. Send it again in a few minutes."))
+}
+
+/// Run the lookup program for one ask and read its JSON (no lock, no hourly slot: the caller holds both).
+pub async fn lookup_value(a: &Ask) -> Result<Value, String> {
+    let argv = command_line(a);
+    let mut cmd = tokio::process::Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    match crate::executor::output_reaped(cmd, if a.around > 0 || a.preview { 240 } else { 120 }, None).await {
+        Err(e) => Err(format!("❌ The land lookup {e}. The site may be slow; try again later.")),
+        Ok(out) => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            match text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
+                Some(v) => Ok(v),
+                None if !out.status.success() && text.trim().is_empty() => Ok(serde_json::json!({"ok": false, "setup": true, "error": "the lookup program did not run"})),
+                None => Err("❌ The land lookup gave no answer I could read. Try again later.".into()),
+            }
+        }
+    }
+}
+
 /// Run one lookup (at most 2 minutes, 4 for a dag ladder) and word the answer.
 pub async fn run(arg: &str) -> String {
     let a = match parse(arg) {
         Ok(a) => a,
+        Err(e) => return e,
+    };
+    let _browser = match owner_browser("landlook").await {
+        Ok(g) => g,
         Err(e) => return e,
     };
     let Ok(_turn) = ONE_AT_A_TIME.try_lock() else {
@@ -350,19 +380,9 @@ pub async fn run(arg: &str) -> String {
     if !take_slot(std::time::Instant::now(), &mut RECENT.lock().unwrap()) {
         return format!("⏳ That's {PER_HOUR} land lookups this hour, which is my limit for the government site. Send it again in a while.");
     }
-    let argv = command_line(&a);
-    let mut cmd = tokio::process::Command::new(&argv[0]);
-    cmd.args(&argv[1..]);
-    match crate::executor::output_reaped(cmd, if a.around > 0 || a.preview { 240 } else { 120 }, None).await {
-        Err(e) => format!("❌ The land lookup {e}. The site may be slow; try again later."),
-        Ok(out) => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            match text.lines().rev().find_map(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
-                Some(v) => answer(&a, &v),
-                None if !out.status.success() && text.trim().is_empty() => answer(&a, &serde_json::json!({"ok": false, "setup": true, "error": "the lookup program did not run"})),
-                None => "❌ The land lookup gave no answer I could read. Try again later.".into(),
-            }
-        }
+    match lookup_value(&a).await {
+        Ok(v) => answer(&a, &v),
+        Err(e) => e,
     }
 }
 

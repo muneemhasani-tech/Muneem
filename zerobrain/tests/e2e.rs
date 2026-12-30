@@ -777,3 +777,24 @@ fn job_tags_are_unique_even_when_started_together() {
     let set: std::collections::HashSet<&String> = all.iter().collect();
     assert_eq!(set.len(), all.len());
 }
+
+#[tokio::test]
+async fn a_run_that_could_pass_the_budget_waits_if_scheduled_and_warns_if_the_owner_asked() {
+    let e = setup(true, COMPLETE, 30);
+    // 470k of 500k used: not exhausted, but a new run (about 45k set aside) could pass the cap
+    e.daemon.ledger.record(zerobrain::brain::tokens::BrainKind::Heavy, "headless", 470_000, 0, 0.0, false);
+    let sched = e.daemon.delegate("scheduled tidy-up").await.unwrap();
+    for _ in 0..3 {
+        e.daemon.process().await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(status_of(&e.bridge, &sched), Status::PendingClaude, "a scheduled run waits");
+    assert!(e.notes.all().iter().any(|m| m.contains("is waiting") && m.contains("could pass")), "{:?}", e.notes.all());
+    // his own /code still starts, with a plain warning
+    e.daemon.handle_text("/code add a feature").await;
+    let mine = e.bridge.load().unwrap().tasks().map(|t| t.id.clone()).find(|i| *i != sched).unwrap();
+    e.daemon.process().await.unwrap();
+    wait_terminal(&e.bridge, &mine).await;
+    assert_eq!(status_of(&e.bridge, &mine), Status::Completed);
+    assert!(e.notes.all().iter().any(|m| m.contains("Heads up") && m.contains(&mine)), "{:?}", e.notes.all());
+}

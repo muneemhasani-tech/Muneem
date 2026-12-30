@@ -7,4 +7,4 @@ Purpose: one focused improvement to mrarealestatebd.com a day, staged and audite
 4. Run the staged audit (aim 97/100, 0 high issues).
 5. Save the laptop note to the ops ledger. Start early so the run doesn't cross midnight.
 
-Schedule here: 3:00 PM Dhaka reminder (opt in with /skill enable mra-website-manager).
+Schedule here: no reminder (the Claude desktop task runs it). At 6:45 PM ZeroBrain checks that it ran and tells you only if it did not (DID_IT_RUN, on by default).
