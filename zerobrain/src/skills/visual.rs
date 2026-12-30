@@ -747,6 +747,8 @@ async fn finish(ctx: &Ctx<'_>, brand: &Brand, f: design::Format, id: String, top
     let n_photos = pics.iter().flatten().count();
     let d = design::Draft { id: id.clone(), format: f, topic, copy, warnings, used: false, pics };
     design::save_draft(&ctx.skill.dir, &d)?;
+    // drawing takes the one-browser lock too, so it never runs beside a Chromium job (src/browserlock.rs)
+    let _browser = crate::browserlock::acquire_owner_lock_only("design", std::time::Duration::from_secs(crate::browserlock::OWNER_WAIT_SECS)).await.map_err(|e| anyhow!("I can't draw it yet: {e}. Try again in a few minutes."))?;
     let files = design::draw(&kit, &ctx.skill.dir, &d)?;
     let what = if f == design::Format::Carousel { format!("a carousel of {} slides", files.len()) } else { "a static post".to_string() };
     let mut text = format!("🖼 Design {id}: {what}, {}.", match n_photos {

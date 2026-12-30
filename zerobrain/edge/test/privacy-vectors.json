@@ -1,0 +1,28 @@
+{
+  "about": "Privacy filter cases shared by the laptop (src/privacy.rs, tests/privacy.rs) and the Worker. Synthetic values only. 'out' = the scrubbed text; 'blocked' = the request is refused with privacy_block. Leftover rule: 3 or more runs of 10+ digits after scrubbing are refused (7-9 digit runs are taka prices and stay).",
+  "cases": [
+    { "id": "P1", "in": "call 01700000001 today", "out": "call [PHONE] today" },
+    { "id": "P2", "in": "+880 1700-000-001", "out": "[PHONE]" },
+    { "id": "P3", "in": "০১৭০০০০০০০১", "out": "[PHONE]" },
+    { "id": "P4", "in": "017 00 00 00 01", "out": "[PHONE]" },
+    { "id": "P5", "in": "wa.me/8801700000001", "out": "[CONTACT]" },
+    { "id": "P6", "in": "Md. Testname Placeholder sells", "out": "[NAME] sells" },
+    { "id": "P7", "in": "জনাব টেস্ট নাম", "out": "[NAME]" },
+    { "id": "P8", "in": "x@example.com", "out": "[EMAIL]" },
+    { "id": "P9", "in": "1.2 crore, 1450 sqft", "out": "1.2 crore, 1450 sqft" },
+    { "id": "P10", "in": "dag 3381 khatian 1245 mouza X", "out": "dag 3381 khatian 1245 mouza X" },
+    { "id": "P11", "in": "BDT 12000000", "out": "BDT 12000000" },
+    { "id": "P12", "in": "plot 12 road 7 sector 3", "out": "plot 12 road 7 sector 3" },
+    { "id": "P13", "in": "2026-12-30 and 30/12/2026", "out": "2026-12-30 and 30/12/2026" },
+    { "id": "P14", "in": "anything", "class": "lead", "blocked": true },
+    { "id": "X1", "in": "BDT 1500000000", "out": "BDT 1500000000" },
+    { "id": "X2", "in": "WhatsApp: 1700000001", "out": "WhatsApp: [PHONE]" },
+    { "id": "X3", "in": "phone 02-9000000", "out": "phone [PHONE]" },
+    { "id": "X4", "in": "api.whatsapp.com/send?phone=8801700000001", "out": "[CONTACT]" },
+    { "id": "X5", "in": "tel:+8801700000001", "out": "[CONTACT]" },
+    { "id": "X6", "in": "01700\u200b000001", "out": "[PHONE]" },
+    { "id": "X7", "in": "anything", "class": "applicant", "blocked": true },
+    { "id": "X8", "in": "1234567890 1234567891 1234567892", "blocked": true },
+    { "id": "X9", "in": "12000000 15000000 9500000 13000000", "out": "12000000 15000000 9500000 13000000" }
+  ]
+}

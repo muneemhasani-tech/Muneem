@@ -34,8 +34,19 @@ pub struct Daemon {
     /// Skills with a run in flight (one at a time per skill) and the last Claude task queued per skill.
     pub skill_running: Mutex<std::collections::HashSet<String>>,
     pub skill_tasks: Mutex<std::collections::HashMap<String, String>>,
-    /// Scheduled-run retries: skill -> (attempts, not before).
-    pub skill_retry: Mutex<std::collections::HashMap<String, (u32, chrono::DateTime<Utc>)>>,
+    /// The runs log (src/runs.rs): started/done rows on disk, the retry count across restarts.
+    pub runs: crate::runs::RunsLog,
+    /// Claude Code tasks queued from the owner's own message. Every other task counts as scheduled: it waits
+    /// when the day's Claude budget could run out (his own start with a warning).
+    pub owner_tasks: Mutex<std::collections::HashSet<String>>,
+    /// Wakes the loop that tells the cloud about /stop and /resume (src/cloud.rs).
+    pub cloud_wake: Arc<tokio::sync::Notify>,
+    /// Scheduled runs live in this process (a started row without one of these is a crashed run).
+    pub live_runs: Mutex<std::collections::HashSet<String>>,
+    /// The last written-posts run's checked posts (date, [{platform, topic, text}]) for the cloud's approve pack.
+    pub last_posts: Mutex<Option<(chrono::NaiveDate, Vec<serde_json::Value>)>>,
+    /// A Lead Desk land-check pass is running.
+    pub land_busy: Arc<std::sync::atomic::AtomicBool>,
     /// Day (local) we last told the owner that the heavy budget deferred work.
     deferred_notice: Mutex<Option<chrono::NaiveDate>>,
     /// Message waiting for the owner's /here or /claude.
@@ -65,12 +76,17 @@ pub struct Daemon {
     pub pending_note: Mutex<Option<(String, chrono::DateTime<Utc>)>>,
 }
 
+tokio::task_local! {
+    /// Set while the owner's own message is handled: tasks queued inside it are his, not scheduled.
+    static OWNER_TURN: bool;
+}
+
 pub const WARMING_UP: &str = "⏳ warming up…";
 pub const STILL_LOADING: &str = "still loading, try again shortly";
 /// Never wait longer than this for one cold start, whatever Retry-After says.
 pub const MAX_WARMUP_WAIT_SECS: u64 = 120;
 
-const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/engines – each free engine today: calls, tokens, failures, right and wrong\n/skills – list skills; /skill <name> [args]\n/notes – send a recording with the caption notes: summary, decisions, action items\n/meetings – recent meeting notes (recordings from the laptop recorder are picked up by themselves)\n/recording – the line to tell people you are recording, in English and Bangla\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
+const HELP: &str ="Fast Brain commands:\n/remember [name:] <fact> | /forget <name> | /memory\n/tidy – merge repeated facts (also nightly); /tidy restore <name>\n/stop – stop everything now; /resume\n/syllabus – what every model is being taught, unit by unit\n/ventures – what I know about your four ventures | /venture <key> <note>\n/wrong <right answer> – correct my last answer\n/usage – tokens, budget, memory\n/engines – each free engine today: calls, tokens, failures, right and wrong\n/skills – list skills; /skill <name> [args]\n/notes – send a recording with the caption notes: summary, decisions, action items\n/meetings – recent meeting notes (recordings from the laptop recorder are picked up by themselves)\n/recording – the line to tell people you are recording, in English and Bangla\n/site <area or pin> – water, land cover and building change from free satellite data | /fill <area or pin> – filled, cleared or being built\n/code <task> – send to Claude Code\n/status – machine + queue\n/tasks – recent tasks\n/jobs – schedules\n/cancel <job-id>\n/approve <task-id> | /deny <task-id>\n/here | /claude – resolve an \"unsure\" message\nAnything else: chat, or I'll route it.";
 
 /// Commands the cloud Worker answers itself, even while the laptop is on (they never reach the laptop).
 const CLOUD_HELP: &str = "\n\nAnswered in the cloud, laptop on or off:\n/remind in 30m | at 17:30 | tomorrow 9:00 | every day 8:00 <what> – reminders; /reminders, /unremind <n>\n/today, /tomorrow, /week – your calendar (needs CALENDAR_ICS_URL on the Worker)\n/brief on|off|now – 9 AM morning brief\n/alerts on|off – tell me when the laptop goes offline or comes back\n/find <words> – search notes and past chats\n/menu – buttons, so you can tap instead of typing\n/good, /bad, /fix <right answer> – rate or correct my last answer; I learn from it every night\n/good TASK-… or /bad TASK-… – rate a finished job (or tap 👍/👎 under it)\n/fairprice <area> <sqft> [asking price] – a fair price from past flats (when NVIDIA Kumo is on)\n/sold <area> <sqft> <price> – add a real price so the next fair price learns from it\n/learn – what I learned (/learn undo takes it back), /eval – your test questions\n/teach – Claude Code on this laptop teaches me now (it also does it every evening)\nVoice notes are typed out for me; photos and PDFs are read in the cloud (add a caption with your question).";
@@ -114,7 +130,9 @@ impl Daemon {
         let skill_state = crate::skills::schedule::SkillState::load(&cfg.skills_dir);
         let calllog = Arc::new(crate::brain::calllog::CallLog::open(&cfg.data_dir, cfg.tz_offset_minutes, cfg.secrets()));
         let engine_ledger = Arc::new(crate::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), skill_retry: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default(), pending_note: Mutex::new(None) })
+        let runs = crate::runs::RunsLog::new(&cfg.data_dir);
+        crate::browserlock::configure(cfg.browser_lock.clone());
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), runs, owner_tasks: Default::default(), cloud_wake: Arc::new(tokio::sync::Notify::new()), land_busy: Default::default(), last_posts: Mutex::new(None), live_runs: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default(), pending_note: Mutex::new(None) })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
@@ -269,6 +287,9 @@ impl Daemon {
         // actually stored in the file).
         let stored = load_retry(&*self.bridge).await?;
         let fp = stored.get(&new_id).map(dispatch::task_fp).ok_or_else(|| anyhow!("task vanished after append"))?;
+        if OWNER_TURN.try_with(|o| *o).unwrap_or(false) {
+            self.owner_tasks.lock().unwrap().insert(new_id.clone());
+        }
         {
             let mut st = self.state.lock().unwrap();
             st.created.insert(new_id.clone(), fp);
@@ -303,6 +324,10 @@ impl Daemon {
 
     /// Entry point for an already-authenticated owner message.
     pub async fn handle_text(self: &Arc<Self>, text: &str) {
+        OWNER_TURN.scope(true, self.handle_owner_text(text)).await
+    }
+
+    async fn handle_owner_text(self: &Arc<Self>, text: &str) {
         let text = text.trim();
         if text.is_empty() {
             return;
@@ -441,6 +466,18 @@ impl Daemon {
                 }
                 let t = crate::plotfind::run(arg).await;
                 return self.reply(&t).await;
+            }
+            "/site" | "/fill" => {
+                // the satellite helpers: outside programs (SITE_CMD / FILL_CMD), 0 model tokens; unset = nothing starts
+                let (w, cmd) = if cmd_l == "/site" { (crate::satellite::Which::Site, self.cfg.manager.site_cmd.clone()) } else { (crate::satellite::Which::Fill, self.cfg.manager.fill_cmd.clone()) };
+                if cmd.is_some() && !arg.trim().is_empty() {
+                    self.reply("🛰 Checking the free satellite and map data. This takes a few minutes.").await;
+                }
+                let a = crate::satellite::run(w, cmd.as_deref(), arg).await;
+                if let Some(img) = &a.image {
+                    let _ = self.notifier.send_photos(std::slice::from_ref(img)).await;
+                }
+                return self.reply(&a.text).await;
             }
             "/recording" => return self.reply(&crate::meetings::recording_text()).await,
             "/approve" => return self.approve(arg).await,
@@ -738,10 +775,16 @@ impl Daemon {
                         self.unclaim(&key); // stays PENDING_CLAUDE until /resume
                         continue;
                     }
-                    if let HeavyDecision::Defer(why) = self.ledger.decide_heavy(&self.limits()) {
-                        self.unclaim(&key); // stays PENDING_CLAUDE; re-checked on every pass
-                        self.tell_deferred(&id, &why).await;
-                        continue;
+                    // runs still in progress count against the budget too; a scheduled job waits, his own starts with a warning
+                    let scheduled = !self.owner_tasks.lock().unwrap().contains(&id);
+                    match self.ledger.decide_heavy_planned(&self.limits(), self.cfg.manager.heavy_reserve_tokens, scheduled) {
+                        HeavyDecision::Defer(why) => {
+                            self.unclaim(&key); // stays PENDING_CLAUDE; re-checked on every pass
+                            self.tell_deferred(&id, &why).await;
+                            continue;
+                        }
+                        HeavyDecision::Warn(why) => self.reply(&format!("⚠️ Heads up: {id} is starting because you asked, but {why}.")).await,
+                        HeavyDecision::Run => {}
                     }
                     let allowed = self.state.lock().unwrap().allow_spawn(Utc::now().timestamp(), self.cfg.max_spawns_per_hour);
                     if !allowed {
@@ -749,7 +792,9 @@ impl Daemon {
                         continue;
                     }
                     let me = self.clone();
+                    let held = self.ledger.reserve(self.cfg.manager.heavy_reserve_tokens);
                     tokio::spawn(async move {
+                        let _held = held; // released when the run has reported its real usage
                         if let Err(e) = me.executor.run_claude(&id).await {
                             eprintln!("run_claude {id}: {e}");
                             me.unclaim(&key);
@@ -985,6 +1030,7 @@ impl Daemon {
         let _ = std::fs::write(self.stop_flag(), Utc::now().to_rfc3339());
         let claude = self.executor.stop_running();
         self.store.log("stopped", MemOrigin::Owner, "owner sent /stop", true);
+        self.tell_cloud_paused(true);
         let text = format!(
             "⏹ Stopped everything{}. Reminders, page watches, skills and teaching are paused, and nothing new starts.\nTap Start again to carry on.",
             if claude { ", including the Claude Code job that was running" } else { "" }
@@ -992,10 +1038,55 @@ impl Daemon {
         self.send_out(&crate::menu::Out { text, keyboard: crate::menu::keyboard(vec![vec![("▶️ Start again".into(), "/resume".into())]]) }).await;
     }
 
+    /// When the laptop's own /stop or /resume was set (ms), from the stop file / its absence marker.
+    fn local_stop_at(&self) -> i64 {
+        let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok().and_then(|t| chrono::DateTime::parse_from_rfc3339(t.trim()).ok()).map(|t| t.timestamp_millis());
+        read(self.stop_flag()).or_else(|| read(self.cfg.data_dir.join("resumed"))).unwrap_or(0)
+    }
+
+    /// The cloud's heartbeat says stopped / not stopped as of `at` (ms). A newer cloud-side /stop stops the
+    /// laptop too (quietly: the cloud already told him); a newer cloud-side /resume resumes it. Nothing is sent back.
+    pub async fn honour_cloud_stop(self: &Arc<Self>, stopped: bool, at: i64) {
+        if !self.cfg.manager.cloud_pause || at <= self.local_stop_at() || stopped == self.agent.is_stopped() {
+            return;
+        }
+        let when = chrono::DateTime::<Utc>::from_timestamp_millis(at).unwrap_or_else(Utc::now).to_rfc3339();
+        if stopped {
+            self.agent.stop();
+            let _ = std::fs::write(self.stop_flag(), &when);
+            let _ = self.executor.stop_running();
+            self.store.log("stopped", MemOrigin::Owner, "owner sent /stop in the cloud", true);
+        } else {
+            self.agent.resume();
+            let _ = std::fs::remove_file(self.stop_flag());
+            let _ = std::fs::write(self.cfg.data_dir.join("resumed"), &when);
+            self.rearm.notify_one();
+        }
+    }
+
+    /// /stop and /resume reach the cloud Worker too (POST <worker>/edge/ctl). The wish is saved first, so if the cloud
+    /// can't be reached it is retried every 30 s (and after a restart) until it hears; the laptop is paused already.
+    fn tell_cloud_paused(&self, paused: bool) {
+        if !self.cfg.manager.cloud_pause {
+            return;
+        }
+        let Some(cloud) = crate::cloud::Cloud::from_cfg(&self.cfg) else { return };
+        crate::cloud::want_paused(&self.cfg.data_dir, paused);
+        self.cloud_wake.notify_one();
+        let dir = self.cfg.data_dir.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::cloud::flush_pause(&cloud, &dir).await {
+                eprintln!("{e} (will retry in 30 s)");
+            }
+        });
+    }
+
     async fn resume_all(&self) {
         let was = self.agent.is_stopped();
         self.agent.resume();
         let _ = std::fs::remove_file(self.stop_flag());
+        let _ = std::fs::write(self.cfg.data_dir.join("resumed"), Utc::now().to_rfc3339());
+        self.tell_cloud_paused(false);
         self.rearm.notify_one();
         self.reply(if was { "▶️ Back on. Reminders and watches that came due while I was stopped will run once now." } else { "I wasn't stopped." }).await;
     }

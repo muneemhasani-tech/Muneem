@@ -99,6 +99,10 @@ pub struct Config {
     pub engine_env: HashMap<String, String>,
     /// Meeting notes: recordings folder, transcriber and summary settings (src/meetings.rs).
     pub meetings: crate::meetings::MeetingsConfig,
+    /// The daily manager's switches (src/manager.rs).
+    pub manager: crate::manager::ManagerCfg,
+    /// One browser at a time (src/browserlock.rs).
+    pub browser_lock: crate::browserlock::Settings,
 }
 
 #[derive(Clone)]
@@ -301,6 +305,7 @@ impl Config {
             .filter_map(|k| v.get(&k).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).map(|x| (k, x)))
             .collect();
         let meetings = crate::meetings::MeetingsConfig::from_map(v, &data_dir, &engine_env);
+        let data_dir_for_lock = data_dir.clone();
         let skills_dir = v.get("SKILLS_DIR").filter(|s| !s.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| data_dir.join("skills"));
         Ok(Config {
             bot_token: req("TELEGRAM_BOT_TOKEN")?,
@@ -365,6 +370,8 @@ impl Config {
             backup_llm,
             engine_env,
             meetings,
+            manager: crate::manager::ManagerCfg::from_map(v),
+            browser_lock: crate::browserlock::Settings::from_map(v, &data_dir_for_lock),
         })
     }
 

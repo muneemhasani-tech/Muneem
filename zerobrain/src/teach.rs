@@ -207,6 +207,9 @@ pub struct Teacher {
     running: AtomicBool,
 }
 
+/// What one teaching run is assumed to use until it reports (its own cap is 35k).
+pub const TEACH_RESERVE_TOKENS: u64 = 35_000;
+
 impl Teacher {
     /// None when teaching is off: no Worker, Claude Code not allowed to run headless, or TEACH_AT=off.
     pub fn from_config(http: reqwest::Client, cfg: Arc<Config>, store: Arc<MemoryStore>, ledger: Arc<Ledger>) -> Option<Arc<Teacher>> {
@@ -261,9 +264,11 @@ impl Teacher {
     }
 
     async fn run_inner(&self, manual: bool, limits: &Limits) -> Result<Option<String>> {
-        if let HeavyDecision::Defer(why) = self.ledger.decide_heavy(limits) {
+        // runs still in progress count too (a scheduled lesson waits if it could pass the cap; his 🎓 tap still runs)
+        if let HeavyDecision::Defer(why) = self.ledger.decide_heavy_planned(limits, TEACH_RESERVE_TOKENS, !manual) {
             return Ok(manual.then(|| format!("🎓 Not teaching today: {why}. Everything waits (up to a week) for the next run.")));
         }
+        let _held = self.ledger.reserve(TEACH_RESERVE_TOKENS);
         // 1. the queue
         let mut q: Value = self
             .http

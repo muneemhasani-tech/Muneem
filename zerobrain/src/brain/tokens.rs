@@ -64,16 +64,32 @@ pub struct Limits {
 pub enum HeavyDecision {
     Run,
     Defer(String),
+    /// the owner's own job may start, but it may pass the day's budget: he gets this plain warning
+    Warn(String),
 }
 
 pub struct Ledger {
     dir: PathBuf,
     tz_min: i32,
+    /// Headless runs still in progress: id -> tokens set aside for each until it reports (then released).
+    reserved: std::sync::Mutex<std::collections::HashMap<u64, u64>>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+/// Tokens set aside for one running headless job; released when it drops (its real usage is in the ledger by then).
+pub struct Reservation {
+    ledger: Arc<Ledger>,
+    id: u64,
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.ledger.reserved.lock().unwrap().remove(&self.id);
+    }
 }
 
 impl Ledger {
     pub fn open(data_dir: &std::path::Path, tz_min: i32) -> Ledger {
-        Ledger { dir: data_dir.join("ledger").join("tokens"), tz_min }
+        Ledger { dir: data_dir.join("ledger").join("tokens"), tz_min, reserved: Default::default(), next_id: Default::default() }
     }
 
     pub fn day_of(&self, ts: DateTime<Utc>) -> NaiveDate {
@@ -127,6 +143,49 @@ impl Ledger {
 
     pub fn today(&self) -> Totals {
         self.totals_on(self.day_of(Utc::now()))
+    }
+
+    /// Set aside `tokens` for a headless job that is starting.
+    pub fn reserve(self: &Arc<Self>, tokens: u64) -> Reservation {
+        let id = self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.reserved.lock().unwrap().insert(id, tokens);
+        Reservation { ledger: self.clone(), id }
+    }
+
+    /// (jobs running, tokens set aside for them)
+    pub fn reserved(&self) -> (usize, u64) {
+        let r = self.reserved.lock().unwrap();
+        (r.len(), r.values().sum())
+    }
+
+    /// Before a new headless run: today's use plus what running jobs may still use plus this run's estimate. Past
+    /// the token cap a scheduled run is deferred; the owner's own run starts with a warning.
+    pub fn decide_heavy_planned(&self, limits: &Limits, estimate: u64, scheduled: bool) -> HeavyDecision {
+        self.decide_heavy_planned_at(Utc::now(), limits, estimate, scheduled)
+    }
+
+    pub fn decide_heavy_planned_at(&self, now: DateTime<Utc>, limits: &Limits, estimate: u64, scheduled: bool) -> HeavyDecision {
+        if let d @ HeavyDecision::Defer(_) = self.decide_heavy_at(now, limits) {
+            return d;
+        }
+        if limits.heavy_tokens == 0 {
+            return HeavyDecision::Run;
+        }
+        let used = self.totals_on(self.day_of(now)).heavy_tokens;
+        let (running, held) = self.reserved();
+        if used + held + estimate <= limits.heavy_tokens {
+            return HeavyDecision::Run;
+        }
+        let why = format!(
+            "it could pass today's Claude budget (used {used}, {running} job{} still running with about {held} set aside, this one about {estimate}; the limit is {})",
+            if running == 1 { "" } else { "s" },
+            limits.heavy_tokens
+        );
+        if scheduled {
+            HeavyDecision::Defer(why)
+        } else {
+            HeavyDecision::Warn(why)
+        }
     }
 
     pub fn decide_heavy(&self, limits: &Limits) -> HeavyDecision {
@@ -240,6 +299,31 @@ mod tests {
         // fast usage never consumes the heavy budget
         l.record_at(at(9, 12), BrainKind::Fast, "chat", 999_999, 0, 0.0, true);
         assert_eq!(l.decide_heavy_at(at(9, 12), &lim), HeavyDecision::Run);
+    }
+
+    #[test]
+    fn running_jobs_count_against_the_budget_until_they_end() {
+        let d = tempfile::tempdir().unwrap();
+        let l = Arc::new(Ledger::open(d.path(), 0));
+        let lim = Limits { heavy_tokens: 150_000, heavy_usd: None };
+        l.record_at(at(9, 10), BrainKind::Heavy, "code", 50_000, 0, 0.0, false);
+        assert_eq!(l.decide_heavy_planned_at(at(10, 10), &lim, 45_000, true), HeavyDecision::Run);
+        let r1 = l.reserve(45_000);
+        let r2 = l.reserve(45_000);
+        assert_eq!(l.reserved(), (2, 90_000));
+        // 50k used + 90k running + 45k new > 150k: a scheduled run waits, the owner's own run starts with a warning
+        assert!(matches!(l.decide_heavy_planned_at(at(10, 10), &lim, 45_000, true), HeavyDecision::Defer(m) if m.contains("2 jobs still running")));
+        assert!(matches!(l.decide_heavy_planned_at(at(10, 10), &lim, 45_000, false), HeavyDecision::Warn(_)));
+        drop(r1);
+        l.record_at(at(10, 10), BrainKind::Heavy, "headless", 10_000, 0, 0.0, false);
+        // 60k used + 45k running + 45k new = 150k: fits exactly
+        assert_eq!(l.decide_heavy_planned_at(at(10, 10), &lim, 45_000, true), HeavyDecision::Run);
+        drop(r2);
+        assert_eq!(l.reserved(), (0, 0));
+        // used up: everyone waits, as before
+        l.record_at(at(11, 10), BrainKind::Heavy, "code", 90_000, 0, 0.0, false);
+        assert!(matches!(l.decide_heavy_planned_at(at(11, 10), &lim, 45_000, false), HeavyDecision::Defer(_)));
+        assert_eq!(l.decide_heavy_planned_at(at(11, 10), &Limits { heavy_tokens: 0, heavy_usd: None }, 45_000, true), HeavyDecision::Run);
     }
 
     #[test]
