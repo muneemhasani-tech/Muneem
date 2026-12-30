@@ -1,0 +1,10 @@
+{
+  "name": "mra-free-performance",
+  "desc": "Performance check. What last week's posts did, from content-engine/data/performance.csv only, on the free brains.",
+  "kind": "claude",
+  "engine": "free",
+  "schedule": { "days": "daily", "time": "23:00", "tz_offset_minutes": 360, "catchup_minutes": 60 },
+  "required_sections": ["## Top post", "## What to repeat", "## What to drop"],
+  "figures": "from:/home/muneem/zb/skills-free/mra-free-performance/performance.csv",
+  "brief_from": "## Top post"
+}

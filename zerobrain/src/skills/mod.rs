@@ -46,6 +46,24 @@ pub struct Meta {
     /// `claude`: env var holding the workspace path to run in.
     #[serde(default)]
     pub workspace_env: Option<String>,
+    /// `claude` only: "free" = always OpenCode with the private-safe free brains, never Claude Code (src/freeskill.rs).
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// Free skills: headings the result must contain (checked in code before anything is shown).
+    #[serde(default)]
+    pub required_sections: Vec<String>,
+    /// Free skills: "none" (no measured-looking figures) or "from:<file>" (every figure must be in that file).
+    #[serde(default)]
+    pub figures: Option<String>,
+    /// Free skills: the heading whose first line becomes the one morning-brief line.
+    #[serde(default)]
+    pub brief_from: Option<String>,
+}
+
+impl Meta {
+    pub fn is_free(&self) -> bool {
+        self.engine.as_deref() == Some("free")
+    }
 }
 
 fn one() -> u32 {
@@ -107,6 +125,12 @@ impl Registry {
         }
         if let Some(s) = &meta.schedule {
             s.validate()?;
+        }
+        match meta.engine.as_deref() {
+            None => {}
+            Some("free") if meta.kind == "claude" => {}
+            Some("free") => return Err(anyhow!("\"engine\": \"free\" is only for kind claude")),
+            Some(e) => return Err(anyhow!("unknown engine '{e}' (known: free)")),
         }
         // A missing SKILL.md is fine (empty body); an oversize or unreadable one is an error, never a silent empty skill.
         let md = dir.join("SKILL.md");

@@ -224,8 +224,10 @@ impl Executor {
         let system = format!("{PROTOCOL}{}{}", crate::swarm::playbook(swarm, self.cfg.swarm_max_agents), if map.is_some() { crate::codemap::MAP_NOTE } else { "" });
         let tools = if agents.is_some() { format!("{},Agent", self.cfg.allowed_tools) } else { self.cfg.allowed_tools.clone() };
         let tools = if map.is_some() { crate::codemap::CodeMap::tools(&tools) } else { tools };
-        // CODE_ENGINE=claude-for-self: Claude Code only for jobs in ZeroBrain's own code folders
-        let engine = self.cfg.code_engine.for_job(&ws, &self.cfg.claude_only_dirs);
+        // a free skill's task: OpenCode with the private-safe free brains only, never Claude Code (src/freeskill.rs);
+        // otherwise CODE_ENGINE=claude-for-self gives Claude Code only to jobs in ZeroBrain's own code folders
+        let free = crate::freeskill::skill_of(&task.directive);
+        let engine = if free.is_some() { CodeEngine::OpenCode } else { self.cfg.code_engine.for_job(&ws, &self.cfg.claude_only_dirs) };
         let mut claude_out: Option<Result<std::process::Output, String>> = None;
         if engine != CodeEngine::OpenCode {
             let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
@@ -274,6 +276,9 @@ impl Executor {
         let mut ran: Option<crate::opencode::Ran> = None;
         let (why, stdout_result) = if use_opencode {
             let mut extra = vec![PathBuf::from(&mem_dir)];
+            if let Some(n) = &free {
+                extra.push(crate::freeskill::dir_for(&self.cfg.skills_free_dir, n));
+            }
             let mut env = vec![("AGENT_MEMORY_PATH".to_string(), mem.clone())];
             if agents.is_some() {
                 extra.push(artifacts.clone());
@@ -301,7 +306,8 @@ impl Executor {
                     }
                     v
                 },
-                private: !crate::opencode::is_public(&ws, &self.cfg.opencode_public_dirs),
+                // free skills always count as private: never Gemini's free tier
+                private: free.is_some() || !crate::opencode::is_public(&ws, &self.cfg.opencode_public_dirs),
                 max_steps: self.cfg.opencode_max_steps,
                 env,
             };
@@ -355,6 +361,10 @@ impl Executor {
                 .await
             }
         };
+        if let (Some(ran), Some(_)) = (&ran, &free) {
+            // a free skill's full answer is OpenCode's last message; the brief check reads it (the block holds a summary)
+            let _ = crate::freeskill::save_output(&self.cfg.data_dir, id, &ran.outcome.text);
+        }
         if let Some(ran) = &ran {
             self.learn_from(id, &task.directive, ran).await;
         }

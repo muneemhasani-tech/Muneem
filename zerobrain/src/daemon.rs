@@ -763,6 +763,11 @@ impl Daemon {
                     }
                 }
                 Action::Notify { id, text, key } => {
+                    // a free skill's result: checked in code, then one line in the morning brief, never a message
+                    if let Some(name) = self.free_skill_task(&id).await {
+                        self.free_skill_done(&id, &name).await;
+                        continue;
+                    }
                     if self.notifier.send(&redact(&text, &self.cfg.secrets())).await.is_err() {
                         self.unclaim(&key);
                     } else {

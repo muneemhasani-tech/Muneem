@@ -311,7 +311,21 @@ impl Daemon {
                 let base = skill.meta.directive.clone().unwrap_or_else(|| format!("Use the {} skill.", skill.meta.name));
                 let extra = if from_phrase || args.is_empty() { String::new() } else { format!("\nOwner note: {args}") };
                 let rules = self.skills.lock().unwrap().shared_rules.clone();
-                let directive = if rules.is_empty() { format!("{base}{extra}") } else { format!("{base}{extra}\n\nShared rules:\n{rules}") };
+                let directive = if skill.meta.is_free() {
+                    // OpenCode can't use Claude skills by name: it reads the private SKILL.md copy instead
+                    let dir = crate::freeskill::dir_for(&self.cfg.skills_free_dir, name);
+                    if !dir.join("SKILL.md").is_file() {
+                        return Err(anyhow!("{name} runs on the free brains, but {} is missing on this laptop", dir.join("SKILL.md").display()));
+                    }
+                    if !crate::config::workspace_allowed(&dir, &self.cfg.workspace_allowlist) {
+                        return Err(anyhow!("{} is not inside CLAUDE_WORKSPACE_ALLOWLIST", dir.display()));
+                    }
+                    crate::freeskill::directive(name, &dir, &extra, &rules)
+                } else if rules.is_empty() {
+                    format!("{base}{extra}")
+                } else {
+                    format!("{base}{extra}\n\nShared rules:\n{rules}")
+                };
                 let id = self.delegate_in(&directive, &ws).await?;
                 self.skill_tasks.lock().unwrap().insert(name.to_string(), id.clone());
                 Ok(plain![self.queued_msg_pub(&id).await])
