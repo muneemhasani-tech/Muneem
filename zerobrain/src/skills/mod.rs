@@ -120,7 +120,12 @@ impl Registry {
 
     /// One line per skill; always cheap enough to sit in the system prompt.
     pub fn index_text(&self, max_tokens: usize) -> String {
-        let t: Vec<String> = self.skills.iter().map(|s| format!("- {}: {}", s.meta.name, s.meta.desc)).collect();
+        // the weekly R&D chiefs (one per department) share one line, so they never push the daily skills out
+        let rnd: Vec<&str> = self.skills.iter().filter_map(|s| s.meta.name.strip_prefix("mra-rnd-")).collect();
+        let mut t: Vec<String> = self.skills.iter().filter(|s| !s.meta.name.starts_with("mra-rnd-")).map(|s| format!("- {}: {}", s.meta.name, s.meta.desc)).collect();
+        if !rnd.is_empty() {
+            t.push(format!("- mra-rnd-<dept> ({}): the weekly R&D chief for one department. Proposals only. Runs in Claude Code.", rnd.join(", ")));
+        }
         if t.is_empty() {
             return String::new();
         }
