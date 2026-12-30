@@ -781,7 +781,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn limits(&self) -> Limits {
+    pub fn limits(&self) -> Limits {
         Limits { heavy_tokens: self.cfg.heavy_daily_token_budget, heavy_usd: self.cfg.heavy_daily_usd_budget }
     }
 

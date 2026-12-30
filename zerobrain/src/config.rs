@@ -61,6 +61,9 @@ pub struct Config {
     /// Spending cap for one teaching run (TEACH_MAX_BUDGET_USD, default 0.50; falls back to CLAUDE_MAX_BUDGET_USD when empty).
     pub teach_max_budget_usd: Option<String>,
     pub teach_timeout_secs: u64,
+    /// TEACH_CATCHUP_FROM (YYYY-MM-DD, unset = none): one teaching run that reaches back to that day, for days a
+    /// broken run marked done without reading them (needs the matching Worker). Runs once, then stays done.
+    pub teach_catchup_from: Option<chrono::NaiveDate>,
     /// How headless Claude Code splits big jobs across sub-agents (SWARM: on | cheap | off, default on).
     pub swarm: crate::swarm::SwarmMode,
     /// Most sub-agents one headless run may have working at once (SWARM_MAX_AGENTS, 1..=8, default 5).
@@ -349,6 +352,7 @@ impl Config {
             },
             teach_max_budget_usd: Some(opt("TEACH_MAX_BUDGET_USD", "0.50")).filter(|s| !s.trim().is_empty()),
             teach_timeout_secs: num("TEACH_TIMEOUT_SECS", "900")?.max(60) as u64,
+            teach_catchup_from: chrono::NaiveDate::parse_from_str(opt("TEACH_CATCHUP_FROM", "").trim(), "%Y-%m-%d").ok(),
             swarm: crate::swarm::SwarmMode::parse(&opt("SWARM", "on"))?,
             swarm_max_agents: num("SWARM_MAX_AGENTS", "5")?.clamp(1, 8) as usize,
             code_engine: crate::opencode::CodeEngine::parse(&opt("CODE_ENGINE", "claude"))?,
