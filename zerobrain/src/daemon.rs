@@ -1093,6 +1093,43 @@ impl Daemon {
         });
     }
 
+    /// At start-up, before reminders and skills run: a /stop he sent while the laptop was off holds at once, not
+    /// only from the first heartbeat (and a /resume sent then lifts an old stop). Fail-open: if the cloud can't
+    /// answer within 5 s the laptop carries on as it was and the heartbeat checks again every 30 s.
+    pub async fn check_cloud_stop_at_boot(self: &Arc<Self>) {
+        if !self.cfg.manager.cloud_pause {
+            return;
+        }
+        let Some(cloud) = crate::cloud::Cloud::from_cfg(&self.cfg) else { return };
+        match tokio::time::timeout(std::time::Duration::from_secs(5), cloud.pause_state()).await {
+            Ok(Ok((stopped, at))) => self.honour_cloud_stop(stopped, at).await,
+            Ok(Err(e)) => eprintln!("{e} (the heartbeat will check the stop again)"),
+            Err(_) => eprintln!("the cloud's stop check took over 5 s (the heartbeat will check it again)"),
+        }
+    }
+
+    /// One try at telling the cloud the latest /stop or /resume it hasn't heard. If it stays out of reach he is
+    /// told once, in one line; the laptop's own stop holds either way.
+    pub async fn retry_cloud_pause(&self, cloud: &crate::cloud::Cloud, retry: &mut crate::cloud::PauseRetry) {
+        if let Some(line) = retry.step(cloud, &self.cfg.data_dir).await {
+            self.reply(&line).await;
+        }
+    }
+
+    /// Retries every 30 s, at once after /stop or /resume, and after each heartbeat the Worker answered, until the
+    /// cloud has heard the latest wish (it survives a restart in cloud_pause.pending).
+    pub async fn cloud_pause_loop(self: Arc<Self>, cloud: crate::cloud::Cloud) {
+        let mut retry = crate::cloud::PauseRetry::default();
+        loop {
+            self.retry_cloud_pause(&cloud, &mut retry).await;
+            let wake = self.cloud_wake.clone();
+            tokio::select! {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(30)) => {}
+                _ = wake.notified() => {}
+            }
+        }
+    }
+
     async fn resume_all(&self) {
         let was = self.agent.is_stopped();
         self.agent.resume();

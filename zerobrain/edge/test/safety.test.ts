@@ -327,6 +327,28 @@ describe("/stop through the Worker", () => {
     expect((await h.ctl("POST", { op: "dance" })).status).toBe(400);
   });
 
+  it("the laptop's own calls (x-edge-key): a /stop sent from the phone while the laptop was off is in GET /edge/ctl and the heartbeat, with its time", async () => {
+    const h = await worker();
+    const w = (await import("../src/index")).default;
+    const c = { waitUntil() {}, passThroughOnException() {} } as any;
+    const t1 = Date.now();
+    await h.say("/stop"); // the laptop is off: only the cloud hears it
+    expect(await isStopped(h.DB)).toBe(true);
+    const laptop = (path: string, method: string, body?: object) =>
+      w.fetch(new Request(`https://zb.example${path}`, { method, headers: { "x-edge-key": "k" }, ...(body ? { body: JSON.stringify(body) } : {}) }) as any, h.env, c);
+    // what the laptop reads at start-up: stopped and when (ms), so an older local /resume can't undo it
+    const g = (await (await laptop("/edge/ctl", "GET")).json()) as any;
+    expect(g).toMatchObject({ ok: true, stopped: true, by: "telegram" });
+    expect(g.at).toBeGreaterThanOrEqual(Math.floor(t1 / 1000) * 1000);
+    const hb = (await (await laptop("/edge/heartbeat", "POST", { after: 0 })).json()) as any;
+    expect(hb).toMatchObject({ ok: true, stopped: true, stop_at: g.at });
+    // the laptop's retried /resume (newer) gets through with the same header
+    expect((await (await laptop("/edge/ctl", "POST", { op: "resume", at: g.at + 1000 })).json()) as any).toMatchObject({ ok: true, stopped: false, changed: true });
+    // a wrong key is refused
+    const bad = await w.fetch(new Request("https://zb.example/edge/ctl", { method: "GET", headers: { "x-edge-key": "nope" } }) as any, h.env, c);
+    expect(bad.status).toBe(401);
+  });
+
   it("A17: a job switched off never runs; the others carry on", async () => {
     const h = await worker();
     await h.allDue();
