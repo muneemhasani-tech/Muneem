@@ -45,8 +45,9 @@ if [ $DO_WORKER = 1 ]; then
   say "3. Worker tests"
   cd "$HERE/edge" || exit 1
   npx tsc --noEmit -p . || { echo "type check failed; nothing live changed"; exit 1; }
-  # 2 workers: more ran out of memory on this laptop (31 Dec)
-  npx vitest run --maxWorkers=2 2>&1 | grep -E "Test Files|Tests |FAIL" ; [ "${PIPESTATUS[0]}" = 0 ] || { echo "Worker tests failed; nothing live changed"; exit 1; }
+  # one worker, after Ubuntu drops its file cache: with more, the tests ran out of memory on this laptop (31 Dec)
+  MSYS_NO_PATHCONV=1 wsl -u root -e bash -c 'sync; echo 1 > /proc/sys/vm/drop_caches' </dev/null 2>/dev/null
+  NODE_OPTIONS=--max-old-space-size=1536 npx vitest run --maxWorkers=1 2>&1 | grep -E "Test Files|Tests |FAIL" ; [ "${PIPESTATUS[0]}" = 0 ] || { echo "Worker tests failed; nothing live changed"; exit 1; }
   git -C "$REPO_WIN" checkout -q -- zerobrain/edge/sandbox/preview.txt 2>/dev/null   # a test may rewrite it; keep the saved one
 fi
 
