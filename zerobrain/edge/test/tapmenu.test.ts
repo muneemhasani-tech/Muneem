@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { d1 } from "./d1";
-import { tapScreen, tapShortcut, didYouMean, commandFor, jobButton, homeScreen, type TapResult } from "../src/tapmenu";
+import { tapScreen, tapShortcut, didYouMean, commandFor, jobButton, homeScreen, relatedRows, type TapResult } from "../src/tapmenu";
 import { JOBS, AREAS_HOME, MAX_CHOICES, PARKED } from "../src/tapmap";
 import { MENU_KEYBOARD, rewriteTaps, tapData, isPromptKind } from "../src/buttons";
 import { plainLook } from "../src/style";
@@ -120,6 +120,18 @@ describe("the tap menu", () => {
     expect(cloudRoute(inc("loan"))).toEqual({ kind: "cloud", cmd: { op: "tap", arg: "j:emi" } });
     expect(cloudRoute(inc("thanks"))).toBeNull();
     expect(didYouMean("loan kisti 80 lakh")[0]).toBe("emi");
+  });
+});
+
+describe("switched-off jobs stay out of reach (hiring, 30 Dec)", () => {
+  it("the old Hiring menu, typed words and hints never open a parked job (an old job button gets /hire's plain answer)", () => {
+    expect(tapScreen("a:hiring")).toEqual(homeScreen()); // the old 9-area keyboard's Hiring button
+    expect(tapShortcut("hiring")).toBeNull();
+    expect(tapShortcut("applicants")).toBeNull();
+    expect(tapShortcut("new applicants")).toBeNull();
+    expect(tapShortcut("loan")).toBe("j:emi"); // the others still work
+    const parkedData = [...PARKED].map((id) => `t:j:${id}`);
+    for (const t of ["hire a sales agent", "any new applicants?", "read this cv"]) expect(relatedRows(t).flat().map(([, d]) => d).filter((d) => parkedData.includes(d)), t).toEqual([]);
   });
 });
 

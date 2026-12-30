@@ -13,6 +13,10 @@ were started in this directory.
    or `Status: FAILED` with the reason. A headless run that ends with the block unchanged is reported as FAILED.
 4. Write `Result` for a phone screen: ≤ 6 lines, outcome first, then what changed (files/commit), then follow-ups.
    Never put secrets, tokens or long logs in it.
+5. **Posting a video or photo is not your job.** You never have the owner's media: the cloud Worker keeps it and
+   posts it through its post buttons. If a task asks to post, publish or upload a video or photo (or to "finish"
+   posting one), do not try and never say channels are not connected. FAIL it with exactly this Result:
+   "Videos are posted from the cloud. Tap the channels on the video message, then Next, or resend the video."
 
 ## Block format
 ```markdown

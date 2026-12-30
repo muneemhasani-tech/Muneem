@@ -1,0 +1,10 @@
+{
+  "name": "mra-free-calendar",
+  "desc": "Content calendar. Next week's posts planned from the week's ideas, on the free brains only.",
+  "kind": "claude",
+  "engine": "free",
+  "schedule": { "days": "sun", "time": "21:00", "tz_offset_minutes": 360, "catchup_minutes": 120 },
+  "required_sections": ["## This week", "## Monday", "## Sunday"],
+  "figures": "none",
+  "brief_from": "## This week"
+}

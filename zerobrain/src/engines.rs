@@ -690,6 +690,10 @@ pub struct TurnTag {
     pub exclude: Vec<String>,
     /// the engine that answered this turn's last call: later calls in the turn stay on it while it works
     pub answered: Arc<Mutex<Option<String>>>,
+    /// What data the turn carries (src/privacy.rs): lead, seller, customer and applicant never reach a free engine.
+    pub data_class: Option<String>,
+    /// Exact names from the request's structured fields, scrubbed to [NAME] before a free engine sees them.
+    pub names: Vec<String>,
 }
 
 impl TurnTag {
@@ -711,6 +715,67 @@ pub async fn with_turn<F: std::future::Future>(tag: TurnTag, f: F) -> F::Output 
 
 pub fn current_turn() -> Option<TurnTag> {
     TURN.try_with(|t| t.clone()).ok()
+}
+
+// ---------- the privacy filter (src/privacy.rs) ----------
+
+/// engines.json's `free` flag. An engine that is not in the catalog counts as free (the filter fails closed).
+pub fn is_free(id: &str) -> bool {
+    static FREE: OnceLock<HashMap<String, bool>> = OnceLock::new();
+    let m = FREE.get_or_init(|| {
+        let v: Value = serde_json::from_str(include_str!("../engines.json")).unwrap_or(Value::Null);
+        v["engines"].as_array().map(|a| a.iter().filter_map(|e| Some((e["id"].as_str()?.to_string(), e["free"].as_bool().unwrap_or(true)))).collect()).unwrap_or_default()
+    });
+    m.get(id).copied().unwrap_or(true)
+}
+
+/// PRIVATE_ENGINES (comma list, empty by default): engines the owner allows to see protected data.
+pub fn private_engine(id: &str) -> bool {
+    std::env::var("PRIVATE_ENGINES").unwrap_or_default().split([',', ' ']).any(|x| !x.trim().is_empty() && x.trim() == id)
+}
+
+/// Refuse a blocked data class, scrub every message, refuse what still looks like a phone list. Counts only go to
+/// the log.
+pub fn privacy_filter(req: &mut ChatRequest, class: Option<&str>, names: &[String]) -> std::result::Result<crate::privacy::Hits, crate::privacy::Blocked> {
+    crate::privacy::check_class(class)?;
+    let mut total = crate::privacy::Hits::default();
+    for m in req.messages.iter_mut() {
+        let (clean, h) = crate::privacy::scrub(&m.content, names);
+        crate::privacy::leftover_check(&clean)?;
+        if h.total() > 0 {
+            m.content = clean;
+            total.phone += h.phone;
+            total.contact += h.contact;
+            total.email += h.email;
+            total.name += h.name;
+        }
+    }
+    if total.total() > 0 {
+        eprintln!("privacy: scrubbed {} phone, {} contact, {} email, {} name before a free engine", total.phone, total.contact, total.email, total.name);
+    }
+    Ok(total)
+}
+
+/// The same filter in front of a plain model chain (LLM_MODEL / LLM_MODEL_LIGHT and the backup provider are free
+/// engines too), so posts and chat with one engine set up are covered as well as the router.
+pub struct Private {
+    inner: Arc<dyn LlmProvider>,
+}
+impl Private {
+    pub fn new(inner: Arc<dyn LlmProvider>) -> Arc<dyn LlmProvider> {
+        Arc::new(Private { inner })
+    }
+}
+#[async_trait]
+impl LlmProvider for Private {
+    fn last_model(&self) -> Option<String> {
+        self.inner.last_model()
+    }
+    async fn chat(&self, mut req: ChatRequest) -> Result<Message> {
+        let tag = current_turn().unwrap_or_default();
+        privacy_filter(&mut req, crate::privacy::call_class(tag.data_class.as_deref()), &tag.names).map_err(anyhow::Error::new)?;
+        self.inner.chat(req).await
+    }
 }
 
 // ---------- the routed provider ----------
@@ -837,8 +902,19 @@ impl RoutedLlm {
         self.links.iter().find(|l| l.engine.id == id)
     }
 
-    /// One call on one engine, written to the ledger.
-    async fn call(&self, link: &Link, kind: &str, reference: &str, req: ChatRequest) -> Result<Message> {
+    /// One call on one engine, written to the ledger. This is the one place every engine call passes, so the
+    /// privacy filter runs here for every free engine (fallbacks and the checker included).
+    async fn call(&self, link: &Link, kind: &str, reference: &str, mut req: ChatRequest) -> Result<Message> {
+        if is_free(&link.engine.id) {
+            let tag = current_turn().unwrap_or_default();
+            // an engine the owner named in PRIVATE_ENGINES may see protected data (still scrubbed); none by default
+            // lead text may go to a free engine (owner, 31 Dec), scrubbed; buyer/seller/customer/applicant may not
+            let class = if private_engine(&link.engine.id) { None } else { crate::privacy::call_class(tag.data_class.as_deref()) };
+            if let Err(b) = privacy_filter(&mut req, class, &tag.names) {
+                self.ledger.record(&Row { at: Utc::now().timestamp_millis(), engine: link.engine.id.clone(), kind: kind.into(), reference: reference.into(), err: "privacy".into(), ..Default::default() });
+                return Err(anyhow::Error::new(b));
+            }
+        }
         let input = request_tokens(&req);
         let t = std::time::Instant::now();
         let r = link.llm.chat(req).await;
@@ -952,6 +1028,8 @@ impl LlmProvider for RoutedLlm {
                 }
                 // a loading local model is not a failure to route around: the caller says "warming up"
                 Err(e) if cold_start_of(&e).is_some() => return Err(e),
+                // refused by the privacy filter: every free engine would refuse it too
+                Err(e) if e.downcast_ref::<crate::privacy::Blocked>().is_some() => return Err(e),
                 Err(e) => {
                     if is_quota_exhausted(&e) {
                         eprintln!("engines: {id} daily quota used up; the router drops it for an hour");

@@ -3146,6 +3146,7 @@ dependencies = [
  "lettre",
  "mailparse",
  "notify",
+ "regex",
  "reqwest",
  "resvg",
  "serde",

@@ -153,6 +153,10 @@ pub fn env_full(prep: impl FnOnce(&Path), extra: &[(&str, &str)], llm: Arc<dyn L
     m.insert("DATA_DIR".into(), data.display().to_string());
     m.insert("ENABLE_HEADLESS_CLAUDE".into(), "false".into());
     m.insert("DEFAULT_WORKSPACE".into(), ws.display().to_string());
+    // the browser memory check reads a fake meminfo, so tests don't depend on the machine's free memory
+    let meminfo = root.join("meminfo");
+    std::fs::write(&meminfo, "MemAvailable: 4096000 kB\nSwapFree: 2048000 kB\n").unwrap();
+    m.insert("ZB_MEMINFO".into(), meminfo.display().to_string());
     m.insert("CLAUDE_WORKSPACE_ALLOWLIST".into(), ws.display().to_string());
     for (k, v) in extra {
         m.insert((*k).into(), (*v).into());

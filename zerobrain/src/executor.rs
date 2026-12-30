@@ -98,10 +98,21 @@ pub fn reap_job(pid: u32, tag: &str, reap_bin: Option<&str>) {
 
 /// Run a command in its own process group with a wall-clock limit, wait for the process (not pipe EOF), and
 /// leave nothing of it running afterwards. Err is "could not start: …" or "took longer than N s".
-pub async fn output_reaped(mut cmd: tokio::process::Command, secs: u64, reap_bin: Option<&str>) -> Result<std::process::Output, String> {
+pub async fn output_reaped(cmd: tokio::process::Command, secs: u64, reap_bin: Option<&str>) -> Result<std::process::Output, String> {
+    output_reaped_input(cmd, None, secs, reap_bin).await
+}
+
+/// The same, with `input` written to the child's stdin (then closed).
+pub async fn output_reaped_input(mut cmd: tokio::process::Command, input: Option<Vec<u8>>, secs: u64, reap_bin: Option<&str>) -> Result<std::process::Output, String> {
     let tag = job_tag();
-    cmd.env("ZB_JOB", &tag).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+    cmd.env("ZB_JOB", &tag).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
+    if let (Some(bytes), Some(mut w)) = (input, child.stdin.take()) {
+        // written in the background so a child that never reads can't block us; dropping it closes stdin
+        tokio::spawn(async move {
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut w, &bytes).await;
+        });
+    }
     let pid = child.id().unwrap_or(0);
     let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
     let out_task = tokio::spawn(async move {
@@ -224,8 +235,10 @@ impl Executor {
         let system = format!("{PROTOCOL}{}{}", crate::swarm::playbook(swarm, self.cfg.swarm_max_agents), if map.is_some() { crate::codemap::MAP_NOTE } else { "" });
         let tools = if agents.is_some() { format!("{},Agent", self.cfg.allowed_tools) } else { self.cfg.allowed_tools.clone() };
         let tools = if map.is_some() { crate::codemap::CodeMap::tools(&tools) } else { tools };
-        // CODE_ENGINE=claude-for-self: Claude Code only for jobs in ZeroBrain's own code folders
-        let engine = self.cfg.code_engine.for_job(&ws, &self.cfg.claude_only_dirs);
+        // a free skill's task: OpenCode with the private-safe free brains only, never Claude Code (src/freeskill.rs);
+        // otherwise CODE_ENGINE=claude-for-self gives Claude Code only to jobs in ZeroBrain's own code folders
+        let free = crate::freeskill::skill_of(&task.directive);
+        let engine = if free.is_some() { CodeEngine::OpenCode } else { self.cfg.code_engine.for_job(&ws, &self.cfg.claude_only_dirs) };
         let mut claude_out: Option<Result<std::process::Output, String>> = None;
         if engine != CodeEngine::OpenCode {
             let mut cmd = tokio::process::Command::new(&self.cfg.claude_bin);
@@ -274,6 +287,9 @@ impl Executor {
         let mut ran: Option<crate::opencode::Ran> = None;
         let (why, stdout_result) = if use_opencode {
             let mut extra = vec![PathBuf::from(&mem_dir)];
+            if let Some(n) = &free {
+                extra.push(crate::freeskill::dir_for(&self.cfg.skills_free_dir, n));
+            }
             let mut env = vec![("AGENT_MEMORY_PATH".to_string(), mem.clone())];
             if agents.is_some() {
                 extra.push(artifacts.clone());
@@ -301,7 +317,8 @@ impl Executor {
                     }
                     v
                 },
-                private: !crate::opencode::is_public(&ws, &self.cfg.opencode_public_dirs),
+                // free skills always count as private: never Gemini's free tier
+                private: free.is_some() || !crate::opencode::is_public(&ws, &self.cfg.opencode_public_dirs),
                 max_steps: self.cfg.opencode_max_steps,
                 env,
             };
@@ -355,6 +372,10 @@ impl Executor {
                 .await
             }
         };
+        if let (Some(ran), Some(_)) = (&ran, &free) {
+            // a free skill's full answer is OpenCode's last message; the brief check reads it (the block holds a summary)
+            let _ = crate::freeskill::save_output(&self.cfg.data_dir, id, &ran.outcome.text);
+        }
         if let Some(ran) = &ran {
             self.learn_from(id, &task.directive, ran).await;
         }

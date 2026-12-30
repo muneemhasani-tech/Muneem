@@ -704,14 +704,20 @@ async function takeInbox(d: LearnDeps): Promise<Cand[]> {
 
 export interface QueueOpts {
   audit?: boolean;
+  /** One queue that reaches back further than the cursor and the 7-day floor (ms; at most CATCHUP_MAX_DAYS back).
+   *  Asked once by the laptop for days a broken run marked done without reading them. */
+  catchupFrom?: number;
 }
+/** How far back a catch-up may reach (turns are kept 30 days). */
+export const CATCHUP_MAX_DAYS = 28;
 
 /** Everything Claude needs to teach: what happened since it last taught (a week at most), and what is in use now. */
 export async function learnQueue(d: LearnDeps, o: QueueOpts = {}) {
   await learnSchema(d.DB);
   const until = d.now();
-  const floor = until - INBOX_DAYS * 86400_000;
-  const since = Math.max(floor, Number((await kvGet(d.DB, "teach_since")) ?? 0));
+  const catchup = Number(o.catchupFrom) > 0 ? Math.max(Number(o.catchupFrom), until - CATCHUP_MAX_DAYS * 86400_000) : 0;
+  const floor = catchup ? Math.min(catchup, until - INBOX_DAYS * 86400_000) : until - INBOX_DAYS * 86400_000;
+  const since = catchup ? floor : Math.max(floor, Number((await kvGet(d.DB, "teach_since")) ?? 0));
   const fb = await d.DB.prepare("SELECT id, at, q, a, signal, note FROM lm_feedback WHERE reviewed = 0 AND at > ? ORDER BY (note != '') DESC, signal ASC, id DESC LIMIT 60").bind(floor).all<any>();
   const rated = new Set(fb.results.map((f: any) => f.a));
   const turns = await d.DB.prepare("SELECT id, at, role, text FROM mem_turns WHERE at > ? ORDER BY id DESC LIMIT 240").bind(since).all<{ id: number; at: number; role: string; text: string }>();
@@ -730,6 +736,7 @@ export async function learnQueue(d: LearnDeps, o: QueueOpts = {}) {
   return {
     until,
     since,
+    catchup: catchup > 0,
     audit_due: !!o.audit || until - lastAudit > 6.5 * 86400_000,
     feedback: fb.results.map((f: any) => ({ id: f.id, at: f.at, q: String(f.q).slice(0, 1500), a: String(f.a).slice(0, 2000), rating: f.signal, note: f.note || undefined })),
     answers: answers.slice(-120),
@@ -765,8 +772,11 @@ export async function importLessons(d: LearnDeps, body: any): Promise<ImportResu
   const res: ImportResult = { ok: true, run, queued: [], rejected: [], retired: [], tests_added: 0, tests_off: 0, reviewed: 0, waiting: 0 };
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
 
+  // proof the teacher read the queue: the laptop sets nonce_ok only when the answer echoed the queue's code. Without
+  // it nothing is marked read and the cursor stays, so the same days are offered again (a broken read hides nothing)
+  const read = body?.nonce_ok === true;
   // ratings Claude has read: the cloud's own teacher need not read them again
-  for (const id of list(body?.reviewed).slice(0, 100)) {
+  for (const id of read ? list(body?.reviewed).slice(0, 100) : []) {
     const r = await d.DB.prepare("UPDATE lm_feedback SET reviewed = 1 WHERE id = ? AND reviewed = 0").bind(Number(id) || 0).run();
     res.reviewed += r.meta?.changes ?? 0;
   }
@@ -784,7 +794,7 @@ export async function importLessons(d: LearnDeps, body: any): Promise<ImportResu
     if (fid) {
       const f = await d.DB.prepare("SELECT note FROM lm_feedback WHERE id = ?").bind(fid).first<{ note: string }>();
       if (f?.note) src = "owner";
-      await d.DB.prepare("UPDATE lm_feedback SET reviewed = 1 WHERE id = ?").bind(fid).run();
+      if (read) await d.DB.prepare("UPDATE lm_feedback SET reviewed = 1 WHERE id = ?").bind(fid).run();
     }
     if (src === "claude" && !r.test) {
       res.rejected.push({ topic: r.topic, why: "no test to check it with" });
@@ -841,9 +851,11 @@ export async function importLessons(d: LearnDeps, body: any): Promise<ImportResu
     res.tests_off++;
   }
 
-  const until = Number(body?.until) || now;
-  await kvSet(d.DB, "teach_since", String(Math.min(until, now)));
-  if (body?.audit) await kvSet(d.DB, "teach_audit", String(now));
+  if (read) {
+    const until = Number(body?.until) || now;
+    await kvSet(d.DB, "teach_since", String(Math.min(until, now)));
+    if (body?.audit) await kvSet(d.DB, "teach_audit", String(now));
+  }
   res.waiting = (await d.DB.prepare("SELECT COUNT(*) AS n FROM lm_inbox WHERE status = 'wait'").first<{ n: number }>())?.n ?? 0;
   await kvSet(d.DB, "teach_last", J({ at: now, run, queued: res.queued.length, rejected: res.rejected.length, retired: res.retired.length, tests: res.tests_added, summary: clip(body?.summary, 300) }));
   return res;

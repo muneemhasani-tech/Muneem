@@ -505,6 +505,10 @@ pub async fn run(arg: &str) -> String {
     if !m.is_empty() {
         return format!("To find the plot I still need: {}.\n\nSend it all in one message, like:\n/plotfind United City size 10 katha mouza Boro Kathaldia plot 12 road 113 face north east known 04 dags 19056 19061 19062 north 113 rise east\n\nIf you have the developer's layout plan as a full PDF and it draws dag lines, add the dag you read off it (plan dag 19058): that settles it without any estimate.", m.join("; "));
     }
+    let _browser = match crate::landlook::owner_browser("plotfind").await {
+        Ok(g) => g,
+        Err(e) => return e,
+    };
     let Ok(_turn) = crate::landlook::ONE_AT_A_TIME.try_lock() else {
         return "⏳ A land lookup is running. Send this again when it answers.".into();
     };

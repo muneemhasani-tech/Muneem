@@ -75,7 +75,7 @@ export const MORE_KEYBOARD = kb([
   [cmdBtn("☀️ Morning brief", "/brief now"), cmdBtn("🔔 Laptop alerts", "/alerts")],
   [cmdBtn("🧠 What I learned", "/learn"), cmdBtn("✅ Check my answers", "/eval")],
   [cmdBtn("📸 Instagram", "/ig"), cmdBtn("🗂 Post queue", "/queue")],
-  [cmdBtn("🧑‍💼 Hiring", "/hire"), cmdBtn("🤖 AI engines", "/engines")],
+  [cmdBtn("🤖 AI engines", "/engines")], // Hiring left out: switched off (30 Dec)
   [cmdBtn("📍 Saved places", "/pins"), cmdBtn("🎬 Video edits", "/edit")],
   [cmdBtn("⚙️ Brief settings", "/brief")],
 ]);

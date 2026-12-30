@@ -9,4 +9,4 @@ Purpose: collect the seller numbers that Bikroy, Bproperty, Bdstall and some oth
 5. Save the laptop note to the ops ledger.
 
 Set-up (once): Claude desktop > Schedule > New task > Local, daily 5:45 PM, Keep computer awake, prompt: "Use the mra-chrome-helper skill."
-Schedule here: 5:45 PM Dhaka reminder (opt in with /skill enable mra-chrome-helper).
+Schedule here: no reminder (the Claude desktop task runs it). At 6:45 PM ZeroBrain checks that it ran and tells you only if it did not (DID_IT_RUN, on by default).

@@ -200,9 +200,10 @@ impl Telegram {
     /// The brain's heartbeat to the Worker (proves zerobrain itself, not just its poller, is alive). Returns the
     /// cloud's own replies with an id above `after`, so the laptop's memory has the whole conversation.
     /// The cloud's replies since `after`, and whether the owner tapped 🎓 Claude teach since the last beat.
-    pub async fn heartbeat(&self, after: i64) -> Result<(Vec<Value>, bool)> {
+    /// The third value is the cloud's /stop state when it says: (stopped, when it was set, ms).
+    pub async fn heartbeat(&self, after: i64) -> Result<(Vec<Value>, bool, Option<(bool, i64)>)> {
         if !self.via_edge() {
-            return Ok((vec![], false));
+            return Ok((vec![], false, None));
         }
         let v: Value = self
             .with_key(self.http.post(format!("{}/heartbeat", self.poll_base)))
@@ -217,7 +218,8 @@ impl Telegram {
         if v["ok"] != true {
             return Err(anyhow!("edge heartbeat refused: {}", v["description"]));
         }
-        Ok((v["log"].as_array().cloned().unwrap_or_default(), v["teach"] == true))
+        let stop = v["stopped"].as_bool().map(|s| (s, v["stop_at"].as_i64().unwrap_or(0)));
+        Ok((v["log"].as_array().cloned().unwrap_or_default(), v["teach"] == true, stop))
     }
 
     /// Stops the spinner on an inline button the owner pressed (best effort).

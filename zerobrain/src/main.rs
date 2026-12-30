@@ -44,7 +44,8 @@ async fn main() -> Result<()> {
     // Model chains: the first model that answers wins; a model whose free daily quota is used up is skipped.
     // Heavy work (posts, visual briefs) uses LLM_MODEL; chat and tools use LLM_MODEL_LIGHT (default: the same).
     // Backup provider (e.g. Z.ai's free GLM-4.7-Flash) is tried after every main model.
-    let build_chain = |list: &str| zerobrain::llm::chain::build(&http, &cfg.llm_base_url, &cfg.llm_api_key, list, cfg.backup_llm.as_ref());
+    // every chain is a free engine: the privacy filter (src/privacy.rs) sits in front of it
+    let build_chain = |list: &str| zerobrain::llm::chain::build(&http, &cfg.llm_base_url, &cfg.llm_api_key, list, cfg.backup_llm.as_ref()).map(zerobrain::engines::Private::new);
     let heavy_list = cfg.llm_model.clone();
     let light_list = if cfg.llm_model_light.trim().is_empty() { heavy_list.clone() } else { cfg.llm_model_light.clone() };
     eprintln!("models: chat = {light_list}; posts = {heavy_list}");
@@ -162,7 +163,7 @@ async fn main() -> Result<()> {
             let mut day = tokio::time::interval(Duration::from_secs(24 * 3600));
             loop {
                 tokio::select! {
-                    _ = t.tick() => { d.tick_scheduler().await; d.tick_watches(); d.tick_skills().await; d.tick_teach(); d.tick_kb(); d.tick_meetings() }
+                    _ = t.tick() => { d.tick_scheduler().await; d.tick_watches(); d.tick_skills().await; d.tick_teach(); d.tick_kb(); d.tick_meetings(); d.tick_manager().await }
                     _ = day.tick() => { let _ = d.archive(); d.maintain(); d.nightly_tidy(); }
                 }
             }
@@ -195,6 +196,29 @@ async fn main() -> Result<()> {
             }
         });
     }
+    // Department chiefs (src/rnd.rs): send the nightly R&D summaries to the cloud and fetch the feed titles for the
+    // next run. Off unless RND_SYNC=on.
+    if let (Some(e), true) = (&cfg.edge, zerobrain::rnd::enabled()) {
+        let (http, url, key, data_dir) = (http.clone(), e.url.clone(), e.key.clone(), cfg.data_dir.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            let mut pass: u64 = 0;
+            loop {
+                // summaries every 10 minutes; the radar on the first pass and then every 6 hours
+                if let Err(err) = zerobrain::rnd::sync(&http, &url, &key, &data_dir, pass % 36 == 0).await {
+                    eprintln!("{err}");
+                }
+                pass += 1;
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+        });
+        eprintln!("department chiefs: R&D summaries go to the cloud (RND_SYNC=on)");
+    }
+    // /stop and /resume reach the cloud too: the latest wish is retried every 30 s until the Worker hears it
+    // (CLOUD_PAUSE=off turns this off).
+    if let (Some(e), true) = (&cfg.edge, cfg.manager.cloud_pause) {
+        tokio::spawn(zerobrain::cloud::pause_loop(zerobrain::cloud::Cloud::new(&e.url, &e.key), cfg.data_dir.clone(), daemon.cloud_wake.clone()));
+    }
     // Claude Code teaches the bot every evening (and when he taps 🎓 Claude teach); see src/teach.rs.
     if let Some(t) = zerobrain::teach::Teacher::from_config(http.clone(), cfg.clone(), daemon.store.clone(), daemon.ledger.clone()) {
         eprintln!("teaching: Claude Code teaches the bot daily at {}", cfg.teach_at.map(|t| t.format("%H:%M").to_string()).unwrap_or_default());
@@ -218,9 +242,13 @@ async fn main() -> Result<()> {
                 }
                 let after = st.lock().unwrap().edge_log_after;
                 match tg.heartbeat(after).await {
-                    Ok((log, teach)) => {
+                    Ok((log, teach, stop)) => {
                         if teach {
                             d.teach(true);
+                        }
+                        // a /stop (or /resume) made in the cloud while it is newer than ours holds here too
+                        if let Some((stopped, at)) = stop {
+                            d.honour_cloud_stop(stopped, at).await;
                         }
                         let mut last = after;
                         // when shared-memory sync is working it brings the cloud's turns itself: logging them here too would double them

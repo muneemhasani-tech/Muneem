@@ -23,7 +23,6 @@ impl Drop for RunGuard {
     }
 }
 
-const MAX_RETRIES: u32 = 3;
 
 /// One message to send him, with optional inline buttons (the daily posts' tap-to-open links).
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +39,6 @@ impl From<String> for Reply {
 macro_rules! plain {
     ($($e:expr),* $(,)?) => { vec![$(Reply::from($e)),*] };
 }
-const RETRY_AFTER_MINUTES: i64 = 5;
 
 impl Daemon {
     fn begin_run(self: &Arc<Self>, name: &str) -> Result<RunGuard> {
@@ -217,6 +215,7 @@ impl Daemon {
                         let lessons = Lessons::new(&skill.dir);
                         let out = posts::run_daily(&*self.llm, &skill, &rules, &lessons, &log, today).await?;
                         let ids = out.persist(&log, &lessons, Utc::now())?;
+                        *self.last_posts.lock().unwrap() = Some((today, out.accepted.iter().map(|p| serde_json::json!({"platform": p.platform, "topic": p.topic, "text": p.text})).collect()));
                         let mut msgs: Vec<Reply> = out.render_with_buttons(&rules, &ids).into_iter().map(|(text, keyboard)| Reply { text, keyboard }).collect();
                         // the cloud can hand this batch out again while the laptop is off
                         posts::save_batch(&skill.dir, today, &msgs.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
@@ -311,7 +310,21 @@ impl Daemon {
                 let base = skill.meta.directive.clone().unwrap_or_else(|| format!("Use the {} skill.", skill.meta.name));
                 let extra = if from_phrase || args.is_empty() { String::new() } else { format!("\nOwner note: {args}") };
                 let rules = self.skills.lock().unwrap().shared_rules.clone();
-                let directive = if rules.is_empty() { format!("{base}{extra}") } else { format!("{base}{extra}\n\nShared rules:\n{rules}") };
+                let directive = if skill.meta.is_free() {
+                    // OpenCode can't use Claude skills by name: it reads the private SKILL.md copy instead
+                    let dir = crate::freeskill::dir_for(&self.cfg.skills_free_dir, name);
+                    if !dir.join("SKILL.md").is_file() {
+                        return Err(anyhow!("{name} runs on the free brains, but {} is missing on this laptop", dir.join("SKILL.md").display()));
+                    }
+                    if !crate::config::workspace_allowed(&dir, &self.cfg.workspace_allowlist) {
+                        return Err(anyhow!("{} is not inside CLAUDE_WORKSPACE_ALLOWLIST", dir.display()));
+                    }
+                    crate::freeskill::directive(name, &dir, &extra, &rules)
+                } else if rules.is_empty() {
+                    format!("{base}{extra}")
+                } else {
+                    format!("{base}{extra}\n\nShared rules:\n{rules}")
+                };
                 let id = self.delegate_in(&directive, &ws).await?;
                 self.skill_tasks.lock().unwrap().insert(name.to_string(), id.clone());
                 Ok(plain![self.queued_msg_pub(&id).await])
@@ -321,61 +334,149 @@ impl Daemon {
         }
     }
 
-    /// Fire due, enabled schedules. The day is marked before the run so a crash or slow run can't repeat it.
+    /// Fire due, enabled schedules. Crash-safe (src/runs.rs): a started row is written before the run and a done or
+    /// failed row after it; the day is marked only when the run is done (or given up), so a restart mid-run runs
+    /// it again (once). Up to 3 attempts a day, counted on disk, retried silently 5 and 15 minutes after a
+    /// failure; an error a retry can't fix stops at once. The owner hears one alert when it gives up for the day.
     pub async fn tick_skills(self: &Arc<Self>) {
         if self.agent.is_stopped() {
             return;
         }
         let now = Utc::now();
-        let due: Vec<String> = {
+        let due: Vec<(String, String, String, chrono::NaiveTime)> = {
             let reg = self.skills.lock().unwrap();
-            let mut st = self.skill_state.lock().unwrap();
+            let st = self.skill_state.lock().unwrap();
+            let running = self.skill_running.lock().unwrap();
+            let live = self.live_runs.lock().unwrap();
             let mut v = Vec::new();
             for s in &reg.skills {
                 let Some(sc) = &s.meta.schedule else { continue };
-                if !st.is_enabled(&s.meta.name) || !sc.is_due(now, st.last(&s.meta.name)) {
+                if !st.is_enabled(&s.meta.name) || !sc.is_due(now, st.last(&s.meta.name)) || running.contains(&s.meta.name) || live.contains(&s.meta.name) {
                     continue;
                 }
-                if self.skill_retry.lock().unwrap().get(&s.meta.name).is_some_and(|(_, after)| *after > now) {
+                // the chrome helper and website reminders duplicate the Claude desktop tasks: the 18:45 check covers them
+                if self.cfg.manager.did_it_run && crate::manager::CHECKED_NOT_REMINDED.contains(&s.meta.name.as_str()) {
                     continue;
                 }
-                st.last_run.insert(s.meta.name.clone(), sc.local(now).date().to_string());
-                v.push(s.meta.name.clone());
-            }
-            if !v.is_empty() {
-                st.save();
+                let local = sc.local(now);
+                v.push((s.meta.name.clone(), local.date().to_string(), s.meta.kind.clone(), local.time()));
             }
             v
         };
-        for name in due {
+        for (name, day, kind, local_time) in due {
+            let mut j = self.runs.job_day(&name, &day);
+            if let Some(open) = j.open.clone() {
+                // started and never ended, and not running here: the process died mid-run
+                self.runs.close_crashed(&open, now);
+                j = self.runs.job_day(&name, &day);
+            }
+            if j.done {
+                self.mark_ran(&name, &day);
+                continue;
+            }
+            if j.crashes >= 2 || j.permanent || j.attempts >= crate::runs::MAX_ATTEMPTS {
+                self.give_up(&name, &day, j.attempts, if j.crashes >= 2 { "it stopped halfway twice" } else { "it kept failing" }).await;
+                continue;
+            }
+            if !crate::runs::retry_ready(&j, now) {
+                continue;
+            }
+            // written posts after 15:00: the cloud may have drafted today's already (never redo a cloud-drafted day)
+            if kind == "native:posts" && self.cfg.manager.posts_cloud_check && local_time >= chrono::NaiveTime::from_hms_opt(15, 0, 0).unwrap() {
+                if let Some(cloud) = crate::cloud::Cloud::from_cfg(&self.cfg) {
+                    match cloud.posts_done(&day).await {
+                        Ok(true) => {
+                            self.runs.skip(&name, &day, now, "cloud_did_it");
+                            self.mark_ran(&name, &day);
+                            continue;
+                        }
+                        Ok(false) => {}
+                        Err(e) => eprintln!("{e} (running the posts here)"),
+                    }
+                }
+            }
+            self.live_runs.lock().unwrap().insert(name.clone());
+            let (run_id, _attempt) = self.runs.start(&name, &day, now);
             let d = self.clone();
             tokio::spawn(async move {
-                let msgs = match d.run_skill_replies(&name, "", false).await {
-                    Ok(m) => {
-                        d.skill_retry.lock().unwrap().remove(&name);
-                        m
-                    }
-                    Err(e) => {
-                        // Un-mark the day so the next tick can retry (bounded: 3 tries, 5 min apart, and only
-                        // inside the schedule's own catch-up window).
-                        let attempts = d.skill_retry.lock().unwrap().get(&name).map_or(0, |(n, _)| *n) + 1;
-                        if attempts < MAX_RETRIES {
-                            d.skill_retry.lock().unwrap().insert(name.clone(), (attempts, Utc::now() + Duration::minutes(RETRY_AFTER_MINUTES)));
-                            let mut st = d.skill_state.lock().unwrap();
-                            st.last_run.remove(&name);
-                            st.save();
-                            plain![format!("❌ {} didn't work this time: {e}\nI'll try again in {RETRY_AFTER_MINUTES} minutes (try {attempts} of {MAX_RETRIES}).", crate::menu::routine_name(&name))]
-                        } else {
-                            d.skill_retry.lock().unwrap().remove(&name);
-                            plain![format!("❌ {} didn't work {MAX_RETRIES} times: {e}\nI'm stopping for today. Jobs > Skills runs it by hand.", crate::menu::routine_name(&name))]
+                let r = d.run_skill_replies(&name, "", false).await;
+                let end = Utc::now();
+                match r {
+                    Ok(msgs) => {
+                        // written posts: check the day's marker again before sending, then hand them to the approve pack
+                        let send = if kind == "native:posts" { d.posts_still_ours(&day).await } else { true };
+                        d.runs.end(&run_id, &name, &day, end, true, if send { "" } else { "cloud_did_it" }, Some(msgs.len() as u64));
+                        let msgs = if send { msgs } else { vec![] };
+                        d.mark_ran(&name, &day);
+                        d.live_runs.lock().unwrap().remove(&name);
+                        for m in &msgs {
+                            d.say_reply(m).await;
                         }
                     }
-                };
-                for m in &msgs {
-                    d.say_reply(m).await;
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let permanent = crate::runs::is_permanent(&msg);
+                        d.runs.end(&run_id, &name, &day, end, false, if permanent { "permanent" } else { "transient" }, None);
+                        d.live_runs.lock().unwrap().remove(&name);
+                        let j = d.runs.job_day(&name, &day);
+                        if permanent || j.attempts >= crate::runs::MAX_ATTEMPTS {
+                            let why = if permanent { format!("{msg}\nTrying again won't fix this") } else { msg };
+                            d.give_up(&name, &day, j.attempts, &why).await;
+                        } else {
+                            // silent: the next try comes by itself
+                            eprintln!("skill {name}: attempt {} of {} failed; retrying later", j.attempts, crate::runs::MAX_ATTEMPTS);
+                        }
+                    }
                 }
             });
         }
+    }
+
+    /// After a laptop posts run: false when the cloud made today's posts meanwhile (then nothing is sent);
+    /// otherwise the checked posts go to the cloud's approve pack, which also sets the day's marker.
+    async fn posts_still_ours(&self, day: &str) -> bool {
+        if !self.cfg.manager.posts_cloud_check {
+            return true;
+        }
+        let Some(cloud) = crate::cloud::Cloud::from_cfg(&self.cfg) else { return true };
+        if let Ok(true) = cloud.posts_done(day).await {
+            return false;
+        }
+        if !self.cfg.manager.posts_to_pack {
+            return true;
+        }
+        let posts = self.last_posts.lock().unwrap().take().map(|(_, p)| p).unwrap_or_default();
+        if posts.is_empty() {
+            return true;
+        }
+        match cloud.post_drafts(day, &posts).await {
+            Ok(false) => false, // 409: the day was done already
+            Ok(true) => true,
+            Err(e) => {
+                eprintln!("{e} (the posts are still sent here)");
+                true
+            }
+        }
+    }
+
+    fn mark_ran(&self, name: &str, day: &str) {
+        let mut st = self.skill_state.lock().unwrap();
+        if st.last(name).map(|d| d.to_string()).as_deref() != Some(day) {
+            st.last_run.insert(name.to_string(), day.to_string());
+            st.save();
+        }
+    }
+
+    /// Stop for today, with one alert (the only message a failing schedule sends).
+    async fn give_up(self: &Arc<Self>, name: &str, day: &str, attempts: u32, why: &str) {
+        self.mark_ran(name, day);
+        let already = self.runs.job_day(name, day).gave_up;
+        if already {
+            return;
+        }
+        self.runs.skip(name, day, Utc::now(), "gave_up");
+        let tries = if attempts == 1 { "once".to_string() } else { format!("{attempts} times") };
+        self.say(&format!("❌ {} didn't work {tries} today: {why}\nI'm stopping for today. Jobs > Skills runs it by hand.", crate::menu::routine_name(name))).await;
     }
 }
 

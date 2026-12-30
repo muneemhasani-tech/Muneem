@@ -244,37 +244,75 @@ fn now_minute() -> String {
 }
 
 #[tokio::test]
-async fn failed_scheduled_run_retries_a_bounded_number_of_times_then_gives_up() {
+async fn failed_scheduled_run_retries_silently_a_bounded_number_of_times_then_alerts_once() {
+    // retries are silent and counted on disk (data/manager/runs); the owner hears one alert when it gives up
     let m = now_minute();
     let e = env_full(|d| write_skill(d, "t-posts", serde_json::json!({"name":"t-posts","desc":"d","kind":"native:posts","schedule":{"days":"daily","time":m,"tz_offset_minutes":0,"catchup_minutes":30}})), &[], Arc::new(Failing));
     e.daemon.handle_text("/skill enable t-posts").await;
+    let n0 = e.said().len();
+    let day = Utc::now().date_naive().to_string();
     e.daemon.tick_skills().await;
-    for _ in 0..100 {
-        if e.said().iter().any(|s| s.contains("try again in")) {
+    for _ in 0..200 {
+        if e.daemon.runs.job_day("t-posts", &day).last_fail_at.is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(e.said().iter().any(|s| s.contains("I'll try again in 5 minutes (try 1 of 3)")), "{:?}", e.said());
-    assert!(!e.daemon.skill_state.lock().unwrap().last_run.contains_key("t-posts"), "day un-marked so the retry can run");
-    let n = e.said().len();
+    let j = e.daemon.runs.job_day("t-posts", &day);
+    assert_eq!((j.attempts, j.done), (1, false), "{j:?}");
+    assert_eq!(e.said().len(), n0, "the first failure sends nothing: {:?}", e.said());
+    assert!(!e.daemon.skill_state.lock().unwrap().last_run.contains_key("t-posts"), "day not marked so the retry can run");
     e.daemon.tick_skills().await;
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    assert_eq!(e.said().len(), n, "no second attempt inside the 5 minute cool-down");
-    // fast-forward: two attempts used, cool-down over
-    e.daemon.skill_retry.lock().unwrap().insert("t-posts".into(), (2, Utc::now() - Duration::minutes(1)));
+    assert_eq!(e.daemon.runs.job_day("t-posts", &day).attempts, 1, "no second attempt inside the 5 minute cool-down");
+    // fast-forward: rewrite today's log as two attempts that failed 40 and 20 minutes ago (as if before a restart)
+    std::fs::remove_file(e.daemon.runs.dir().join(format!("{day}.jsonl"))).unwrap();
+    for ago in [40, 20] {
+        let old = Utc::now() - Duration::minutes(ago);
+        let (id, _) = e.daemon.runs.start("t-posts", &day, old);
+        e.daemon.runs.end(&id, "t-posts", &day, old, false, "transient", None);
+    }
+    assert_eq!(e.daemon.runs.job_day("t-posts", &day).attempts, 2);
     e.daemon.tick_skills().await;
-    for _ in 0..100 {
+    for _ in 0..200 {
         if e.said().iter().any(|s| s.contains("3 times")) {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert!(e.said().iter().any(|s| s.contains("didn't work 3 times") && s.contains("Jobs > Skills runs it by hand") && !s.contains("/skill")), "{:?}", e.said());
-    let n = e.said().len();
+    let alerts: Vec<String> = e.said().into_iter().skip(n0).collect();
+    assert_eq!(alerts.len(), 1, "one alert, no retry messages: {alerts:?}");
+    assert!(alerts[0].contains("didn't work 3 times today") && alerts[0].contains("Jobs > Skills runs it by hand") && !alerts[0].contains("/skill"), "{alerts:?}");
     e.daemon.tick_skills().await;
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    assert_eq!(e.said().len(), n, "gave up for today: day stays marked");
+    assert_eq!(e.said().len(), n0 + 1, "gave up for today: day stays marked");
+    assert_eq!(e.daemon.runs.job_day("t-posts", &day).attempts, 3);
+}
+
+#[tokio::test]
+async fn a_run_cut_off_by_a_crash_runs_again_once_and_a_done_run_never_repeats() {
+    let m = now_minute();
+    let e = env_full(|d| write_skill(d, "t-posts", serde_json::json!({"name":"t-posts","desc":"d","kind":"native:posts","schedule":{"days":"daily","time":m,"tz_offset_minutes":0,"catchup_minutes":30}})), &[], Scripted::new(vec![], &good_json()));
+    e.daemon.handle_text("/skill enable t-posts").await;
+    let day = Utc::now().date_naive().to_string();
+    // a previous process wrote "started" 10 minutes ago and died
+    e.daemon.runs.start("t-posts", &day, Utc::now() - Duration::minutes(10));
+    e.daemon.tick_skills().await;
+    for _ in 0..300 {
+        if e.daemon.runs.job_day("t-posts", &day).done {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let j = e.daemon.runs.job_day("t-posts", &day);
+    assert!(j.done && j.crashes == 1 && j.attempts == 2, "{j:?}");
+    let n = e.said().len();
+    e.daemon.skill_state.lock().unwrap().last_run.remove("t-posts"); // even if the mark were lost
+    e.daemon.tick_skills().await;
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert_eq!((e.said().len(), e.daemon.runs.job_day("t-posts", &day).attempts), (n, 2), "done today: never again");
+    let rows = std::fs::read_to_string(e.daemon.runs.dir().join(format!("{day}.jsonl"))).unwrap();
+    assert!(!rows.contains("alpha") && !rows.contains("mrarealestatebd"), "counts only, no post text");
 }
 
 // ================= hostile input =================

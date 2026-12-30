@@ -46,6 +46,24 @@ pub struct Meta {
     /// `claude`: env var holding the workspace path to run in.
     #[serde(default)]
     pub workspace_env: Option<String>,
+    /// `claude` only: "free" = always OpenCode with the private-safe free brains, never Claude Code (src/freeskill.rs).
+    #[serde(default)]
+    pub engine: Option<String>,
+    /// Free skills: headings the result must contain (checked in code before anything is shown).
+    #[serde(default)]
+    pub required_sections: Vec<String>,
+    /// Free skills: "none" (no measured-looking figures) or "from:<file>" (every figure must be in that file).
+    #[serde(default)]
+    pub figures: Option<String>,
+    /// Free skills: the heading whose first line becomes the one morning-brief line.
+    #[serde(default)]
+    pub brief_from: Option<String>,
+}
+
+impl Meta {
+    pub fn is_free(&self) -> bool {
+        self.engine.as_deref() == Some("free")
+    }
 }
 
 fn one() -> u32 {
@@ -108,6 +126,12 @@ impl Registry {
         if let Some(s) = &meta.schedule {
             s.validate()?;
         }
+        match meta.engine.as_deref() {
+            None => {}
+            Some("free") if meta.kind == "claude" => {}
+            Some("free") => return Err(anyhow!("\"engine\": \"free\" is only for kind claude")),
+            Some(e) => return Err(anyhow!("unknown engine '{e}' (known: free)")),
+        }
         // A missing SKILL.md is fine (empty body); an oversize or unreadable one is an error, never a silent empty skill.
         let md = dir.join("SKILL.md");
         let body = if md.exists() { read_capped(&md, MAX_BODY_BYTES)? } else { String::new() };
@@ -120,7 +144,12 @@ impl Registry {
 
     /// One line per skill; always cheap enough to sit in the system prompt.
     pub fn index_text(&self, max_tokens: usize) -> String {
-        let t: Vec<String> = self.skills.iter().map(|s| format!("- {}: {}", s.meta.name, s.meta.desc)).collect();
+        // the weekly R&D chiefs (one per department) share one line, so they never push the daily skills out
+        let rnd: Vec<&str> = self.skills.iter().filter_map(|s| s.meta.name.strip_prefix("mra-rnd-")).collect();
+        let mut t: Vec<String> = self.skills.iter().filter(|s| !s.meta.name.starts_with("mra-rnd-")).map(|s| format!("- {}: {}", s.meta.name, s.meta.desc)).collect();
+        if !rnd.is_empty() {
+            t.push(format!("- mra-rnd-<dept> ({}): the weekly R&D chief for one department. Proposals only. Runs in Claude Code.", rnd.join(", ")));
+        }
         if t.is_empty() {
             return String::new();
         }
@@ -162,6 +191,18 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("mra-chrome-helper/SKILL.md", include_str!("../../skills/mra-chrome-helper/SKILL.md")),
     ("mra-website-manager/skill.json", include_str!("../../skills/mra-website-manager/skill.json")),
     ("mra-website-manager/SKILL.md", include_str!("../../skills/mra-website-manager/SKILL.md")),
+    ("mra-rnd-leads/skill.json", include_str!("../../skills/mra-rnd-leads/skill.json")),
+    ("mra-rnd-leads/SKILL.md", include_str!("../../skills/mra-rnd-leads/SKILL.md")),
+    ("mra-rnd-content/skill.json", include_str!("../../skills/mra-rnd-content/skill.json")),
+    ("mra-rnd-content/SKILL.md", include_str!("../../skills/mra-rnd-content/SKILL.md")),
+    ("mra-rnd-seo/skill.json", include_str!("../../skills/mra-rnd-seo/skill.json")),
+    ("mra-rnd-seo/SKILL.md", include_str!("../../skills/mra-rnd-seo/SKILL.md")),
+    ("mra-rnd-ads/skill.json", include_str!("../../skills/mra-rnd-ads/skill.json")),
+    ("mra-rnd-ads/SKILL.md", include_str!("../../skills/mra-rnd-ads/SKILL.md")),
+    ("mra-rnd-land/skill.json", include_str!("../../skills/mra-rnd-land/skill.json")),
+    ("mra-rnd-land/SKILL.md", include_str!("../../skills/mra-rnd-land/SKILL.md")),
+    ("mra-rnd-ops/skill.json", include_str!("../../skills/mra-rnd-ops/skill.json")),
+    ("mra-rnd-ops/SKILL.md", include_str!("../../skills/mra-rnd-ops/SKILL.md")),
 ];
 
 /// Returns how many files were written. A skill folder that already exists is left alone entirely.
