@@ -24,28 +24,22 @@ export const promptBtn = (label: string, which: PromptKind): Btn => [label, `p:$
 
 // Each button does one useful thing, says it in plain words, and carries one symbol that means only that
 // (the symbols are listed in style.ts BUTTON_SYMBOLS; any other emoji on a button is taken off when it is sent).
-// The 9 areas of the tap menu (tapmap.ts). Each opens its jobs as buttons under the reply.
+// The 3 parts of the tap menu (tapmap.ts), his rule of 28 Dec: no screen shows more than 3 choices. Each opens
+// its menu as buttons under the reply. Settings sits in the bottom row of Home (send /menu or "settings").
 const MENU: Array<Array<[string, string]>> = [
   [
-    ["📅 My day", "/tap a:day"],
+    ["🗓 Today", "/tap a:day"],
     ["🏠 Property", "/tap a:property"],
-    ["🛠 Jobs", "/tap a:jobs"],
-  ],
-  [
-    ["📣 Social", "/tap a:social"],
-    ["🧑‍💼 Hiring", "/tap a:hiring"],
-    ["🧠 Memory", "/tap a:memory"],
-  ],
-  [
-    ["🎙 Meetings", "/tap a:meetings"],
-    ["💻 Laptop", "/tap a:laptop"],
-    ["☰ Everything", "/tap e"],
+    ["📣 MRA", "/tap a:mra"],
   ],
 ];
 /** Bumped when the menu changes: the next cloud reply sends the new buttons to the phone by itself. */
-export const MENU_VERSION = "2026-12-24";
+export const MENU_VERSION = "2026-12-28";
 // labels of earlier menus, still on phones until the new one arrives
 const OLD_MENU: Array<[string, string]> = [
+  ["📅 My day", "/tap a:day"], ["🛠 Jobs", "/tap a:jobs"], ["📣 Social", "/tap a:social"], ["🧑‍💼 Hiring", "/tap a:hiring"],
+  ["🧠 Memory", "/tap a:memory"], ["🎙 Meetings", "/tap a:meetings"], ["💻 Laptop", "/tap a:laptop"], ["☰ Everything", "/tap h"],
+  ["⚙️ Settings", "/tap a:settings"], ["⚙ Settings", "/tap a:settings"],
   ["⏰ Reminders", "/reminders"], ["🔎 Search", "/prompt find"], ["🛠 Do a task", "/prompt work"], ["💻 Laptop on?", "/status"],
   ["👍 Good answer", "/good"], ["👎 Wrong answer", "/bad"],
   ["👍 Good", "/good"], ["👎 Bad", "/bad"], ["📅 Today", "/today"], ["🔎 Find", "/prompt find"],
@@ -62,19 +56,14 @@ export const MENU_KEYBOARD: Markup = {
   input_field_placeholder: "Ask anything, or tap a button",
 };
 export const MENU_TEXT = [
-  "Your buttons are under the chat. Tap an area, then tap what you need.",
+  "Your buttons are under the chat. Tap one of the 3, then tap what you need.",
   "",
-  "• 📅 My day: calendar, reminders and the morning brief",
-  "• 🏠 Property: costs, loans, land checks, listings and visits",
-  "• 🛠 Jobs: jobs I do for you, on the cloud or the laptop",
-  "• 📣 Social: posts, Instagram and video edits",
-  "• 🧑‍💼 Hiring: roles and applicants",
-  "• 🧠 Memory: search, what I know, and rating my answers",
-  "• 🎙 Meetings: notes from your meetings",
-  "• 💻 Laptop: is it on, usage and alerts",
-  "• ☰ Everything: every job, A to Z",
+  "• 🗓 Today: your day, reminders, and jobs I do for you",
+  "• 🏠 Property: money, land and selling",
+  "• 📣 MRA: posts, leads, hiring and meetings",
   "",
-  "When I ask a question, tap an answer. Tap Other to type your own.",
+  "Settings (laptop, memory, learning): type settings, or tap Home on any screen and then Settings.",
+  "Every screen has 3 choices or fewer. When I ask a question, tap an answer, or tap Type or say it.",
   "You can still just type or send a voice note, like \"remind me in 2 hours to call Karim\".",
   "",
   "_Send /menu if the buttons disappear._",
@@ -194,11 +183,9 @@ export function firedReminderButtons(id: number): Markup | undefined {
 export function toggleButtons(command: string, on: boolean): Markup | undefined {
   return kb([[cmdBtn(on ? "Turn off" : "Turn on", `${command} ${on ? "off" : "on"}`)]]);
 }
-export function learnButtons(on: boolean, canUndo: boolean): Markup | undefined {
-  const row2: Btn[] = [];
-  if (canUndo) row2.push(cmdBtn("Undo last change", "/learn undo"));
-  row2.push(cmdBtn(on ? "Pause learning" : "Resume learning", on ? "/learn off" : "/learn on"));
-  return kb([[cmdBtn("See lessons", "/learn lessons"), cmdBtn("Learn now", "/learn now"), cmdBtn("Claude teaches", "/teach")], [cmdBtn("✅ Check my answers", "/eval"), ...row2]]);
+export function learnButtons(on: boolean, _canUndo: boolean): Markup | undefined {
+  // 3 choices (his rule, 28 Dec). Undo, Teach now and the test questions sit under Settings > Learning.
+  return kb([[cmdBtn("See lessons", "/learn lessons")], [cmdBtn("Learn now", "/learn now")], [cmdBtn(on ? "Pause learning" : "Resume learning", on ? "/learn off" : "/learn on")]]);
 }
 export function lessonsButtons(topics: string[]): Markup | undefined {
   const rows: Btn[][] = [];

@@ -3,9 +3,10 @@
 // buttons never publish anything themselves (the Approve gate and test mode in scheduler.ts still decide).
 //
 // Callback data is "t:w:" + one of:
-//   p:<mask>              pick platforms (the mask is the platforms ticked so far)
+//   p:0                   where: all of them, Facebook and Instagram, or let me pick
+//   p:<mask>:<page>       tick platforms, 3 to a page (the mask is the platforms ticked so far)
 //   c:<mask>              which words: his text, MRA captions written for each platform, or type new ones
-//   n:<mask>:<m|a>        when ("m" = his text as it is, "a" = MRA captions written for each platform)
+//   n:<mask>:<m|a>[:1]    when ("m" = his text as it is, "a" = MRA captions written for each platform); :1 = more times
 //   g:<mask>:<m|a>:<i>    make the post cards
 //   x                     cancel
 // The photo or video itself, and his text, wait in kv ("post_draft", index.ts): callback data holds at most 64 bytes.
@@ -63,22 +64,37 @@ export const picked = (mask: number) => WIZ_PLATFORMS.filter((x) => mask & x.bit
 export const pickedNames = (mask: number) => picked(mask).map((x) => x.label).join(", ");
 const preview = (t: string) => (t.length > 300 ? `${t.slice(0, 300)}…` : t);
 
-export function platformsScreen(d: Draft, mask: number): WizResult {
-  const m = mask & allMask(d);
-  const ticks: Btn[] = allowed(d).map((x) => [`${m & x.bit ? "✅" : "▫️"} ${x.label}`, W(`p:${m ^ x.bit}`)]);
-  const rows: Btn[][] = [];
-  for (let i = 0; i < ticks.length; i += 2) rows.push(ticks.slice(i, i + 2));
-  rows.push([[m === allMask(d) ? "Clear all" : "All of them", W(`p:${m === allMask(d) ? 0 : allMask(d)}`)]]);
-  rows.push(m ? [["Next ›", W(`c:${m}`)], CANCEL] : [CANCEL]);
+const what = (d: Draft) => {
   const n = d.keys?.length ?? 1;
-  const what = d.kind === "video" ? "this video" : n > 1 ? `these ${n} slides (one carousel post)` : d.keys ? "this design" : d.album ? "these photos (one post with all of them)" : "this photo";
-  const note = d.kind === "photo" ? "\n\nYouTube and TikTok take videos only." : "";
-  return { kind: "screen", text: `📣 Where should ${what} go? Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${note}`, markup: ik(rows) };
+  return d.kind === "video" ? "this video" : n > 1 ? `these ${n} slides (one carousel post)` : d.keys ? "this design" : d.album ? "these photos (one post with all of them)" : "this photo";
+};
+/** Facebook and Instagram: the pair he posts to most. */
+const PAIR = 3;
+
+/** Where it goes. 3 choices (his rule, 28 Dec): all of them, Facebook and Instagram, or pick. With a page, the
+ *  ticks to pick from: 3 to a page, then Next. */
+export function platformsScreen(d: Draft, mask: number, page?: number): WizResult {
+  const m = mask & allMask(d);
+  if (page === undefined && !m) {
+    return {
+      kind: "screen",
+      text: `📣 Where should ${what(d)} go?${d.kind === "photo" ? "\n\nYouTube and TikTok take videos only." : ""}`,
+      markup: ik([[["All of them", W(`c:${allMask(d)}`)]], [["Facebook and Instagram", W(`c:${PAIR}`)]], [["Let me pick", W("p:0:0")]], [CANCEL]]),
+    };
+  }
+  const list = allowed(d);
+  const pages = Math.ceil(list.length / 3);
+  const pg = Math.min(Math.max(page ?? 0, 0), pages - 1);
+  const ticks: Btn[][] = list.slice(pg * 3, pg * 3 + 3).map((x) => [[`${m & x.bit ? "✅" : "▫️"} ${x.label}`, W(`p:${m ^ x.bit}:${pg}`)]]);
+  const back: Btn = ["‹ Back", pg > 0 ? W(`p:${m}:${pg - 1}`) : W("p:0")];
+  const next: Btn | null = pg < pages - 1 ? ["Next ›", W(`p:${m}:${pg + 1}`)] : m ? ["Next ›", W(`c:${m}`)] : null;
+  const more = pg < pages - 1 ? `\n\nNext shows ${list.slice((pg + 1) * 3).map((x) => x.label).join(" and ")}.` : "";
+  return { kind: "screen", text: `📣 Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${more}`, markup: ik([...ticks, next ? [back, next] : [back], [CANCEL]]) };
 }
 
 export function captionScreen(d: Draft, mask: number): WizResult {
   if (!(mask & allMask(d))) return platformsScreen(d, 0);
-  const back: Btn = ["‹ Back", W(`p:${mask}`)];
+  const back: Btn = ["‹ Back", W(`p:${mask}:0`)];
   if (!d.text.trim()) {
     return {
       kind: "screen",
@@ -93,29 +109,31 @@ export function captionScreen(d: Draft, mask: number): WizResult {
   };
 }
 
-export function whenScreen(d: Draft, mask: number, mode: "m" | "a"): WizResult {
-  const chips: Btn[] = WIZ_WHEN.map(([label], i) => [label, W(`g:${mask}:${mode}:${i}`)]);
+/** When: Now and Tomorrow 9 AM, then More… for the other times. */
+export function whenScreen(d: Draft, mask: number, mode: "m" | "a", page = 0): WizResult {
+  const chip = (i: number): Btn[] => [[WIZ_WHEN[i][0], W(`g:${mask}:${mode}:${i}`)]];
+  const rows: Btn[][] = page ? [chip(1), chip(3)] : [chip(0), chip(2), [["More…", W(`n:${mask}:${mode}:1`)]]];
   const how = mode === "a" ? "I write a caption for each platform in MRA's voice" : "your text as it is";
   return {
     kind: "screen",
     text: `📣 ${pickedNames(mask)}, ${how}.\n\nWhen? You still approve each post before anything goes out.`,
-    markup: ik([chips.slice(0, 2), chips.slice(2, 4), [["‹ Back", W(`c:${mask}`)], CANCEL]]),
+    markup: ik([...rows, [["‹ Back", page ? W(`n:${mask}:${mode}`) : W(`c:${mask}`)], CANCEL]]),
   };
 }
 
 /** One tap in the posting flow -> the next screen, a typing prompt, or the order to make the post cards. */
 export function wizScreen(data: string, d: Draft): WizResult {
   if (data === "x") return { kind: "cancel" };
-  let m = data.match(/^p:(\d+)$/);
-  if (m) return platformsScreen(d, Number(m[1]));
+  let m = data.match(/^p:(\d+)(?::(\d))?$/);
+  if (m) return platformsScreen(d, Number(m[1]), m[2] === undefined ? (Number(m[1]) ? 0 : undefined) : Number(m[2]));
   m = data.match(/^c:(\d+)(?::(idea|type))?$/);
   if (m) {
     if (m[2] === "idea") return { kind: "prompt", which: "postidea" };
     if (m[2] === "type") return { kind: "prompt", which: "postcaption" };
     return captionScreen(d, Number(m[1]));
   }
-  m = data.match(/^n:(\d+):([ma])$/);
-  if (m) return d.text.trim() ? whenScreen(d, Number(m[1]), m[2] as "m" | "a") : captionScreen(d, Number(m[1]));
+  m = data.match(/^n:(\d+):([ma])(?::(1))?$/);
+  if (m) return d.text.trim() ? whenScreen(d, Number(m[1]), m[2] as "m" | "a", m[3] ? 1 : 0) : captionScreen(d, Number(m[1]));
   m = data.match(/^g:(\d+):([ma]):(\d)$/);
   if (m && WIZ_WHEN[Number(m[3])] && d.text.trim()) {
     const mask = Number(m[1]) & allMask(d);

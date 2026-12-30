@@ -127,8 +127,6 @@ import {
   MENU_KEYBOARD,
   MENU_VERSION,
   MENU_TEXT,
-  MORE_KEYBOARD,
-  PROPERTY_KEYBOARD,
   Markup,
   PROMPTS,
   evalListButtons,
@@ -1398,8 +1396,11 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return tourCommand(spatialDeps(env), cmd.arg);
     case "edit":
       return editCommand({ DB: env.DB, now }, cmd.arg);
-    case "property":
-      return { text: PROPERTY_HELP, markup: PROPERTY_KEYBOARD };
+    case "property": {
+      // the Property menu: 3 choices (his rule, 28 Dec); PROPERTY_HELP still lists the typed commands
+      const r = tapScreen("a:property") as Extract<TapResult, { kind: "screen" }>;
+      return { text: `${PROPERTY_HELP}\n\n${r.text}`, markup: r.markup };
+    }
     case "cost":
       return costCommand(propDeps(env), cmd.arg);
     case "emi":
@@ -1439,8 +1440,10 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
     case "menu":
       await kvSet(env, "menu_version", MENU_VERSION);
       return { text: MENU_TEXT, markup: MENU_KEYBOARD };
-    case "more":
-      return { text: "More things I can do. Tap one.", markup: MORE_KEYBOARD };
+    case "more": {
+      const r = tapScreen("h") as Extract<TapResult, { kind: "screen" }>; // Home: 3 choices and Settings
+      return { text: r.text, markup: r.markup };
+    }
     case "status":
       return { text: statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)), markup: ALERT_BUTTONS };
     case "prompt":

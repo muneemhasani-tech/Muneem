@@ -1,7 +1,9 @@
 // Everything by tapping: every ZeroBrain job as buttons (tapmenu.ts draws them; sandbox/buttons checks the map).
 //
 // How it works for him:
-// - The bottom keyboard (always there) has 9 areas. Tapping one shows that area's jobs as buttons under the reply.
+// - No screen shows more than 3 choices (his rule, 28 Dec). Home has 3: Today, Property, MRA. Settings sits in
+//   Home's bottom row. Back and Home sit under every other screen and are not counted as choices.
+// - A question shows 2 likely answers and "Type or say it"; a question that can't be typed pages with "More…".
 // - A job either runs at once, or asks its questions as buttons (chips) one at a time: what kind, how much, when.
 //   Each chip list ends with "Other" for the rare value that isn't there; that one asks him to type or say it.
 // - Every answer ends with buttons for the next likely job, plus Back and Home. He never has to type a command.
@@ -11,7 +13,7 @@
 //   note is him speaking, so it is answered as before.
 //
 // Every leaf ends in one command the bot already understands (cloud or laptop), so this adds buttons, not new
-// skills. sandbox/buttons/buttons.test.ts proves each job is reachable in 3 taps or fewer.
+// skills. test/tapmenu.test.ts proves each job is reachable in 4 taps or fewer, plus one per question.
 
 import type { PromptKind } from "./buttons";
 
@@ -24,6 +26,8 @@ export interface Step {
   chips: Array<[label: string, value: string]>;
   /** true: the last chip is "Other", which asks him to type or say the value */
   other?: boolean;
+  /** with `other`, the 2 chips shown (indexes; default the first 2). The rest are still typed or said. */
+  top?: [number, number];
 }
 
 export interface Job {
@@ -63,7 +67,7 @@ export const JOBS: Job[] = [
   {
     id: "remind_new", label: "New reminder", does: "Pick when, then what", where: "cloud", command: "/remind {when} {what}", next: ["reminders"],
     steps: [
-      { key: "when", ask: "When?", chips: WHEN, other: true },
+      { key: "when", ask: "When?", chips: WHEN, top: [0, 3], other: true },
       { key: "what", ask: "What should I remind you about?", chips: [["Call a buyer", "call the buyer back"], ["Site visit", "leave for the site visit"], ["Pay a bill", "pay the bill"], ["Send a document", "send the document"]], other: true },
     ],
   },
@@ -76,28 +80,28 @@ export const JOBS: Job[] = [
     id: "cost", label: "Registration cost", does: "Stamp duty, fees and tax for a deed", where: "cloud", command: "/cost {price} {kind}", next: ["emi", "fee", "invest"],
     steps: [
       { key: "kind", ask: "What is being sold?", chips: [["Flat from a developer", "flat developer"], ["Flat, resale", "flat"], ["Land, city", "land city"], ["Land, union", "land union"]] },
-      { key: "price", ask: "Deed value?", chips: PRICES, other: true },
+      { key: "price", ask: "Deed value?", chips: PRICES, top: [1, 2], other: true },
     ],
   },
   {
     id: "emi", label: "Loan payment", does: "Monthly payment for a home loan", where: "cloud", command: "/emi {price} {rate} {years} down 20%", next: ["invest", "cost"],
     steps: [
-      { key: "price", ask: "Price?", chips: PRICES, other: true },
-      { key: "rate", ask: "Bank rate?", chips: [["9%", "9%"], ["10%", "10%"], ["11%", "11%"], ["12%", "12%"]], other: true },
+      { key: "price", ask: "Price?", chips: PRICES, top: [1, 2], other: true },
+      { key: "rate", ask: "Bank rate?", chips: [["9%", "9%"], ["10%", "10%"], ["11%", "11%"], ["12%", "12%"]], top: [1, 2], other: true },
       { key: "years", ask: "For how long?", chips: [["10 years", "10y"], ["15 years", "15y"], ["20 years", "20y"], ["25 years", "25y"]] },
     ],
   },
-  { id: "invest", label: "Rent or buy", does: "Which costs less over 10 years", where: "cloud", command: "/invest {price} rent {rent}", next: ["emi", "yield"], steps: [{ key: "price", ask: "Price?", chips: PRICES, other: true }, { key: "rent", ask: "Monthly rent for the same home?", chips: RENTS, other: true }] },
-  { id: "yield", label: "Rental income", does: "What a flat earns a year, after costs", where: "cloud", command: "/yield {price} {rent}", next: ["invest"], steps: [{ key: "price", ask: "Price?", chips: PRICES, other: true }, { key: "rent", ask: "Monthly rent?", chips: RENTS, other: true }] },
-  { id: "rate", label: "Price per sqft", does: "Price per sqft against the area", where: "cloud", command: "/rate {price} {size} {area}", next: ["cost"], steps: [{ key: "area", ask: "Which area?", chips: AREAS, other: true }, { key: "size", ask: "Size?", chips: SIZES, other: true }, { key: "price", ask: "Price?", chips: PRICES, other: true }] },
+  { id: "invest", label: "Rent or buy", does: "Which costs less over 10 years", where: "cloud", command: "/invest {price} rent {rent}", next: ["emi", "yield"], steps: [{ key: "price", ask: "Price?", chips: PRICES, top: [1, 2], other: true }, { key: "rent", ask: "Monthly rent for the same home?", chips: RENTS, top: [1, 2], other: true }] },
+  { id: "yield", label: "Rental income", does: "What a flat earns a year, after costs", where: "cloud", command: "/yield {price} {rent}", next: ["invest"], steps: [{ key: "price", ask: "Price?", chips: PRICES, top: [1, 2], other: true }, { key: "rent", ask: "Monthly rent?", chips: RENTS, top: [1, 2], other: true }] },
+  { id: "rate", label: "Price per sqft", does: "Price per sqft against the area", where: "cloud", command: "/rate {price} {size} {area}", next: ["cost"], steps: [{ key: "area", ask: "Which area?", chips: AREAS, other: true }, { key: "size", ask: "Size?", chips: SIZES, top: [1, 2], other: true }, { key: "price", ask: "Price?", chips: PRICES, top: [1, 2], other: true }] },
   { id: "units", label: "Katha to sqft", does: "Convert land units", where: "cloud", command: "/units {v}", steps: [{ key: "v", ask: "How much?", chips: [["1 katha", "1 katha"], ["3 katha", "3 katha"], ["5 katha", "5 katha"], ["10 decimal", "10 decimal"], ["1 bigha", "1 bigha"]], other: true }] },
-  { id: "fee", label: "MRA fee", does: "MRA's fee for a deal", where: "cloud", command: "/fee {price}", steps: [{ key: "price", ask: "Deal value?", chips: PRICES, other: true }] },
+  { id: "fee", label: "MRA fee", does: "MRA's fee for a deal", where: "cloud", command: "/fee {price}", steps: [{ key: "price", ask: "Deal value?", chips: PRICES, top: [1, 2], other: true }] },
   { id: "docs", label: "Papers needed", does: "The papers to ask the seller for", where: "cloud", command: "/docs {kind}", steps: [{ key: "kind", ask: "For a:", chips: [["Land", "land"], ["Flat", "flat"], ["Building", "building"]] }], next: ["landcheck"] },
   { id: "landcheck", label: "Check land records", does: "Free steps on DLRMS and RAJUK, with a warning if RAJUK took land in the mouza", where: "cloud", command: "/landcheck mouza {mouza}", steps: [{ key: "mouza", ask: "Which mouza?", chips: [["Badda", "Badda"], ["Purbachal", "Purbachal"], ["Mohakhali", "Mohakhali"], ["Uttara", "Uttara"]], other: true }], next: ["landlook", "plot"] },
   { id: "plotfind", label: "Find a plot", does: "The laptop reads the free DLRMS records and says which dags a project plot most likely sits on", where: "laptop", command: "/plotfind", prompt: "plotfind", next: ["landlook"] },
   { id: "landlook", label: "Look up a khatian or dag", does: "The laptop reads the free DLRMS search and tells you who is on a khatian or a dag", where: "laptop", command: "/landlook", prompt: "landlook", next: ["plotfind"] },
   { id: "plot", label: "Plot report", does: "The khatian and RAJUK report checked against each other", where: "cloud", command: "/plot", prompt: "plot" },
-  { id: "listing", label: "Write a listing", does: "A ready-to-post listing", where: "cloud", command: "/listing {beds} bed flat, {area}, {size}, {price}", next: ["post_new"], steps: [{ key: "beds", ask: "How many bedrooms?", chips: [["2", "2"], ["3", "3"], ["4", "4"]] }, { key: "area", ask: "Area?", chips: AREAS, other: true }, { key: "size", ask: "Size?", chips: SIZES, other: true }, { key: "price", ask: "Price?", chips: PRICES, other: true }] },
+  { id: "listing", label: "Write a listing", does: "A ready-to-post listing", where: "cloud", command: "/listing {beds} bed flat, {area}, {size}, {price}", next: ["post_new"], steps: [{ key: "beds", ask: "How many bedrooms?", chips: [["2", "2"], ["3", "3"], ["4", "4"]] }, { key: "area", ask: "Area?", chips: AREAS, other: true }, { key: "size", ask: "Size?", chips: SIZES, top: [1, 2], other: true }, { key: "price", ask: "Price?", chips: PRICES, top: [1, 2], other: true }] },
   { id: "visits", label: "Plan site visits", does: "The shortest order to visit places", where: "cloud", command: "/visits", prompt: "visits" },
   { id: "place", label: "Nearby places", does: "Schools, hospitals and markets near an area", where: "cloud", command: "/place {area}", steps: [{ key: "area", ask: "Which area?", chips: AREAS, other: true }] },
   { id: "pins", label: "Saved places", does: "Places you saved, each with a map link; tap Save a place to add one", where: "cloud", command: "/pins" },
@@ -173,24 +177,63 @@ export const JOBS: Job[] = [
   { id: "syllabus", label: "What I'm learning", does: "Each lesson and its score", where: "laptop", command: "/syllabus" },
 ];
 
-export const AREAS_HOME: Area[] = [
-  { id: "day", symbol: "📅", label: "My day", intro: "Your day. Tap one.", groups: [{ title: "Calendar", jobs: ["today", "tomorrow", "week"] }, { title: "Reminders", jobs: ["reminders", "remind_new"] }, { title: "Brief", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
-  { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "Money", jobs: ["cost", "emi", "invest", "yield", "rate", "fee"] }, { title: "Land", jobs: ["landcheck", "plot", "docs", "units"] }, { title: "Selling", jobs: ["listing", "visits", "place", "pins"] }] },
-  { id: "jobs", symbol: "🛠", label: "Jobs", intro: "Jobs I do for you. Tap one.", groups: [{ title: "Jobs", jobs: ["work_new", "work_list", "code", "design", "library"] }, { title: "Laptop work", jobs: ["tasks", "jobs", "skills", "stop", "resume", "landlook", "plotfind"] }] },
-  { id: "social", symbol: "📣", label: "Social", intro: "Social media. To post, just send me the video or photo. Or tap a platform.", groups: [{ title: "Posts", jobs: ["post_new", "captions", "queue"] }, { title: "Platforms", jobs: ["p_fb", "p_ig", "p_th", "p_yt", "p_tt", "p_wa", "p_all"] }, { title: "Replies", jobs: ["ig", "ig_leads", "auto_replies", "test_off"] }, { title: "More", jobs: ["posts"] }] },
-  { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "Hiring", jobs: ["hire", "hire_new", "hire_digest"] }] },
-  { id: "memory", symbol: "🧠", label: "Memory", intro: "What I remember. Tap one.", groups: [{ title: "Notes", jobs: ["find", "memory", "remember", "forget", "ventures", "tidy"] }, { title: "Learning", jobs: ["good", "bad", "fix", "learn", "learn_undo", "eval"] }] },
-  { id: "meetings", symbol: "🎙", label: "Meetings", intro: "Meetings. Tap one.", groups: [{ title: "Meetings", jobs: ["meetings", "notes_how", "recording"] }] },
-  { id: "laptop", symbol: "💻", label: "Laptop", intro: "Your laptop. Tap one.", groups: [{ title: "Laptop", jobs: ["status", "usage", "engines", "alerts"] }, { title: "Teaching", jobs: ["teach", "syllabus"] }] },
+/** The menu as a tree (his rule of 28 Dec: no screen shows more than 3 choices). Each item is a job id or the id of
+ *  another menu. Home has 3; Settings opens from /settings (or typing "settings"), not from a screen. Back sits under
+ *  every screen and is not counted as a choice; the bottom keyboard is always Home. */
+export const MENUS: Area[] = [
+  { id: "home", symbol: "⌂", label: "Home", intro: "Tap what you need. You can also just type, or send a voice note.", groups: [{ title: "", jobs: ["day", "property", "mra"] }] },
+  { id: "day", symbol: "🗓", label: "Today", intro: "Your day. Tap one.", groups: [{ title: "", jobs: ["calendar_m", "remind_m", "work_m"] }] },
+  { id: "calendar_m", symbol: "📅", label: "My day", intro: "Which day?", groups: [{ title: "", jobs: ["today", "tomorrow", "week"] }] },
+  { id: "remind_m", symbol: "⏰", label: "Remind me", intro: "Reminders and the morning brief.", groups: [{ title: "", jobs: ["remind_new", "reminders", "brief_m"] }] },
+  { id: "brief_m", symbol: "☀", label: "Morning brief", intro: "The 9 AM brief.", groups: [{ title: "", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
+  { id: "work_m", symbol: "🛠", label: "Do a job", intro: "Jobs I do for you.", groups: [{ title: "", jobs: ["work_new", "myjobs_m", "laptopwork_m"] }] },
+  { id: "myjobs_m", symbol: "✅", label: "Check on jobs", intro: "What is running and what ran.", groups: [{ title: "", jobs: ["work_list", "tasks", "jobs"] }] },
+  { id: "laptopwork_m", symbol: "🤖", label: "Laptop helpers", intro: "Claude Code, skills, and stop.", groups: [{ title: "", jobs: ["code", "skills", "stop"] }] },
+  { id: "property", symbol: "🏠", label: "Property", intro: "Property. Tap one.", groups: [{ title: "", jobs: ["money_m", "land_m", "sell_m"] }] },
+  { id: "money_m", symbol: "🧾", label: "Money", intro: "Money questions.", groups: [{ title: "", jobs: ["cost", "loans_m", "pricecheck_m"] }] },
+  { id: "loans_m", symbol: "🏦", label: "Loan and rent", intro: "Loans and rent.", groups: [{ title: "", jobs: ["emi", "invest", "yield"] }] },
+  { id: "pricecheck_m", symbol: "📏", label: "Price check", intro: "Prices and sizes.", groups: [{ title: "", jobs: ["rate", "units", "fee"] }] },
+  { id: "land_m", symbol: "📜", label: "Land", intro: "Land and plots.", groups: [{ title: "", jobs: ["checkplot_m", "papers_m", "places_m"] }] },
+  { id: "checkplot_m", symbol: "🔎", label: "Check a plot", intro: "Which check?", groups: [{ title: "", jobs: ["landlook", "plotfind", "plot"] }] },
+  { id: "papers_m", symbol: "📑", label: "Papers needed", intro: "Papers and free checks.", groups: [{ title: "", jobs: ["docs", "landcheck"] }] },
+  { id: "places_m", symbol: "📍", label: "Saved places", intro: "Nearby places and saved pins.", groups: [{ title: "", jobs: ["place", "pins"] }] },
+  { id: "sell_m", symbol: "✍", label: "Sell", intro: "Selling.", groups: [{ title: "", jobs: ["listing", "designs_m", "visits"] }] },
+  { id: "designs_m", symbol: "🎬", label: "Post designs", intro: "Picture posts and photos.", groups: [{ title: "", jobs: ["design", "library"] }] },
+  { id: "mra", symbol: "📣", label: "MRA", intro: "MRA. To post, just send me the video or photo. Or tap one.", groups: [{ title: "", jobs: ["post_m", "people_m", "platforms_m"] }] },
+  { id: "post_m", symbol: "✏", label: "Post", intro: "Posting.", groups: [{ title: "", jobs: ["post_new", "captions", "postmore_m"] }] },
+  { id: "postmore_m", symbol: "🗂", label: "Waiting posts", intro: "Waiting posts, ideas and test mode.", groups: [{ title: "", jobs: ["queue", "posts", "test_off"] }] },
+  { id: "people_m", symbol: "💼", label: "People", intro: "Leads, hiring and meetings.", groups: [{ title: "", jobs: ["leads_m", "hiring", "meetings_m"] }] },
+  { id: "leads_m", symbol: "📸", label: "Replies and leads", intro: "Replies and leads.", groups: [{ title: "", jobs: ["ig", "ig_leads", "auto_replies"] }] },
+  { id: "hiring", symbol: "🧑‍💼", label: "Hiring", intro: "Hiring. Tap one.", groups: [{ title: "", jobs: ["hire", "hire_new", "hire_digest"] }] },
+  { id: "meetings_m", symbol: "🎙", label: "Meetings", intro: "Meetings.", groups: [{ title: "", jobs: ["meetings", "notes_how", "recording"] }] },
+  { id: "platforms_m", symbol: "🔔", label: "Platforms", intro: "Each platform's settings.", groups: [{ title: "", jobs: ["plat1_m", "plat2_m", "p_all"] }] },
+  { id: "plat1_m", symbol: "🔔", label: "FB, Insta, WhatsApp", intro: "Which one?", groups: [{ title: "", jobs: ["p_fb", "p_ig", "p_wa"] }] },
+  { id: "plat2_m", symbol: "🔔", label: "YouTube, TikTok, more", intro: "Threads, YouTube or TikTok?", groups: [{ title: "", jobs: ["p_th", "p_yt", "p_tt"] }] },
+  { id: "settings", symbol: "⚙", label: "Settings", intro: "Settings. Tap one.", groups: [{ title: "", jobs: ["laptop", "memory_m", "learning_m"] }] },
+  { id: "laptop", symbol: "💻", label: "Laptop", intro: "Your laptop.", groups: [{ title: "", jobs: ["status", "usage", "laptopset_m"] }] },
+  { id: "laptopset_m", symbol: "💻", label: "More laptop", intro: "Engines, alerts and starting again.", groups: [{ title: "", jobs: ["engines", "alerts", "resume"] }] },
+  { id: "memory_m", symbol: "🧠", label: "Memory", intro: "What I remember.", groups: [{ title: "", jobs: ["knows_m", "remember", "notes_m"] }] },
+  { id: "knows_m", symbol: "🧠", label: "What you know", intro: "What I keep about you.", groups: [{ title: "", jobs: ["memory", "ventures", "forget"] }] },
+  { id: "notes_m", symbol: "🔎", label: "Search my notes", intro: "Search and tidy your notes.", groups: [{ title: "", jobs: ["find", "tidy"] }] },
+  { id: "learning_m", symbol: "📈", label: "Learning", intro: "What I'm learning.", groups: [{ title: "", jobs: ["learned_m", "teach_m", "fix_m"] }] },
+  { id: "learned_m", symbol: "📈", label: "What I learned", intro: "Lessons so far.", groups: [{ title: "", jobs: ["learn", "learn_undo", "syllabus"] }] },
+  { id: "teach_m", symbol: "📈", label: "Teach now", intro: "Lessons and tests.", groups: [{ title: "", jobs: ["teach", "eval"] }] },
+  { id: "fix_m", symbol: "👍", label: "Correct me", intro: "Rate my last answer.", groups: [{ title: "", jobs: ["good", "bad", "fix"] }] },
 ];
+/** Kept for older code paths: the menus with jobs in them. */
+export const AREAS_HOME: Area[] = MENUS;
+/** The most choices any screen may show (Back is not a choice). */
+export const MAX_CHOICES = 3;
 
 /** After a file arrives with no caption: what to do with it, as buttons. */
 export const AFTER_FILE: Record<"photo" | "document", Array<[label: string, caption: string]>> = {
+  // the first two show, then More… for the rest (at most 3 choices on a screen)
   photo: [["What is this?", ""], ["Read a floor plan", "floor plan"], ["Khatian", "khatian"], ["RAJUK report", "dap"]],
-  document: [["Sum it up", ""], ["Khatian", "khatian"], ["RAJUK report", "dap"], ["Pull out the numbers", "List every number in this file with what it is."]],
+  document: [["Sum it up", ""], ["Pull out the numbers", "List every number in this file with what it is."], ["Khatian", "khatian"], ["RAJUK report", "dap"]],
 };
 
-export const HOME_ROWS: string[][] = [["day", "property", "jobs"], ["social", "hiring", "memory"], ["meetings", "laptop", "everything"]];
+export const HOME_ROWS: string[][] = [["day", "property", "mra"]];
 export const BACK = "‹ Back";
 export const HOME = "⌂ Home";
-export const OTHER = "Other…";
+export const OTHER = "Type or say it";
+export const MORE = "More…";
