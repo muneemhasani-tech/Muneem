@@ -4,8 +4,8 @@
   "desc": "MRA chief of Content & social: weekly research of the last 90 days from trusted sources, compared with MRA's numbers. Proposals only. Runs in Claude Code.",
   "kind": "claude",
   "phrases": [
-    "content research",
-    "research content"
+    "run the content chief research",
+    "content chief research"
   ],
   "directive": "Use the mra-rnd-content skill.",
   "workspace_env": "MRA_WORKSPACE",

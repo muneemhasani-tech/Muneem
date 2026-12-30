@@ -11,17 +11,19 @@
 // ---------------------------------------------------------------------------------------------------------------
 // CONTRACT 1, laptop -> Worker: POST /edge/rnd   (header x-edge-key: <EDGE_KEY>, the laptop's existing key)
 //   {"dept":"leads|content|seo|ads|land|ops", "date":"YYYY-MM-DD",
-//    "new":["<= 3 lines, each <= 160 chars"], "try":"<= 200 chars", "stop":"<= 160 chars" | null,
+//    "new":[{"text":"<= 160 chars","strength":"official|large_study|case_study|opinion"}]  (<= 3),
+//    "try":"<= 200 chars", "stop":"<= 160 chars" | null,
 //    "evidence":"official|large_study|case_study|opinion",
 //    "test":{"metric":"<a key of METRICS>", "baseline":number|null, "bar":number, "direction":"up|down", "days":7..42},
 //    "sources":[{"title":"<= 120","url":"https://...","date":"YYYY-MM-DD"|null,"strength":"official|large_study|case_study|opinion"}]  (<= 8)}
 //   -> {"ok":true,"id":<experiment id>|null}. Idempotent on (dept, date): a repeat replaces the note, never adds a
-//   second proposal. Rejected (400): unknown dept/metric, bad date, anything too long, non-https links, or any
-//   field with a phone-like number or an email address. A POST can only create a proposal; it never starts one.
+//   second proposal. Rejected (400): unknown dept/metric, bad date, anything too long, non-https links, a text field
+//   with a phone number (Bangladeshi mobile, or "+" and 8+ digits; dates and ranges are fine) or an email address,
+//   or a link with an email address in it. A POST can only create a proposal; it never starts one.
 // CONTRACT 2, laptop <- Worker: GET /edge/rnd/radar?dept=<dept>   (same key)
 //   -> {"ok":true,"items":[{"title","link","feed","seen":"YYYY-MM-DD"}]}  (<= 20 new items from the last 21 days,
-//   not yet handed to a run of that department; titles are cleaned to plain text). The next POST for that
-//   department marks them used.
+//   not yet used by a run of that department; titles are cleaned to plain text). Items a GET handed out are
+//   marked used by that department's next POST; items it never pulled stay for the next run.
 // ---------------------------------------------------------------------------------------------------------------
 // MERGE NOTE (manager branch, zb/manager): the chief does not import manager.ts. It reads the manager's D1 rows
 // directly when they exist (manager_runs, kv mgr_goals) and returns "no runs log yet" otherwise. After the merge,
@@ -85,6 +87,8 @@ export interface ChiefDeps {
   leadStats?(fromDay: string, toDay: string): Promise<LeadStats>;
   /** a metric reader for keys this file cannot count itself (GSC, GA4, ads...); null = no data */
   extraMetric?(key: string, from: number, to: number): Promise<number | null>;
+  /** /stop: the radar waits while he has paused ZeroBrain */
+  paused?(): Promise<boolean>;
   /** for the radar; defaults to the global fetch */
   fetch?: typeof fetch;
 }
@@ -161,7 +165,7 @@ export async function chiefSchema(DB: D1Database) {
     DB.prepare(
       "CREATE TABLE IF NOT EXISTS chief_exp (id INTEGER PRIMARY KEY AUTOINCREMENT, dept TEXT NOT NULL, day TEXT NOT NULL, idea TEXT NOT NULL, evidence TEXT NOT NULL, metric TEXT NOT NULL, baseline REAL, bar REAL NOT NULL, direction TEXT NOT NULL, days INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'proposed', started_at INTEGER, ends_at INTEGER, result REAL, owner_result REAL, decided_at INTEGER, at INTEGER NOT NULL, UNIQUE (dept, day))",
     ),
-    DB.prepare("CREATE TABLE IF NOT EXISTS chief_radar (link TEXT NOT NULL, dept TEXT NOT NULL, feed TEXT NOT NULL, title TEXT NOT NULL, seen_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (link, dept))"),
+    DB.prepare("CREATE TABLE IF NOT EXISTS chief_radar (link TEXT NOT NULL, dept TEXT NOT NULL, feed TEXT NOT NULL, title TEXT NOT NULL, seen_at INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, handed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (link, dept))"),
   ]);
   ready.add(DB);
 }
@@ -185,7 +189,7 @@ export interface Source {
 export interface RndNote {
   dept: DeptKey;
   date: string;
-  new: string[];
+  new: Array<{ text: string; strength: Strength }>;
   try: string;
   stop: string | null;
   evidence: Strength;
@@ -193,22 +197,33 @@ export interface RndNote {
   sources: Source[];
 }
 
-/** Phone-like numbers (Latin or Bangla digits) and email addresses: never stored. */
-export const PERSONAL = /(\+?\d[\d\s().-]{7,}\d)|([০-৯][০-৯\s-]{7,}[০-৯])|([\w.+-]+@[\w-]+\.[\w.]+)/;
+const EMAIL = /[\w.+-]+@[\w-]+\.[\w.]+/;
+/** A Bangladeshi mobile number (01[3-9] + 8 digits, any separators, with or without +88). */
+const BD_MOBILE = /(?<!\d)(?:\+?88[\s.-]?)?01[3-9](?:[\s.-]?\d){8}(?!\d)/;
+/** Any number written as an international phone: "+" then 8 or more digits. */
+const INTL = /\+\d(?:[\s().-]?\d){7,}/;
+const toLatin = (s: string) => s.replace(/[০-৯]/g, (c) => String(c.charCodeAt(0) - 0x09e6));
+/** Phone numbers (Latin or Bangla digits) and email addresses are never stored. Dates (2026-12-10), year ranges
+ *  (2025-2026), decimals and long ids are not phone numbers. */
+export function hasPersonal(s: string): boolean {
+  const t = toLatin(s);
+  return EMAIL.test(t) || BD_MOBILE.test(t) || INTL.test(t);
+}
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const tidy = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 
 function text(v: unknown, max: number): string | null {
   if (typeof v !== "string") return null;
   const t = tidy(v);
-  if (!t || t.length > max || PERSONAL.test(t)) return null;
+  if (!t || t.length > max || hasPersonal(t)) return null;
   return t;
 }
 function httpsUrl(v: unknown): string | null {
   if (typeof v !== "string" || v.length > 300 || /\s/.test(v)) return null;
   try {
     const u = new URL(v);
-    return u.protocol === "https:" && !PERSONAL.test(u.pathname + u.search) ? u.toString() : null;
+    // links carry long numeric ids, so only an email address in them is refused
+    return u.protocol === "https:" && !EMAIL.test(decodeURIComponent(u.pathname + u.search).replace(/^.*?:\/\//, "")) && !u.username ? u.toString() : null;
   } catch {
     return null;
   }
@@ -222,11 +237,12 @@ export function parseNote(raw: unknown): RndNote | string {
   if (!dept || !DEPT_KEYS.includes(dept)) return "unknown dept";
   if (typeof r.date !== "string" || !DAY_RE.test(r.date)) return "bad date";
   if (!Array.isArray(r.new) || r.new.length > 3) return "new must be a list of at most 3";
-  const nw: string[] = [];
-  for (const x of r.new) {
-    const t = text(x, 160);
+  const nw: RndNote["new"] = [];
+  for (const x of r.new as Array<Record<string, unknown>>) {
+    const t = text(x?.text, 160);
     if (!t) return "a 'new' line is empty, too long or has a phone number or email";
-    nw.push(t);
+    if (!STRENGTHS.includes(x.strength as Strength)) return "a 'new' line needs its own strength";
+    nw.push({ text: t, strength: x.strength as Strength });
   }
   const tr = text(r.try, 200);
   if (!tr) return "try is missing, too long or has a phone number or email";
@@ -279,8 +295,8 @@ export async function saveNote(d: ChiefDeps, n: RndNote): Promise<number | null>
   )
     .bind(n.dept, n.date, n.try, n.evidence, n.test.metric, n.test.baseline, n.test.bar, n.test.direction, n.test.days, now)
     .run();
-  // radar items handed to this run are used now
-  await d.DB.prepare("UPDATE chief_radar SET used = 1 WHERE dept = ? AND seen_at <= ?").bind(n.dept, now).run();
+  // radar items the laptop pulled for this department were handed to this run: used now
+  await d.DB.prepare("UPDATE chief_radar SET used = 1 WHERE dept = ? AND handed = 1").bind(n.dept).run();
   const row = await d.DB.prepare("SELECT id FROM chief_exp WHERE dept = ? AND day = ?").bind(n.dept, n.date).first<{ id: number }>();
   return row?.id ?? null;
 }
@@ -313,6 +329,7 @@ export async function onRadarGet(d: ChiefDeps, url: URL): Promise<Response> {
       .bind(dept, d.now() - 21 * DAY)
       .all<{ title: string; link: string; feed: string; seen_at: number }>()
   ).results;
+  for (const r of rows) await d.DB.prepare("UPDATE chief_radar SET handed = 1 WHERE dept = ? AND link = ?").bind(dept, r.link).run();
   return reply({ ok: true, items: rows.map((r) => ({ title: r.title, link: r.link, feed: r.feed, seen: localDateKey(r.seen_at, d.off) })) });
 }
 
@@ -353,6 +370,10 @@ export async function startExp(d: ChiefDeps, id: number): Promise<string> {
   const now = d.now();
   const measured = await measure(d, e.metric, now - e.days * DAY, now);
   const baseline = measured ?? e.baseline;
+  if (measured !== null && passes(e, measured)) {
+    await d.DB.prepare("UPDATE chief_exp SET state = 'notnow', baseline = ?, decided_at = ? WHERE id = ?").bind(measured, now, id).run();
+    return `I didn't start test ${id}: our data already shows ${fmtNum(measured, e.metric)} for ${METRICS[e.metric].label}, which meets its bar of ${fmtNum(e.bar, e.metric)}. Doing nothing would pass, so it proves nothing.`;
+  }
   const ends = now + e.days * DAY;
   await d.DB.prepare("UPDATE chief_exp SET state = 'running', started_at = ?, ends_at = ?, baseline = ?, decided_at = ? WHERE id = ? AND state IN ('proposed','notnow')").bind(now, ends, baseline, now, id).run();
   const m = METRICS[e.metric].label;
@@ -411,33 +432,60 @@ async function goals(DB: D1Database): Promise<Record<string, number>> {
 
 interface JobWeek {
   have: boolean;
+  /** days of the week the runs log has any row (days before it started are not judged) */
+  logged: number;
   passed: number;
   total: number;
-  worst: { job: string; fails: number; check: string | null } | null;
+  worst: { job: string; fails: number; missed: number; check: string | null } | null;
 }
+/** Jobs that should run every day: a logged day with no row is a miss, not a pass. */
+const DAILY = new Set(["leaddesk", "scout", "posts", "picture", "website", "compaction", "health", "brief", "pack", "scorecard", "learn", "teach"]);
+
 /** The department's jobs this week from the manager's runs log, if it exists. */
 async function jobWeek(d: ChiefDeps, dept: DeptKey, days: string[]): Promise<JobWeek> {
+  const none: JobWeek = { have: false, logged: 0, passed: 0, total: 0, worst: null };
   const jobs = DEPTS[dept].jobs;
-  if (!jobs.length) return { have: false, passed: 0, total: 0, worst: null };
+  if (!jobs.length) return none;
   try {
+    const marks = days.map(() => "?").join(",");
+    const loggedDays = new Set(
+      (await d.DB.prepare(`SELECT DISTINCT day FROM manager_runs WHERE day IN (${marks})`).bind(...days).all<{ day: string }>()).results.map((r) => r.day),
+    );
+    if (!loggedDays.size) return none;
     const rows = (
-      await d.DB.prepare(`SELECT day, job, ok, failed_check, started FROM manager_runs WHERE day IN (${days.map(() => "?").join(",")}) AND job IN (${jobs.map(() => "?").join(",")}) ORDER BY started`)
+      await d.DB.prepare(`SELECT day, job, ok, failed_check, started FROM manager_runs WHERE day IN (${marks}) AND job IN (${jobs.map(() => "?").join(",")}) ORDER BY started`)
         .bind(...days, ...jobs)
         .all<{ day: string; job: string; ok: number; failed_check: string | null }>()
     ).results;
     // the latest row of each job each day counts, as in the manager's dayResults
-    const last = new Map<string, { job: string; ok: number; check: string | null }>();
-    for (const r of rows) last.set(`${r.day}|${r.job}`, { job: r.job, ok: r.ok, check: r.failed_check });
-    let passed = 0;
-    const fails = new Map<string, { n: number; check: string | null }>();
-    for (const v of last.values()) {
-      if (v.ok) passed++;
-      else fails.set(v.job, { n: (fails.get(v.job)?.n ?? 0) + 1, check: v.check ?? fails.get(v.job)?.check ?? null });
+    const last = new Map<string, { ok: number; check: string | null }>();
+    for (const r of rows) last.set(`${r.day}|${r.job}`, { ok: r.ok, check: r.failed_check });
+    let passed = 0, total = 0;
+    const bad = new Map<string, { fails: number; missed: number; check: string | null }>();
+    for (const job of jobs) {
+      const b = { fails: 0, missed: 0, check: null as string | null };
+      for (const day of days) {
+        const v = last.get(`${day}|${job}`);
+        if (!v) {
+          if (DAILY.has(job) && loggedDays.has(day)) {
+            total++;
+            b.missed++;
+          }
+          continue;
+        }
+        total++;
+        if (v.ok) passed++;
+        else {
+          b.fails++;
+          b.check = v.check ?? b.check;
+        }
+      }
+      if (b.fails || b.missed) bad.set(job, b);
     }
-    const w = [...fails.entries()].sort((a, b) => b[1].n - a[1].n)[0];
-    return { have: true, passed, total: last.size, worst: w ? { job: w[0], fails: w[1].n, check: w[1].check } : null };
+    const w = [...bad.entries()].sort((a, b) => b[1].fails + b[1].missed - (a[1].fails + a[1].missed))[0];
+    return { have: true, logged: loggedDays.size, passed, total, worst: w ? { job: w[0], ...w[1] } : null };
   } catch {
-    return { have: false, passed: 0, total: 0, worst: null };
+    return none;
   }
 }
 
@@ -446,6 +494,14 @@ const JOB_WORDS: Record<string, string> = {
   plotfind: "plot search", compaction: "memory tidy-up", health: "health check", brief: "morning brief", pack: "approve pack", scorecard: "night scorecard",
   learn: "nightly learning", teach: "teaching", mirror: "laptop mirror",
 };
+
+function wentWrong(w: NonNullable<JobWeek["worst"]>, logged: number): string {
+  const parts: string[] = [];
+  if (w.fails) parts.push(`failed ${w.fails}`);
+  if (w.missed) parts.push(`did not run ${w.missed}`);
+  const check = w.check ? ` (check that failed: ${w.check.replace(/_/g, " ")})` : "";
+  return `⚠️ Went wrong: ${JOB_WORDS[w.job] ?? w.job} ${parts.join(" and ")} of ${logged} days${check}. Fix that before trying anything new.`;
+}
 
 function weekDays(d: ChiefDeps): string[] {
   const out: string[] = [];
@@ -483,57 +539,59 @@ async function goalLines(d: ChiefDeps, dept: DeptKey, days: string[]): Promise<s
 
 export const CHIEF_MAX_LINES = 12;
 
-/** /chief <dept>: the honest scorecard, at most 12 lines, with Try it / Not now under a new idea. */
+/** /chief <dept>: the honest scorecard, at most 12 lines, with Try it / Not now under a new idea. Order: the week's
+ *  numbers, what went wrong, test results, then the research ideas (the ideas give way first when it is long). */
 export async function chiefCard(d: ChiefDeps, dept: DeptKey): Promise<Out> {
   await chiefSchema(d.DB);
   const days = weekDays(d);
-  const lines = [`🧑‍💼 ${DEPTS[dept].name}: the chief's week (${days[0]} to ${days[6]})`];
+  const head = [`🧑‍💼 ${DEPTS[dept].name}: the chief's week (${days[0]} to ${days[6]})`];
   const jw = await jobWeek(d, dept, days);
   const gl = await goalLines(d, dept, days);
-  if (jw.have && jw.total) lines.push(`${jw.passed === jw.total ? "🟢" : "🔴"} Jobs done right: ${jw.passed} of ${jw.total}`);
-  lines.push(...gl);
-  if (!jw.have && !gl.length) lines.push(DEPTS[dept].jobs.length ? "⚪ No runs log or goals yet, so I can't score this week. Set goals with /goals." : "⚪ Nothing runs in this department yet, so there is nothing to score.");
-  // what went wrong, plainly
-  if (jw.worst) lines.push(`⚠️ Went wrong: ${JOB_WORDS[jw.worst.job] ?? jw.worst.job} failed ${jw.worst.fails} of 7 days${jw.worst.check ? ` (check that failed: ${jw.worst.check.replace(/_/g, " ")})` : ""}. Fix that before trying anything new.`);
-  else if (jw.have && jw.total) lines.push("✅ Nothing failed this week.");
+  if (jw.have && jw.total) head.push(`${jw.passed === jw.total ? "🟢" : "🔴"} Jobs done right: ${jw.passed} of ${jw.total}${jw.logged < 7 ? ` (runs log has ${jw.logged} of 7 days)` : ""}`);
+  head.push(...gl);
+  if (!jw.have && !gl.length) head.push(DEPTS[dept].jobs.length ? "⚪ No runs log or goals yet, so I can't score this week. Set goals with /goals." : "⚪ Nothing runs in this department yet, so there is nothing to score.");
+  if (jw.worst) head.push(wentWrong(jw.worst, jw.logged));
+  else if (jw.have && jw.total) head.push("✅ Nothing failed or was missed this week.");
   const reds = gl.filter((l) => l.startsWith("🔴")).length;
-  if (reds) lines.push(`That's ${reds} goal${reds === 1 ? "" : "s"} missed. No excuses in the numbers: see the ideas below.`);
-  // the top 3 improvements from the latest research, each with its strength of evidence
-  const note = await lastNote(d.DB, dept);
-  if (!note) lines.push(`🔎 No research yet. It runs one night a week once you turn it on: /skill enable mra-rnd-${dept}`);
-  else {
-    const strongest = (n: RndNote) => {
-      const order = STRENGTHS.find((s) => n.sources.some((x) => x.strength === s));
-      return order ? STRENGTH_WORD[order] : STRENGTH_WORD[n.evidence];
-    };
-    lines.push(`🔎 Research of ${note.date}, top ideas:`);
-    lines.push(`1. ${note.try} (${STRENGTH_WORD[note.evidence]})`);
-    note.new.slice(0, 2).forEach((x, i) => lines.push(`${i + 2}. ${x} (${strongest(note)})`));
-    if (note.stop) lines.push(`🛑 Stop: ${note.stop}`);
-  }
-  // experiments: settle the ended ones, then show open and fresh results
+  const redLine = reds ? `That's ${reds} goal${reds === 1 ? "" : "s"} missed. No excuses in the numbers: see the ideas below.` : null;
+  // experiments: settle the ended ones, then show results and open tests
   const exps = (await d.DB.prepare("SELECT * FROM chief_exp WHERE dept = ? AND state IN ('proposed','running','pass','fail','unclear') ORDER BY id DESC LIMIT 6").bind(dept).all<Exp>()).results;
   const settled: Exp[] = [];
   for (const e of exps) settled.push(await settle(d, e));
   const shown = settled.filter((e) => e.state !== "proposed").slice(0, 3);
   const rows: Array<Array<[string, string]>> = [];
+  const exp: string[] = [];
   for (const e of shown) {
-    lines.push(expLine(e, d));
+    exp.push(expLine(e, d));
     if (e.state === "pass" || e.state === "fail" || e.state === "unclear") rows.push([cmdBtn(`✅ Keep test ${e.id}`, `/chief keep ${e.id}`), cmdBtn(`Drop test ${e.id}`, `/chief drop ${e.id}`)]);
   }
-  if (!shown.length && note) lines.push("🧪 No tests running.");
+  // the top 3 improvements from the latest research, each with its own strength of evidence
+  const note = await lastNote(d.DB, dept);
+  const ideas: string[] = [];
+  if (!note) ideas.push(`🔎 No research yet. It runs one night a week once you turn it on: /skill enable mra-rnd-${dept}`);
+  else {
+    ideas.push(`🔎 Research of ${note.date}, top ideas:`);
+    ideas.push(`1. ${note.try} (${STRENGTH_WORD[note.evidence]})`);
+    note.new.slice(0, 2).forEach((x, i) => ideas.push(`${i + 2}. ${x.text} (${STRENGTH_WORD[x.strength] ?? "?"})`));
+    if (note.stop) ideas.push(`🛑 Stop: ${note.stop}`);
+    if (!shown.length) ideas.push("🧪 No tests running.");
+  }
+  const tail: string[] = [];
   const fresh = settled.find((e) => e.state === "proposed");
   if (fresh) {
-    lines.push(`➡️ Try idea ${fresh.id} for ${fresh.days} days? Measured by ${METRICS[fresh.metric]?.label ?? fresh.metric}.`);
+    tail.push(`➡️ Try idea ${fresh.id} for ${fresh.days} days? Measured by ${METRICS[fresh.metric]?.label ?? fresh.metric}.`);
     rows.unshift([cmdBtn("✅ Try it", `/chief try ${fresh.id}`), cmdBtn("Not now", `/chief no ${fresh.id}`)]);
   }
-  // keep it short: the first lines (week, went wrong) and the last (the question) stay
-  if (lines.length > CHIEF_MAX_LINES) {
-    const last = fresh ? lines.pop()! : null;
-    lines.splice(CHIEF_MAX_LINES - (last ? 1 : 0));
-    if (last) lines.push(last);
+  // at most 12 lines: the "goals missed" line goes first, then ideas from the bottom; numbers, results and the
+  // question always stay
+  let room = CHIEF_MAX_LINES - head.length - exp.length - tail.length;
+  const lines = [...head];
+  if (redLine && room - 1 >= Math.min(ideas.length, 2)) {
+    lines.push(redLine);
+    room--;
   }
-  return { text: lines.join("\n"), markup: kb(rows) };
+  lines.push(...exp, ...ideas.slice(0, Math.max(0, room)), ...tail);
+  return { text: lines.slice(0, CHIEF_MAX_LINES).join("\n"), markup: kb(rows) };
 }
 
 /** One line per department for the Saturday review (no buttons, no new messages). */
@@ -709,6 +767,7 @@ async function readCapped(res: Response, max: number): Promise<string> {
 export async function radarTick(d: ChiefDeps): Promise<"off" | "idle" | "checked" | "failed" | "done"> {
   await chiefSchema(d.DB);
   if (!(await radarOn(d.DB))) return "off";
+  if (d.paused && (await d.paused())) return "idle";
   const now = d.now();
   let round: { start: number; next: number } = { start: 0, next: FEEDS.length };
   try {

@@ -50,7 +50,7 @@ describe("mra-rnd-* skills", () => {
       const sample = {
         dept: k,
         date: "2026-12-30",
-        new: ["One official change"],
+        new: [{ text: "One official change on 2026-12-10", strength: "official" }],
         try: "One test",
         stop: null,
         evidence: "official",

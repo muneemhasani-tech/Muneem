@@ -4,8 +4,8 @@
   "desc": "MRA chief of Operations: weekly research of the last 90 days from trusted sources, compared with MRA's numbers. Proposals only. Runs in Claude Code.",
   "kind": "claude",
   "phrases": [
-    "ops research",
-    "research ops"
+    "run the ops chief research",
+    "ops chief research"
   ],
   "directive": "Use the mra-rnd-ops skill.",
   "workspace_env": "MRA_WORKSPACE",

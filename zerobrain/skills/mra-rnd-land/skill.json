@@ -4,8 +4,8 @@
   "desc": "MRA chief of Land & legal checks: weekly research of the last 90 days from trusted sources, compared with MRA's numbers. Proposals only. Runs in Claude Code.",
   "kind": "claude",
   "phrases": [
-    "land research",
-    "research land"
+    "run the land chief research",
+    "land chief research"
   ],
   "directive": "Use the mra-rnd-land skill.",
   "workspace_env": "MRA_WORKSPACE",

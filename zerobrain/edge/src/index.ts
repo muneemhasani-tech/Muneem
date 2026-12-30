@@ -2018,7 +2018,7 @@ function hireDeps(env: Env): HireDeps {
 // ---------- department chiefs (chief.ts) ----------
 
 function chiefDeps(env: Env): ChiefDeps {
-  return { DB: env.DB, now, off: tzOff(env) };
+  return { DB: env.DB, now, off: tzOff(env), paused: () => isPaused(env) };
 }
 
 /** Every minute: the weekly official-feeds check reads at most one feed (off until /chief radar on). */
