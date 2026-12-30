@@ -195,6 +195,24 @@ async fn main() -> Result<()> {
             }
         });
     }
+    // Department chiefs (src/rnd.rs): send the nightly R&D summaries to the cloud and fetch the feed titles for the
+    // next run. Off unless RND_SYNC=on.
+    if let (Some(e), true) = (&cfg.edge, zerobrain::rnd::enabled()) {
+        let (http, url, key, data_dir) = (http.clone(), e.url.clone(), e.key.clone(), cfg.data_dir.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            let mut pass: u64 = 0;
+            loop {
+                // summaries every 10 minutes; the radar on the first pass and then every 6 hours
+                if let Err(err) = zerobrain::rnd::sync(&http, &url, &key, &data_dir, pass % 36 == 0).await {
+                    eprintln!("{err}");
+                }
+                pass += 1;
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+        });
+        eprintln!("department chiefs: R&D summaries go to the cloud (RND_SYNC=on)");
+    }
     // Claude Code teaches the bot every evening (and when he taps 🎓 Claude teach); see src/teach.rs.
     if let Some(t) = zerobrain::teach::Teacher::from_config(http.clone(), cfg.clone(), daemon.store.clone(), daemon.ledger.clone()) {
         eprintln!("teaching: Claude Code teaches the bot daily at {}", cfg.teach_at.map(|t| t.format("%H:%M").to_string()).unwrap_or_default());

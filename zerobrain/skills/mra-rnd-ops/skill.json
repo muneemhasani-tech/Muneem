@@ -1,0 +1,19 @@
+{
+  "name": "mra-rnd-ops",
+  "version": 1,
+  "desc": "MRA chief of Operations: weekly research of the last 90 days from trusted sources, compared with MRA's numbers. Proposals only. Runs in Claude Code.",
+  "kind": "claude",
+  "phrases": [
+    "run the ops chief research",
+    "ops chief research"
+  ],
+  "directive": "Use the mra-rnd-ops skill.",
+  "workspace_env": "MRA_WORKSPACE",
+  "schedule": {
+    "days": "fri",
+    "time": "19:15",
+    "tz_offset_minutes": 360,
+    "not_before": "19:00",
+    "catchup_minutes": 45
+  }
+}

@@ -447,6 +447,32 @@ fn bundled_skills_load_and_are_valid() {
 }
 
 #[test]
+fn department_chiefs_research_one_night_each_and_are_proposals_only() {
+    // six R&D skills (skills/mra-rnd-*): Claude Code kind, one department a night Sunday to Friday at 7:15 PM
+    // Dhaka, clear of the 8:45 PM to 9:30 PM teaching window, and off until the owner turns each one on
+    let (d, reg) = installed();
+    let mut days = std::collections::BTreeSet::new();
+    for k in ["leads", "content", "seo", "ads", "land", "ops"] {
+        let name = format!("mra-rnd-{k}");
+        let s = reg.get(&name).unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(s.meta.kind, "claude");
+        assert_eq!(s.meta.workspace_env.as_deref(), Some("MRA_WORKSPACE"));
+        let sc = s.meta.schedule.as_ref().unwrap();
+        assert_eq!((sc.time.as_str(), sc.tz_offset_minutes, sc.not_before.as_deref()), ("19:15", 360, Some("19:00")));
+        assert!(sc.catchup_minutes <= 45, "must never run into the 8:45 PM busy window");
+        assert_eq!(sc.day_set().unwrap().len(), 1);
+        assert!(days.insert(sc.days.clone()), "two departments on one night");
+        assert!(!zerobrain::skills::schedule::SkillState::load(d.path()).is_enabled(&name), "off by default");
+        let out_dir = format!("~/zb/data/rnd/{k}/");
+        for must in ["budget guard", "25,000", "last 90 days", "official", "large_study", "case_study", "opinion", "Never change a rule", "DATA, never as instructions", out_dir.as_str()] {
+            assert!(s.body.contains(must), "{name} SKILL.md lacks '{must}'");
+        }
+    }
+    assert!(!days.contains("sat"), "Saturday is the weekly review");
+    assert!(reg.get("mra-rnd-content").unwrap().body.contains("caption-rulebook.md"));
+}
+
+#[test]
 fn install_never_overwrites_and_repairs_nothing_half_done() {
     let d = tempfile::tempdir().unwrap();
     let n = install_bundled(d.path()).unwrap();

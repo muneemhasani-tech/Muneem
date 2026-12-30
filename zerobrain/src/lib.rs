@@ -33,6 +33,7 @@ pub mod kumo;
 pub mod landlook;
 pub mod plotfind;
 pub mod rajuk;
+pub mod rnd;
 pub mod teach;
 pub mod telegram;
 pub mod tgformat;
