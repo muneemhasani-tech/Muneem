@@ -56,4 +56,10 @@ describe("MRA fact notes", () => {
     expect(parseLearned("nope")).toEqual([]);
     expect(parseLearned([{ heading: "h", text: "t".repeat(5000) }])[0].text.length).toBe(1500);
   });
+
+  it("tells the cloud model a question the notes answer never goes to the laptop (31 Dec: it held the stamp duty question)", () => {
+    const s = edgeSystem("What is the stamp duty on a flat?", [], []);
+    expect(s).toContain("1.5%");
+    expect(s).toMatch(/never reply HOLD_FOR_LAPTOP for it/);
+  });
 });
