@@ -243,16 +243,20 @@ export function rentalYield(price: number, rent: number, service = 0, vacantMont
   return { gross, net: (netYear * 100) / price, netYear, payback: netYear > 0 ? price / netYear : Infinity };
 }
 
+export const DEFAULT_VACANT_MONTHS = 1;
+
 export function yieldCommand(arg: string): Reply {
   const w = words(arg.toLowerCase());
-  const pick = (word: string): number => {
+  const pick = (word: string, dflt = 0): number => {
     const i = w.findIndex((x) => x === word);
-    if (i < 0 || !w[i + 1]) return 0;
+    if (i < 0 || !w[i + 1]) return dflt;
     const v = word === "vacant" ? num(w[i + 1]) : parseTaka(w[i + 1]);
     w.splice(i, 2);
     return v;
   };
-  const service = pick("service"), vacant = pick("vacant");
+  // net means after costs: with no "vacant" given, count 1 empty month a year (said out loud below)
+  const service = pick("service"), vacant = pick("vacant", DEFAULT_VACANT_MONTHS);
+  const vacantSaid = /\bvacant\b/.test(arg.toLowerCase());
   const a = takeTaka(w), b = takeTaka(a.rest);
   if (!Number.isFinite(a.amount) || !Number.isFinite(b.amount) || b.amount >= a.amount) return { text: "Give the price, then the monthly rent, for example: 1.2cr 45k" };
   if (!Number.isFinite(service) || !Number.isFinite(vacant) || vacant > 11) return { text: "service is a monthly amount, vacant is months a year (0 to 11)." };
@@ -263,6 +267,7 @@ export function yieldCommand(arg: string): Reply {
       "",
       `• Net rent a year: ${taka(y.netYear)}${service ? ` after ${taka(service)} a month service charge` : ""}${vacant ? ` and ${vacant} empty month${vacant === 1 ? "" : "s"}` : ""}`,
       `• Pays back the price in ${Number.isFinite(y.payback) ? `${y.payback.toFixed(1)} years` : "never at this rent"}, before tax and repairs`,
+      ...(vacantSaid ? [] : ["", `Net counts ${DEFAULT_VACANT_MONTHS} empty month a year${service ? "" : " and no service charge"}. Add "vacant 0" or "service 5k" to change it.`]),
     ].join("\n"),
   };
 }

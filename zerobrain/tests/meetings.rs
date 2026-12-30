@@ -438,12 +438,15 @@ async fn without_a_private_engine_no_notes_are_written_and_gemini_reads_nothing(
     assert_eq!(gemini.calls(), 0);
     let out = env.data.join("meetings").join("x1");
     assert!(out.join("transcript.md").exists() && out.join("error.txt").exists() && !out.join("meta.json").exists());
-    assert!(env.phone.last().contains("Meeting notes for recording x1 didn't work: no private engine was free") && !env.phone.last().contains(".env"), "{}", env.phone.last());
-    let (_, kb) = env.phone.buttons.lock().unwrap().last().unwrap().clone();
-    assert_eq!(kb["inline_keyboard"][0][0]["callback_data"], "/meetings retry x1");
-    assert!(ready(&env).is_empty(), "a failed one is not retried on every tick");
+    // transcripts only (owner's choice, 29 Dec): he gets the transcript itself, with no error and no Try again
+    assert_eq!(env.phone.files.lock().unwrap().clone(), vec![out.join("transcript.md")]);
+    assert!(!env.phone.last().contains("didn't work") && !env.phone.last().contains(".env"), "{}", env.phone.last());
+    assert!(!env.phone.buttons.lock().unwrap().iter().any(|(_, kb)| kb.to_string().contains("/meetings retry")));
+    assert!(ready(&env).is_empty(), "a transcript-only one is not done again on every tick");
     env.daemon.handle_text("/meetings").await;
-    assert!(env.phone.last().contains("The recording from earlier didn't work: no private engine was free"), "{}", env.phone.last());
+    assert!(env.phone.last().contains("• Transcript from earlier") && !env.phone.last().contains("didn't work"), "{}", env.phone.last());
+    let (_, kb) = env.phone.buttons.lock().unwrap().last().unwrap().clone();
+    assert!(kb.to_string().contains("/meetings full x1") && !kb.to_string().contains("/meetings retry"), "{kb}");
 
     // he allows Gemini: the retry reuses the saved transcript (whisper.cpp is not run again) and Gemini writes the notes
     let env2 = setup(&[("WHISPER_CPP_BIN", &wbin), ("WHISPER_MODEL", "/m.bin"), ("MEETINGS_ALLOW_GEMINI", "1")], vec![Link { engine: engine("gemini-flash", "google", GEMINI), llm: gemini.clone() }]);

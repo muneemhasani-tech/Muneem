@@ -337,7 +337,8 @@ describe("OpenStreetMap lookups", () => {
     const out = await distanceCommand(deps, "23.8193, 90.4315 | 23.8283, 90.4315");
     expect(out.text).toContain("1.0 km in a straight line");
     expect(out.text).toContain("1.3 km to 1.5 km");
-    expect((await distanceCommand(deps, "only one")).text).toContain("split by |");
+    expect((await distanceCommand(deps, "only one")).text).toContain("Two places");
+    expect((await distanceCommand(deps, "23.8193, 90.4315")).text).toContain("Two places");
   });
 });
 
@@ -526,3 +527,17 @@ describe("wiring", () => {
 
 // bodyOf is imported so the fetch helper's contract stays in use here too
 void bodyOf;
+
+describe("two places, however he splits them (owner's test, 30 Dec: 'to' was refused)", () => {
+  it("reads |, to and a comma, and keeps one lat, lon as one place", async () => {
+    const { twoPlaces } = await import("../src/spatial");
+    expect(twoPlaces("Gulshan 1 | Bashundhara R/A")).toEqual(["Gulshan 1", "Bashundhara R/A"]);
+    expect(twoPlaces("Gulshan 1 to Bashundhara R/A")).toEqual(["Gulshan 1", "Bashundhara R/A"]);
+    expect(twoPlaces("Gulshan 1 TO Bashundhara")).toEqual(["Gulshan 1", "Bashundhara"]);
+    expect(twoPlaces("Gulshan 1, Bashundhara R/A")).toEqual(["Gulshan 1", "Bashundhara R/A"]);
+    expect(twoPlaces("23.8193, 90.4315 | 23.8283, 90.4315")).toEqual(["23.8193, 90.4315", "23.8283, 90.4315"]);
+    expect(twoPlaces("23.8193, 90.4315")).toEqual([]);
+    expect(twoPlaces("Tongi")).toEqual([]);
+    expect(twoPlaces("Uttara, Banani, Gulshan")).toEqual([]);
+  });
+});

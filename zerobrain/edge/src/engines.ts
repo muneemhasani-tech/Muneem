@@ -50,6 +50,8 @@ export interface EngStat {
   quotaErrLastHour: boolean;
   /** a per-minute limit hit in the last 2 minutes: dropped briefly, not for an hour */
   rateErrRecent?: boolean;
+  /** its last 2 calls in the last BUSY_PAUSE_MS both came back busy (5xx) or hung (timeout): paused for a while */
+  busyRecent?: boolean;
 }
 
 export const ENGINES: EngineSpec[] = (enginesJson as any).engines;
@@ -143,7 +145,7 @@ export function routeOrder(engines: Array<Pick<EngineSpec, "id" | "daily_request
   const S = (id: string) => stats[id] ?? NO_STAT;
   const fit = engines.filter((e) => kind !== "vision" || e.vision);
   const N = fit.reduce((a, e) => a + S(e.id).pass + S(e.id).fail, 0);
-  const left = fit.map((e, i) => ({ e, i, s: S(e.id) })).filter(({ e, s }) => s.callsToday / Math.max(1, e.daily_requests) < router.quota_stop && !s.quotaErrLastHour && !s.rateErrRecent);
+  const left = fit.map((e, i) => ({ e, i, s: S(e.id) })).filter(({ e, s }) => s.callsToday / Math.max(1, e.daily_requests) < router.quota_stop && !s.quotaErrLastHour && !s.rateErrRecent && !s.busyRecent);
   if (!router.learned_kinds.includes(kind)) return left.map((x) => x.e.id);
   return left
     .map((x) => ({ ...x, score: scoreEngine(x.e, kind, x.s, N, router) }))
@@ -239,6 +241,15 @@ export async function engineStats(DB: D1Database, kind: string, nowMs: number, w
   for (const r of quota.results) get(r.engine).quotaErrLastHour = true;
   const rate = await DB.prepare("SELECT DISTINCT engine FROM eng_calls WHERE err = 'rate' AND at >= ?").bind(nowMs - RATE_PAUSE_MS).all<{ engine: string }>();
   for (const r of rate.results) get(r.engine).rateErrRecent = true;
+  // Google's free models answer 503 "high demand" or hang for hours at a time (measured 29 Dec): an engine whose
+  // last 2 calls were both busy or hung is skipped until BUSY_PAUSE_MS has passed, so each answer stops losing up
+  // to 12 s on it before a working engine is asked. One bad call alone never pauses an engine.
+  const last2 = await DB.prepare("SELECT engine, ok, err FROM (SELECT engine, ok, err, ROW_NUMBER() OVER (PARTITION BY engine ORDER BY id DESC) AS rn FROM eng_calls WHERE at >= ?) WHERE rn <= 2")
+    .bind(nowMs - BUSY_PAUSE_MS)
+    .all<{ engine: string; ok: number; err: string }>();
+  const bad = new Map<string, number>();
+  for (const r of last2.results) if (!Number(r.ok) && (r.err === "http5xx" || r.err === "timeout")) bad.set(r.engine, (bad.get(r.engine) ?? 0) + 1);
+  for (const [id, n] of bad) if (n >= 2) get(id).busyRecent = true;
   const fast = await DB.prepare("SELECT engine, ms FROM (SELECT engine, ms, ROW_NUMBER() OVER (PARTITION BY engine ORDER BY id DESC) AS rn FROM eng_calls WHERE ok = 1) WHERE rn <= 20")
     .all<{ engine: string; ms: number }>();
   const ms = new Map<string, number[]>();
@@ -308,6 +319,8 @@ const est = (s: string) => Math.ceil(s.length / 4);
 /** A 429 is either the day's quota used up (drop the engine for an hour) or a per-minute limit (pause it for 2
  *  minutes). Found by the stress test: one burst used to knock the main engine out for an hour. */
 export const RATE_PAUSE_MS = 120_000;
+/** How long an engine that keeps coming back busy or hung is skipped (see engineStats). */
+export const BUSY_PAUSE_MS = 15 * 60_000;
 export function errOf(status: number, body = ""): ErrClass {
   if (status === 429) return /per\s*day|perday|daily|insufficient_quota|exceeded your current quota|quota.{0,40}(day|exhaust)/i.test(body) ? "quota" : "rate";
   return status >= 500 ? "http5xx" : "http4xx";

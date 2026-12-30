@@ -8,6 +8,7 @@ import {
   eventsBetween,
   fileOf,
   findTerms,
+  isSpeech,
   fmtWhen,
   fromLocal,
   localDateKey,
@@ -139,6 +140,20 @@ describe("files", () => {
     expect(t.message.voice).toBeUndefined();
     expect(extractOwner(t, 42)).toEqual({ text: "🎤 remind me to call the buyer\nfor InsecTech", forwarded: false, edited: false, media: null, callback: null });
     expect(u.message.voice).toBeDefined(); // the original is untouched
+  });
+  it("a recording sent as a file is speech, other files are not", () => {
+    const wav = msg({ document: { file_id: "w", file_name: "jfk.wav", mime_type: "audio/x-wav" }, caption: "notes" });
+    const byName = msg({ document: { file_id: "m", file_name: "call.m4a" } });
+    const pdf = msg({ document: { file_id: "p", file_name: "deck.pdf", mime_type: "application/pdf" }, caption: "notes" });
+    expect(isSpeech(extractOwner(wav, 42), wav)).toBe(true);
+    expect(isSpeech(extractOwner(byName, 42), byName)).toBe(true);
+    expect(isSpeech(extractOwner(pdf, 42), pdf)).toBe(false);
+    expect(isSpeech(extractOwner(wav, 42))).toBe(false); // without the update a document stays a document
+    expect(isSpeech(extractOwner(msg({ voice: { file_id: "v" } }), 42))).toBe(true);
+    expect(isSpeech(extractOwner({ ...wav, message: { ...wav.message, forward_origin: {} } }, 42), wav)).toBe(false);
+    const t = withTranscript(wav, "ask not");
+    expect(t.message.document).toBeUndefined();
+    expect(withTranscript(pdf, "x").message.document).toBeDefined();
   });
   it("base64 matches the standard encoding", () => {
     const bytes = new Uint8Array(70_000).map((_, i) => (i * 31) % 256);

@@ -109,7 +109,12 @@ describe("loan, yield, units, rate, fee", () => {
     expect(y.gross).toBeCloseTo(4.5, 5);
     expect(y.netYear).toBe(45000 * 11 - 60000);
     expect(yieldCommand("1.2cr 45k service 5k vacant 1").text).toContain("Gross yield 4.5%, net 3.63%");
-    expect(yieldCommand("1.2cr 45k").text).toContain("22.2 years");
+    // net is after costs: with nothing said, 1 empty month a year, and it says so (owner's test, 30 Dec: net was the same as gross)
+    expect(yieldCommand("1.2cr 45k").text).toContain("Gross yield 4.5%, net 4.13%");
+    expect(yieldCommand("1.2cr 45k").text).toContain("24.2 years");
+    expect(yieldCommand("1.2cr 45k").text).toContain("1 empty month a year");
+    expect(yieldCommand("1.2cr 45k vacant 0").text).toContain("22.2 years");
+    expect(yieldCommand("1.2cr 45k vacant 0").text).not.toContain("empty month a year");
     expect(yieldCommand("45k 1.2cr").text).toContain("for example");
   });
   it("converts Dhaka area units", () => {

@@ -390,10 +390,25 @@ export function pinItButton(name: string, p: LatLon): Btn {
   return cmdBtn("📌 Pin it", `/pin ${n.trim() || "Saved place"}${tail}`);
 }
 
+/** Two places from "A | B", "A to B" or "A, B" (a lone "lat, lon" is one place, not two). */
+export function twoPlaces(arg: string): [string, string] | [] {
+  const t = arg.trim();
+  const two = (parts: string[]): [string, string] | [] => {
+    const p = parts.map((x) => x.trim());
+    return p.length === 2 && p[0] && p[1] ? [p[0], p[1]] : [];
+  };
+  if (t.includes("|")) return two(t.split("|"));
+  const to = t.split(/\s+to\s+/i);
+  if (to.length === 2) return two(to);
+  const c = t.split(",");
+  if (c.length === 2 && !c.every((x) => /^\s*-?\d+(\.\d+)?\s*$/.test(x))) return two(c);
+  return [];
+}
+
 /** "/distance Araihazar economic zone | Rupganj" */
 export async function distanceCommand(d: SpatialDeps, arg: string): Promise<Out> {
-  const [a, b] = arg.split("|").map((s) => s.trim());
-  if (!a || !b) return { text: "Two places, split by |: /distance Bashundhara R/A | Gulshan 2 circle" };
+  const [a, b] = twoPlaces(arg);
+  if (!a || !b) return { text: "Two places, for example: /distance Bashundhara R/A to Gulshan 2 circle (a comma or | works too)" };
   await spatialSchema(d.DB);
   try {
     const pa = await geocode(d, a);

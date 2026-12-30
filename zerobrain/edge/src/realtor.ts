@@ -92,12 +92,12 @@ export function sayInvest(rows: InvestYear[], breakEven: number | null, monthly:
 
 // ---------- the commands ----------
 
-export const VISITS_HELP = "List the places with commas. The first one is where you start.\n\nFor example: /visits MRA office Bashundhara, Gulshan 2, Banani Road 11, Uttara Sector 7";
+export const VISITS_HELP = "List the places with commas (or the word to). The first one is where you start.\n\nFor example: /visits MRA office Bashundhara, Gulshan 2, Banani Road 11, Uttara Sector 7";
 export const MAX_VISITS = 6;
 
 /** /visits A, B, C...: finds each place on the map, then the shortest order from the first one. */
 export async function visitsCommand(d: SpatialDeps, arg: string, startAt = ""): Promise<Reply> {
-  const names = arg.split(/[,\n;]+/).map((s) => s.trim()).filter(Boolean);
+  const names = arg.split(/[,\n;|]+|\s+to\s+/i).map((s) => s.trim()).filter(Boolean);
   if (names.length < 2) return { text: VISITS_HELP };
   if (names.length > MAX_VISITS + 1) return { text: `I can plan up to ${MAX_VISITS} visits at a time. Please send fewer places.` };
   const found: Stop[] = [], missing: string[] = [];

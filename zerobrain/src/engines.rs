@@ -188,7 +188,14 @@ pub struct EngineStat {
     pub median_ms: Option<f64>,
     /// an `err = quota` row in the last hour
     pub quota_last_hour: bool,
+    /// its last 2 calls in the last BUSY_PAUSE_MS were both busy (5xx) or hung (timeout): skipped for a while
+    /// (the Worker's `busyRecent`, edge/src/engines.ts)
+    pub busy_recent: bool,
 }
+
+/// How long an engine that keeps coming back busy or hung is skipped. Google's free models answer 503 "high
+/// demand" or hang for hours at a time (measured 29 Dec 2026); one bad call alone never pauses an engine.
+pub const BUSY_PAUSE_MS: i64 = 15 * 60_000;
 
 pub fn score(e: &Engine, kind: &str, s: &EngineStat, n_all: u32, r: &RouterCfg) -> f64 {
     let prior = if e.strengths.iter().any(|k| k == kind) { r.prior } else { 0.0 };
@@ -221,7 +228,7 @@ pub fn route_order(engines: &[Engine], kind: &str, stats: &HashMap<String, Engin
     let n_all: u32 = able.iter().map(|(_, e)| st(e).pass + st(e).fail).sum();
     let mut kept: Vec<(usize, &Engine, f64)> = able
         .into_iter()
-        .filter(|(_, e)| used(e, st(e)) < r.quota_stop && !st(e).quota_last_hour)
+        .filter(|(_, e)| used(e, st(e)) < r.quota_stop && !st(e).quota_last_hour && !st(e).busy_recent)
         .map(|(i, e)| (i, e, score(e, kind, st(e), n_all, r)))
         .collect();
     if r.learned_kinds.iter().any(|k| k == kind) {
@@ -457,7 +464,12 @@ fn median(mut v: Vec<u64>) -> Option<f64> {
 pub fn stats_from(rows: &[Row], kind: &str, now_ms: i64, today_start_ms: i64) -> HashMap<String, EngineStat> {
     let mut m: HashMap<String, EngineStat> = HashMap::new();
     let mut ok_ms: HashMap<String, Vec<(i64, u64)>> = HashMap::new();
+    // each engine's calls in the last BUSY_PAUSE_MS: (at, busy or hung)
+    let mut recent: HashMap<String, Vec<(i64, bool)>> = HashMap::new();
     for r in rows {
+        if r.at >= now_ms - BUSY_PAUSE_MS {
+            recent.entry(r.engine.clone()).or_default().push((r.at, r.ok == 0 && (r.err == "http5xx" || r.err == "timeout")));
+        }
         let s = m.entry(r.engine.clone()).or_default();
         if r.kind == kind {
             match r.verdict {
@@ -480,6 +492,13 @@ pub fn stats_from(rows: &[Row], kind: &str, now_ms: i64, today_start_ms: i64) ->
         v.sort_by_key(|x| x.0);
         let last: Vec<u64> = v.iter().rev().take(20).map(|x| x.1).collect();
         m.entry(e).or_default().median_ms = median(last);
+    }
+    for (e, mut v) in recent {
+        v.sort_by_key(|x| x.0);
+        let last2: Vec<bool> = v.iter().rev().take(2).map(|x| x.1).collect();
+        if last2.len() == 2 && last2.iter().all(|b| *b) {
+            m.entry(e).or_default().busy_recent = true;
+        }
     }
     m
 }
@@ -1152,6 +1171,36 @@ mod tests {
         assert_eq!(t["a"], DayLine { calls: 1, tokens: 0, failures: 0, right: 1, wrong: 0 });
         assert_eq!(t["b"].failures, 1);
         assert!(d.path().join("ledger/engines/2026-12-19.jsonl").exists());
+    }
+
+    #[test]
+    fn an_engine_busy_or_hung_twice_in_a_row_is_skipped_for_15_minutes() {
+        assert_eq!(BUSY_PAUSE_MS, 15 * 60_000);
+        let now = 1_800_000_000_000_i64;
+        let min = 60_000;
+        let row = |e: &str, at: i64, ok: u8, err: &str| Row { at, engine: e.into(), kind: "plan".into(), ok, err: err.into(), ..Default::default() };
+        let rows = vec![
+            row("gemini-flash", now - 5 * min, 0, "http5xx"), // a 503 then a hang: paused
+            row("gemini-flash", now - 2 * min, 0, "timeout"),
+            row("gemini-flash-lite", now - 4 * min, 0, "timeout"), // a hang, then it answered: not paused
+            row("gemini-flash-lite", now - 3 * min, 1, ""),
+            row("gemma", now - min, 0, "http5xx"), // one 503 alone: not paused
+            row("glm-flash", now - 40 * min, 0, "timeout"), // two hangs long ago: not paused any more
+            row("glm-flash", now - 30 * min, 0, "timeout"),
+            row("groq-qwen", now - 2 * min, 0, "http4xx"), // refused, not busy: not this pause
+            row("groq-qwen", now - min, 0, "http4xx"),
+        ];
+        let s = stats_from(&rows, "plan", now, now - 86_400_000);
+        assert!(s["gemini-flash"].busy_recent);
+        for id in ["gemini-flash-lite", "gemma", "glm-flash", "groq-qwen"] {
+            assert!(!s[id].busy_recent, "{id}");
+        }
+        let es = vec![eng("gemini-flash", 20, &["plan"]), eng("gemini-flash-lite", 500, &[])];
+        assert_eq!(route_order(&es, "plan", &s, &cfg()), vec!["gemini-flash-lite"]);
+        assert!(!stats_from(&rows, "plan", now + 14 * min, now - 86_400_000)["gemini-flash"].busy_recent, "15 minutes on it is tried again");
+        // every engine busy: route_order is empty, and order_for then tries them all (see order_for)
+        let all = vec![row("a", now - 2 * min, 0, "timeout"), row("a", now - min, 0, "http5xx")];
+        assert!(route_order(&[eng("a", 100, &[])], "chat", &stats_from(&all, "chat", now, now - 86_400_000), &cfg()).is_empty());
     }
 
     #[test]
