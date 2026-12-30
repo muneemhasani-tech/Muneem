@@ -29,7 +29,7 @@ import {
   type Kind,
   type Msg,
 } from "../src/engines";
-import { loadWork, parseCheck, parsePlan, startWork, stopWork, workListText, workTick, type WorkDeps } from "../src/work";
+import { jobClass, loadWork, parseCheck, parsePlan, privateJobText, startWork, stopWork, workListText, workTick, type WorkDeps } from "../src/work";
 import { parseCloudCommand } from "../src/extras";
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS } from "../src/spatial";
 
@@ -424,6 +424,22 @@ describe("cloud jobs (section 6)", () => {
     expect((await callRows()).find((x) => x.id === retry.id)).toMatchObject({ verdict: 0, why: "thumb" });
     await tick(h, 2);
     expect(h.sent).toHaveLength(1); // nothing more
+  });
+
+  it("a plan that reads the leads never goes on to a free engine, even when the ask doesn't say leads", async () => {
+    const h = harness(({ phase }) => (phase === "plan" ? '{"steps":[{"do":"read this week\'s Instagram activity","read":"leads"},{"do":"write the summary"}]}' : "A summary"));
+    h.d.read.leads = async () => (h.reads.push("leads"), "@buyer_one (instagram, keyword price): how much is the Uttara flat?");
+    await startWork(h.d, "summarise this week's Instagram activity", "plan", 0);
+    await tick(h); // plan: it reads leads, so the job goes back to the laptop's private engine
+    expect(h.reads).toEqual([]); // the leads were never read
+    expect(h.calls.map((c) => c.phase)).toEqual(["plan"]);
+    expect((await loadWork(DB, 1))!).toMatchObject({ state: "done", note: "needs the private engine" });
+    expect(h.sent.map((m) => m.text)).toEqual([privateJobText(1, "lead", null)]);
+    await tick(h, 2);
+    expect(h.calls.map((c) => c.phase)).toEqual(["plan"]); // nothing more
+    expect(jobClass({ ask: "plan the week", steps: [{ do: "x", read: "notes" }] })).toBe("general");
+    expect(jobClass({ ask: "plan the week", steps: [{ do: "x", read: "leads" }] })).toBe("lead");
+    expect(jobClass({ ask: "call back my buyers", steps: [] })).toBe("buyer");
   });
 
   it("a single step for an unusable plan; kinds outside plan/write/code/long are not checked", async () => {

@@ -11,6 +11,7 @@ import {
   csvCell,
   esc,
   evidenceOf,
+  hireAllowedWhileOff,
   hireCommand,
   hireTick,
   isPrivateEngine,
@@ -28,6 +29,7 @@ import {
 import { usableEngines } from "../src/engines";
 import { cloudRoute, parseCloudCommand } from "../src/extras";
 import { MORE_KEYBOARD, PROMPTS, rewriteTaps } from "../src/buttons";
+import { setJob } from "../src/safety";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 11, 19, 3, 0); // 09:00 in Dhaka, the digest hour
@@ -115,6 +117,31 @@ describe("apply page", () => {
     expect(html).toMatch(/class="hp"[\s\S]*name="website"/);
     expect(html).not.toMatch(/type="file"/);
     expect(html).not.toContain('name="github"'); // not an engineering role
+  });
+
+  it("hiring switched off: the page is closed, a send stores nothing, and deleting still works", async () => {
+    const d = deps();
+    const { role } = await openRole(d);
+    const off: HireDeps = { ...d, open: async () => false };
+    const page = await get(off, `/apply/${role.slug}`);
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("Applications are closed");
+    expect(html).not.toContain('name="consent"');
+    const sent = await post(off, `/apply/${role.slug}`, GOOD);
+    expect(sent.status).toBe(503);
+    expect(await q(d, "SELECT id FROM hr_apps")).toEqual([]);
+    expect(await q(d, "SELECT ip FROM hr_hits")).toEqual([]);
+    expect(await (await get(off, `/apply/${role.slug}/delete`)).text()).toContain("Delete my application");
+    // a switch that can't be read counts as off
+    const broken: HireDeps = { ...d, open: async () => Promise.reject(new Error("D1 down")) };
+    expect(await (await get(broken, `/apply/${role.slug}`)).text()).toContain("Applications are closed");
+    // switched on: the form is back
+    expect(await (await get({ ...d, open: async () => true }, `/apply/${role.slug}`)).text()).toContain('name="consent"');
+    expect(hireAllowedWhileOff("delete 4")).toBe(true);
+    expect(hireAllowedWhileOff("close sales-agent")).toBe(true);
+    expect(hireAllowedWhileOff("new Sales agent")).toBe(false);
+    expect(hireAllowedWhileOff("")).toBe(false);
   });
 
   it("escapes everything it prints, his text and the applicant's", async () => {
@@ -486,7 +513,7 @@ describe("morning digest", () => {
   it("taps reach the hiring commands through the cloud's own button route", () => {
     const route = cloudRoute({ text: "c:/hire shortlist 7", forwarded: false, edited: false, media: null, callback: "cb" } as any);
     expect(route).toEqual({ kind: "cloud", cmd: { op: "hire", arg: "shortlist 7" } });
-    expect(JSON.stringify(MORE_KEYBOARD)).toContain("c:/hire");
+    expect(JSON.stringify(MORE_KEYBOARD)).not.toContain("c:/hire"); // hiring left the menus (switched off 30 Dec); /hire still parses
   });
 });
 
@@ -650,6 +677,7 @@ describe("wired into the Worker", () => {
     const hook = (id: number, u: object) =>
       run(new Request("https://zb.example.workers.dev/tg/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "s", "content-type": "application/json" }, body: JSON.stringify({ update_id: id, ...u }) }));
     const chat = { id: 42, type: "private" };
+    await setJob(DB, "hiring", true); // hiring is off by default (30 Dec); this test is about hiring when it is on
     await hook(1, { message: { message_id: 1, from: { id: 42 }, chat, date: 1, text: `/hire new Sales agent (MRA) | ${CARD}` } });
     const opened = tg.find((c) => c.method === "sendMessage")!;
     expect(opened.body.text).toContain("https://zb.example.workers.dev/apply/sales-agent-mra");

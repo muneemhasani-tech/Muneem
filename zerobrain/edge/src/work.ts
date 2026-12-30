@@ -259,8 +259,16 @@ async function privateJob(d: WorkDeps, j: Job, cls: DataClass) {
   await d.send(privateJobText(j.id, cls, notice));
 }
 
-async function stepJob(d: WorkDeps, j: Job) {
+/** What a job's model calls may see: the ask's own class, or "lead" once its plan reads the leads (usernames and
+ *  comments of other people), because what a step read is carried into every later call. */
+export function jobClass(j: Pick<Job, "ask" | "steps">): DataClass {
   const cls = dataClassOfAsk(j.ask);
+  if (isRestricted(cls)) return cls;
+  return (j.steps ?? []).some((s) => s.read === "leads") ? "lead" : cls;
+}
+
+async function stepJob(d: WorkDeps, j: Job) {
+  const cls = jobClass(j);
   if (isRestricted(cls)) return privateJob(d, j, cls);
   try {
     switch (j.phase) {
@@ -289,9 +297,12 @@ async function stepJob(d: WorkDeps, j: Job) {
 
 async function planPhase(d: WorkDeps, j: Job) {
   const sys = `${await d.context(j.ask)}\n\n${PLAN_SYSTEM}`;
-  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: j.ask }], { kind: "plan", dataClass: dataClassOfAsk(j.ask) });
+  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: j.ask }], { kind: "plan", dataClass: jobClass(j) });
   if (isHoldReply(a.text)) return holdJob(d, j);
   j.steps = parsePlan(a.text, j.ask);
+  // a plan that reads the leads never goes on to a free engine
+  const cls = jobClass(j);
+  if (isRestricted(cls)) return privateJob(d, j, cls);
   j.phase = "step";
   j.step_i = 0;
   j.tries = 0;
@@ -308,7 +319,7 @@ async function stepPhase(d: WorkDeps, j: Job) {
   const i = j.step_i;
   const read = await readFor(d, j.steps[i]);
   const sys = `${await d.context(j.ask)}\n\n${STEP_RULES}`;
-  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, read) }], { kind: j.kind, dataClass: dataClassOfAsk(j.ask) });
+  const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, read) }], { kind: j.kind, dataClass: jobClass(j) });
   if (isHoldReply(a.text)) return holdJob(d, j);
   j.results[i] = a.text.slice(0, 3000);
   j.step_i = i + 1;
@@ -328,7 +339,7 @@ async function verifyPhase(d: WorkDeps, j: Job) {
         { role: "system", content: CHECK_SYSTEM },
         { role: "user", content: `<request>\n${j.ask.slice(0, 4000)}\n</request>\n<answer>\n${j.answer.slice(0, 6000)}\n</answer>` },
       ],
-      { kind: "verify", skip: (e) => sameModel(e.model, j.model), dataClass: dataClassOfAsk(j.ask) },
+      { kind: "verify", skip: (e) => sameModel(e.model, j.model), dataClass: jobClass(j) },
     );
     verdict = parseCheck(v.text);
   } catch (e) {
@@ -353,7 +364,7 @@ async function retryPhase(d: WorkDeps, j: Job) {
   // the next engine, never the same model again (Workers AI runs GLM too): the same model tends to repeat its mistake
   let a: Answer | null = null;
   try {
-    a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, await readFor(d, j.steps[i]), j.note) }], { kind: j.kind, after: j.engine, skip: (e) => sameModel(e.model, j.model), dataClass: dataClassOfAsk(j.ask) });
+    a = await d.ask([{ role: "system", content: sys }, { role: "user", content: stepUser(j, i, await readFor(d, j.steps[i]), j.note) }], { kind: j.kind, after: j.engine, skip: (e) => sameModel(e.model, j.model), dataClass: jobClass(j) });
   } catch (e) {
     console.log("retry found no engine", j.id, String(e).slice(0, 120));
   }

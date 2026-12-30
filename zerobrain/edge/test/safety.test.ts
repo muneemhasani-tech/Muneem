@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { d1 } from "./d1";
 import { LIMITS, flushHeld, governedSend, isQuiet, isStopped, jobCommand, jobOn, jobsText, setJob, setStop, stopCommandOf, stopState, type GovDeps } from "../src/safety";
 import { outboundPaused, setPaused } from "../src/instagram";
+import { HIRING_OFF } from "../src/hiring";
 
 const OFF = 360; // Dhaka
 /** 30 Dec 2026 at hh:mm in Dhaka. */
@@ -76,6 +77,19 @@ describe("per-job switches", () => {
     expect(await jobOn(DB, "brief")).toBe(true);
     expect(await jobCommand(g, "off kettle")).toMatch(/^I don't know a cloud job called "kettle"/);
   });
+  it("hiring is off until he switches it on (30 Dec), and it stays as he set it", async () => {
+    const { g, DB, sent } = gov(at(10));
+    expect(await jobOn(DB, "hiring")).toBe(false);
+    expect(await jobsText(g)).toContain("⏸ Hiring scoring and digest (hiring)");
+    expect(await governedSend(g, "digest", "hiring", "Hiring: 2 new")).toBe(true); // handled: dropped, not sent
+    expect(sent).toEqual([]);
+    expect(await jobCommand(g, "on hiring")).toBe("▶️ Hiring scoring and digest is on again.");
+    expect(await jobOn(DB, "hiring")).toBe(true);
+    expect(await jobCommand(g, "off hire")).toContain("is off");
+    expect(await jobOn(DB, "hiring")).toBe(false);
+    // the other jobs keep their own default
+    expect(await jobOn(DB, "brief")).toBe(true);
+  });
   it("/cloudjobs lists each with its state, the stop and today's message counts", async () => {
     const { g, DB } = gov(at(10));
     await setJob(DB, "learning", false);
@@ -91,7 +105,8 @@ describe("per-job switches", () => {
 
 describe("the message limiter", () => {
   it("at most 3 planned digests a day; a 4th is folded into the next day's first digest", async () => {
-    const { g, sent } = gov(at(9));
+    const { g, sent, DB } = gov(at(9));
+    await setJob(DB, "hiring", true); // hiring is off by default (30 Dec); these tests are about the limits
     for (const j of ["brief", "hiring", "learning"] as const) expect(await governedSend(g, "digest", j, `${j} digest`)).toBe(true);
     expect(await governedSend(g, "digest", "rajuk", "RAJUK list ready")).toBe(true); // handled: held back, not lost
     expect(sent).toEqual(["brief digest", "hiring digest", "learning digest"]);
@@ -100,7 +115,8 @@ describe("the message limiter", () => {
     expect(sent[3]).toBe("next brief\n\nAlso, held back earlier:\n• RAJUK list ready");
   });
   it("one digest may be several messages: the hiring header and its cards count once", async () => {
-    const { g, sent } = gov(at(9));
+    const { g, sent, DB } = gov(at(9));
+    await setJob(DB, "hiring", true); // hiring is off by default (30 Dec); these tests are about the limits
     await governedSend(g, "digest", "hiring", "Hiring: 3 new");
     for (const c of ["card 1", "card 2", "card 3"]) await governedSend(g, "digest", "hiring", c);
     await governedSend(g, "digest", "brief", "brief");
@@ -108,7 +124,8 @@ describe("the message limiter", () => {
     expect(sent).toEqual(["Hiring: 3 new", "card 1", "card 2", "card 3", "brief", "learning"]);
   });
   it("1 alert per job a day and 4 alerts a day in all", async () => {
-    const { g, sent } = gov(at(12));
+    const { g, sent, DB } = gov(at(12));
+    await setJob(DB, "hiring", true); // hiring is off by default (30 Dec); these tests are about the limits
     await governedSend(g, "alert", "alerts", "laptop off 1");
     await governedSend(g, "alert", "alerts", "laptop off 2"); // same job, same day
     for (const j of ["rajuk", "learning", "hiring", "replies"] as const) await governedSend(g, "alert", j, `${j} alert`);
@@ -229,7 +246,9 @@ describe("/stop through the Worker", () => {
     // the one-time "your buttons are new" note is the menu's, not a send this test is about
     const sends = () => calls.filter((c) => /sendMessage|sendPhoto|editMessage/.test(c.url) && !c.body.includes("Your buttons are new"));
     const outside = () => calls.filter((c) => !c.url.startsWith("https://tg.example/"));
-    return { DB, env, say, cron, ctl, laptopOn, allDue, sends, outside };
+    const fetchPage = (method: string, path: string, body?: string) =>
+      w.fetch(new Request(`https://zb.example${path}`, { method, headers: { "content-type": "application/x-www-form-urlencoded", "cf-connecting-ip": "198.51.100.7" }, ...(body ? { body } : {}) }) as any, env, ctx().c);
+    return { DB, env, say, cron, ctl, laptopOn, allDue, sends, outside, fetch: fetchPage };
   }
 
   it("A5: /stop with the laptop on stops the cloud at once; the laptop still gets the message", async () => {
@@ -302,8 +321,9 @@ describe("/stop through the Worker", () => {
     expect(await isStopped(h.DB)).toBe(false);
     // the laptop relays its older /stop late: it changes nothing
     expect((await h.ctl("POST", { op: "stop", at: t1 })).j).toMatchObject({ stopped: false, stale: true });
-    expect((await h.ctl("POST", { op: "job", name: "brief", on: false })).j).toMatchObject({ ok: true, jobs_off: ["brief"] });
-    expect((await h.ctl("GET")).j).toMatchObject({ ok: true, stopped: false, jobs_off: ["brief"] });
+    // hiring is off by default (30 Dec), so it is listed too
+    expect((await h.ctl("POST", { op: "job", name: "brief", on: false })).j).toMatchObject({ ok: true, jobs_off: ["brief", "hiring"] });
+    expect((await h.ctl("GET")).j).toMatchObject({ ok: true, stopped: false, jobs_off: ["brief", "hiring"] });
     expect((await h.ctl("POST", { op: "dance" })).status).toBe(400);
   });
 
@@ -317,6 +337,31 @@ describe("/stop through the Worker", () => {
     expect(texts.some((t) => t.includes("Reminder: call the bank"))).toBe(false);
     expect(texts.some((t) => /Good morning|brief|today/i.test(t))).toBe(true); // the brief still went out
     expect((await h.DB.prepare("SELECT done FROM reminders").first()).done).toBe(0);
+  });
+
+  it("hiring is off by default: /hire says so in plain words, apply pages take nothing, deleting still works", async () => {
+    const h = await worker();
+    await h.cron(); // makes the tables
+    await h.say("/hire");
+    await h.say("/hire new Sales agent");
+    const texts = h.sends().map((c) => JSON.parse(c.body).text as string);
+    expect(texts.filter((t) => t === HIRING_OFF)).toHaveLength(2);
+    expect((await h.DB.prepare("SELECT COUNT(*) AS n FROM hr_roles").first()).n).toBe(0);
+    // a role opened before hiring was switched off: its page is closed and a send stores nothing
+    await h.DB.prepare("INSERT INTO hr_roles (slug, title, card, status, created) VALUES ('sales-agent', 'Sales agent', ?, 'open', ?)").bind(JSON.stringify({ must: ["has sold property"], nice: [], questions: ["When can you start?"] }), Date.now()).run();
+    const page = await h.fetch("GET", "/apply/sales-agent");
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("Applications are closed");
+    const sent = await h.fetch("POST", "/apply/sales-agent", "name=Alex+Sample&contact=alex%40example.com&q0=Next+month&consent=yes&adult=yes");
+    expect(sent.status).toBe(503);
+    expect((await h.DB.prepare("SELECT COUNT(*) AS n FROM hr_apps").first()).n).toBe(0);
+    expect(await (await h.fetch("GET", "/apply/sales-agent/delete")).text()).toContain("Delete my application");
+    // switched on again, /hire answers as before
+    await h.say("/job on hiring");
+    calls.length = 0;
+    await h.say("/hire");
+    expect(h.sends().map((c) => JSON.parse(c.body).text as string)).not.toContain(HIRING_OFF);
+    expect(await (await h.fetch("GET", "/apply/sales-agent")).text()).not.toContain("Applications are closed");
   });
 
   it("/cloudjobs answers in the cloud even with the laptop on", async () => {

@@ -89,12 +89,17 @@ const JOB_ALIAS: Record<string, JobName> = {
 export const jobOf = (word: string): JobName | null => JOB_ALIAS[(word ?? "").trim().toLowerCase()] ?? null;
 const jobKey = (j: JobName) => `job_off:${j}`;
 
+/** Jobs that are off until he switches them on (30 Dec: no hiring for now). */
+export const OFF_BY_DEFAULT: ReadonlySet<JobName> = new Set<JobName>(["hiring"]);
+
+/** Stored "1" is off and "0" is on; with nothing stored the job's default holds. */
 export async function jobOn(DB: D1Database, j: JobName): Promise<boolean> {
-  return (await get(DB, jobKey(j))) !== "1";
+  const v = await get(DB, jobKey(j));
+  return v === null ? !OFF_BY_DEFAULT.has(j) : v !== "1";
 }
 export async function setJob(DB: D1Database, j: JobName, on: boolean) {
-  if (on) await del(DB, jobKey(j));
-  else await put(DB, jobKey(j), "1");
+  if (on && !OFF_BY_DEFAULT.has(j)) await del(DB, jobKey(j));
+  else await put(DB, jobKey(j), on ? "0" : "1");
 }
 export async function jobsOff(DB: D1Database): Promise<JobName[]> {
   const out: JobName[] = [];

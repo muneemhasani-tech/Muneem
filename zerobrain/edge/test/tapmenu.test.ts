@@ -123,6 +123,17 @@ describe("the tap menu", () => {
   });
 });
 
+describe("switched-off jobs stay out of reach (hiring, 30 Dec)", () => {
+  it("the old Hiring menu, typed words and hints never open a parked job (an old job button gets /hire's plain answer)", () => {
+    expect(tapScreen("a:hiring")).toEqual(homeScreen()); // the old 9-area keyboard's Hiring button
+    expect(tapShortcut("hiring")).toBeNull();
+    expect(tapShortcut("applicants")).toBeNull();
+    expect(tapShortcut("new applicants")).toBeNull();
+    expect(tapShortcut("loan")).toBe("j:emi"); // the others still work
+    for (const t of ["hire a sales agent", "any new applicants?", "read this cv"]) expect(didYouMean(t).filter((id) => PARKED.has(id)), t).toEqual([]);
+  });
+});
+
 describe("taps through the whole Worker", () => {
   afterEach(() => vi.unstubAllGlobals());
   it("edits the tapped message in place, asks with buttons, runs the job, and keeps a typed value", async () => {

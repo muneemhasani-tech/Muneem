@@ -65,6 +65,8 @@ export interface HireDeps {
   salt: string;
   /** Local hour of the morning digest. */
   digestHour: number;
+  /** Whether hiring is switched on (/job on hiring). Off, the apply pages take nothing. Left out: on. */
+  open?(): Promise<boolean>;
 }
 /** A reply and its buttons. `private` keeps applicant details out of the shared memory log. */
 export type HireOut = { text: string; markup?: Markup; private?: boolean };
@@ -628,6 +630,11 @@ async function decide(d: HireDeps, what: Decision, id: number | null, via: "tap"
 
 // ---------- the commands ----------
 
+/** The answer to /hire while hiring is switched off (the owner's choice of 30 Dec). */
+export const HIRING_OFF = "Hiring is switched off, so there are no roles, applicants or apply pages right now.";
+/** What /hire still does while hiring is off: delete what is kept, and close a role. */
+export const hireAllowedWhileOff = (arg: string) => /^(delete|forget|close)\b/i.test((arg ?? "").trim());
+
 export const HIRE_HELP =
   "Hiring (laptop on or off):\n/hire new <title>: open a role, then send its scorecard; you get a public apply link to post\n/hire roles: open roles, counts and links\n/hire digest: applicants waiting for your decision (also every morning)\n/hire close <role>, /hire export <role> (CSV), /hire full <n>, /hire delete <n>\nEvery shortlist, no and call is your tap; replies to applicants are drafts you send yourself.";
 
@@ -1020,6 +1027,10 @@ export async function onApply(req: Request, d: HireDeps, url: URL): Promise<Resp
   const m = url.pathname.match(/^\/apply\/([a-z0-9-]{1,40})(\/delete)?\/?$/);
   if (!m) return page("Not found", "<p>There is no such page.</p>", 404);
   if (req.method !== "GET" && req.method !== "POST") return new Response("method not allowed", { status: 405, headers: { allow: "GET, POST" } });
+  // hiring switched off: no form and nothing stored (an unreadable switch counts as off); deleting still works
+  if (!m[2] && d.open && !(await d.open().catch(() => false))) {
+    return page("Applications closed", "<h1>Applications are closed</h1><p>We are not taking applications right now. Thank you for your interest.</p>", req.method === "POST" ? 503 : 200);
+  }
   const r = await DB.prepare("SELECT * FROM hr_roles WHERE slug = ?").bind(m[1]).first();
   const role = r ? roleOf(r) : null;
   if (m[2]) return onDelete(req, d, m[1], role);

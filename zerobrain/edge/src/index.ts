@@ -18,6 +18,7 @@ import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } 
 import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
 import { ALBUM_MAX, DRAFT_TTL_MS, allMask, mediaMessage, picked, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft, type WizResult } from "./postwiz";
 import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./voice";
+import { DIDNT_CATCH, hearVoice, speechMode, type Heard } from "./speech";
 import { mktgCommand, splitTrigger, type Tool } from "./mktg";
 import { parseLearnCommand } from "./learn";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
@@ -153,7 +154,7 @@ import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } fro
 import { PROPERTY_HELP, costCommand, docsCommand, emiCommand, feeCommand, listingCommand, rateCommand, unitsCommand, yieldCommand, type PropDeps } from "./property";
 import { VIDEO_HELP, editCommand, onVideoDone, onVideoNext, videoKeyOk } from "./video";
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS, SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
-import { HIRE_HELP, HireDeps, hireCommand, hireTick, morningDigest, onApply, rememberBase } from "./hiring";
+import { HIRE_HELP, HIRING_OFF, HireDeps, hireAllowedWhileOff, hireCommand, hireTick, morningDigest, onApply, rememberBase, retentionSweep } from "./hiring";
 import { IgDeps, hasRule, igCommand, igTick, rewriteIgEdit, triggerWord } from "./instagram";
 import { waReceive, waVerify } from "./whatsapp";
 import { kvMedia } from "./kvmedia";
@@ -234,6 +235,8 @@ export interface Env {
   /** Secret: the private iCal address of the owner's calendar (read-only). */
   CALENDAR_ICS_URL?: string;
   WHISPER_MODEL?: string;
+  /** "bn" or "en" fixes the voice-note language; unset (auto): Bangla or English only, see speech.ts */
+  WHISPER_LANGUAGE?: string;
   /** The stronger "teacher" model for nightly learning (OpenAI-compatible). Defaults to the chat model. */
   TEACHER_BASE_URL?: string;
   TEACHER_MODEL?: string;
@@ -697,7 +700,8 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
       return reply(inc.text, statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)));
     case "help": {
       // /start and /help also switch the tap menu on
-      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}\n\n${HIRE_HELP}${SOCIAL_HELP}\n\n${SPATIAL_HELP}\n\n${PROPERTY_HELP}\n\n${VIDEO_HELP}`;
+      const hire = (await jobOn(env.DB, "hiring").catch(() => false)) ? `\n\n${HIRE_HELP}` : ""; // hiring is off by default
+      const text = `${HELP_TEXT}${CLOUD_HELP}\n\n${LEARN_HELP}${hire}${SOCIAL_HELP}\n\n${SPATIAL_HELP}\n\n${PROPERTY_HELP}\n\n${VIDEO_HELP}`;
       const ok = await tgSend(env, text, MENU_KEYBOARD);
       if (ok) await logCloudReply(env, updateId, inc.text, text);
       return ok;
@@ -794,14 +798,10 @@ async function tgFile(env: Env, f: FileRef, max: number): Promise<Uint8Array> {
   return bytes;
 }
 
-/** Voice note -> text with Workers AI Whisper. */
-async function transcribe(env: Env, bytes: Uint8Array): Promise<string> {
-  const out: any = await withTimeout(
-    env.AI!.run((env.WHISPER_MODEL || "@cf/openai/whisper-large-v3-turbo") as any, { audio: toBase64(bytes) } as any) as Promise<unknown>,
-    20_000,
-  );
-  const t = typeof out?.text === "string" ? out.text : "";
-  return t.replace(/\s+/g, " ").trim();
+/** Voice note -> text with Workers AI Whisper: Bangla or English only (speech.ts). */
+async function transcribe(env: Env, bytes: Uint8Array): Promise<Heard> {
+  const model = (env.WHISPER_MODEL || "@cf/openai/whisper-large-v3-turbo") as any;
+  return hearVoice((input) => withTimeout(env.AI!.run(model, input as any) as Promise<unknown>, 20_000), toBase64(bytes), speechMode(env.WHISPER_LANGUAGE));
 }
 
 /** Type out a voice note, then treat it exactly like a typed message (laptop first, the cloud when it is off).
@@ -814,8 +814,15 @@ async function enrichSpeech(env: Env, updateId: number, body: any) {
     // a recording with the caption "notes" while the laptop is on: the laptop makes the meeting notes from the
     // recording itself (its own whisper), so it gets the file as it came, not a transcript
     if (wantsNotes(body) && (await isOnline(env))) throw new Error("notes: the laptop takes the recording");
-    const text = await transcribe(env, await tgFile(env, f, MAX_VOICE_BYTES));
-    if (!text) throw new Error("nothing heard");
+    const heard = await transcribe(env, await tgFile(env, f, MAX_VOICE_BYTES));
+    if (!heard.ok) {
+      // another language, nonsense or nothing: never acted on, not passed on; he says it again or types it
+      console.log("voice note not taken:", heard.why, heard.detail);
+      if (await tgSend(env, DIDNT_CATCH)) await logCloudReply(env, updateId, "(a voice note)", DIDNT_CATCH);
+      await env.DB.prepare("UPDATE updates SET state = 'edge_done' WHERE update_id = ? AND state = 'enriching'").bind(updateId).run();
+      return;
+    }
+    const text = heard.text;
     // a recording with the caption "notes" while the laptop is off: meeting notes made here
     if (wantsNotes(body) && !(await isOnline(env))) {
       let notes: string | null = null;
@@ -1456,6 +1463,8 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
     case "job":
       return { text: await jobCommand(govDeps(env), cmd.arg) };
     case "hire":
+      // hiring is switched off (30 Dec): no roles, no applicants; deleting what is kept still works
+      if (!(await jobOn(env.DB, "hiring").catch(() => false)) && !hireAllowedWhileOff(cmd.arg)) return { text: HIRING_OFF, markup: kb([[cmdBtn("Turn hiring on", "/job on hiring")]]) };
       return hireCommand(hireDeps(env), cmd.arg, inc);
     case "ig":
       return igCommand(igDeps(env), cmd.arg, inc.edited);
@@ -1983,7 +1992,12 @@ async function fireReminders(env: Env) {
     if (!claim) continue;
     const late = now() - r.due > 10 * 60_000 ? ` (due ${fmtWhen(r.due, now(), tzOff(env))})` : "";
     if (isJob(r.text)) {
-      // a repeating cloud job (/every): the cron does the work; the answer arrives when the job is done
+      // a repeating cloud job (/every): the cron does the work; the answer arrives when the job is done.
+      // With cloud work jobs switched off (/job off work) this run is skipped; the next repeat is still kept.
+      if (!(await jobOn(env.DB, "work"))) {
+        console.log("repeating job skipped: work is off", r.id);
+        continue;
+      }
       const ask = jobAsk(r.text);
       const w = await startWork(workDeps(env), ask, kindOf(ask, false), 0);
       await tgSend(env, `🛠 Your repeating job #${r.id} started${late}: "${ask}"\n${w.text}`, w.markup);
@@ -2050,6 +2064,9 @@ function hireDeps(env: Env): HireDeps {
 async function hiringJob(env: Env) {
   try {
     if (await isPaused(env)) return;
+    // switched off (the default since 30 Dec): nothing is scored or sent, but decided applications are still
+    // deleted on their date, as the apply page promises
+    if (!(await jobOn(env.DB, "hiring"))) return void (await retentionSweep(hireDeps(env)));
     const d: HireDeps = { ...hireDeps(env), send: govSend(env, "digest", "hiring") };
     await hireTick(d);
     await morningDigest(d);
@@ -2371,7 +2388,8 @@ export default {
       });
     }
     // public apply pages for open roles: no key, but rate limited and size limited
-    if (url.pathname.startsWith("/apply/")) return onApply(req, hireDeps(env), url);
+    // while hiring is switched off (the default) the pages take no applications; deleting one still works
+    if (url.pathname.startsWith("/apply/")) return onApply(req, { ...hireDeps(env), open: () => jobOn(env.DB, "hiring") }, url);
     if (url.pathname.startsWith("/tour/") && req.method === "GET") return onTour(env.DB, url);
     if (url.pathname === "/video/next" && req.method === "POST") {
       if (!videoKeyOk(req, env.VIDEO_KEY)) return unauthorized();
@@ -2404,7 +2422,7 @@ export default {
     const gate = (job: JobName, run: (env: Env) => Promise<void>) => ctx.waitUntil((async () => ((await jobOn(e.DB, job)) ? run(e) : undefined))().catch((err) => console.log(job, "failed", String(err).slice(0, 200))));
     gate("learning", learnJob);
     ctx.waitUntil(workJob(e));
-    gate("hiring", hiringJob);
+    ctx.waitUntil(hiringJob(e)); // checks its own switch: off, it only deletes what is past its date
     ctx.waitUntil(socialJob(e));
     gate("rajuk", acqJob);
   },
