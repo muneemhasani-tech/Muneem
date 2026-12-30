@@ -2551,7 +2551,7 @@ export default {
       try {
         calls = await pollMode(e);
       } catch (err) {
-        console.log("poll mode unreadable, a small round", String(err).slice(0, 200));
+        console.log("poll mode failed, a small round", String(err).slice(0, 200));
       }
     }
     ctx.waitUntil(sweep(e, stopped));

@@ -486,6 +486,16 @@ describe.each(SCENARIOS)("cron budget on the free plan: $key", (sc) => {
     expect(facts.heldLeft).toBe(0); // the night's held messages all went out
   }, 60_000);
 
+  it("a daily job's minute has no Instagram, Facebook or WhatsApp round (scheduled() asks pollMode first)", async () => {
+    const { ticks } = await measure(sc);
+    const busy = ticks[1].r; // T
+    const polls = Object.entries(busy.byHost).filter(([k]) => /^socialJob > igTick @ graph\./.test(k));
+    if (sc.daily.length || sc.opts.held) expect(polls).toEqual([]);
+    else expect(polls.length).toBeGreaterThan(0);
+    // the minute after has a round again (small: the round skipped T, so T+1 is never skipped too)
+    expect(Object.keys(ticks[2].r.byHost).some((k) => /^socialJob > igTick @ graph\./.test(k))).toBe(true);
+  }, 60_000);
+
   it(`every minute stays within ${BUDGET.d1} D1 queries and ${BUDGET.fetch} fetches`, async () => {
     const { ticks } = await measure(sc);
     for (const { label, r } of ticks) {
