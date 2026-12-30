@@ -1,6 +1,7 @@
 //! The laptop's calls to the cloud Worker for the daily manager (all with the laptop's x-edge-key header, never
 //! a key in the address). Contracts (the Worker side is built on the safety, manager and Lead Desk branches):
 //! - POST <worker>/edge/ctl {"op":"stop"|"resume","at":<ms>}: /stop and /resume on the laptop pause the cloud too.
+//! - GET  <worker>/edge/ctl -> {"stopped":bool,"at":<ms>}: the cloud's own stop, checked once at start-up.
 //! - POST <worker>/edge/manager/runs {"rows":[{day, job, where, started, ended, ok, checks_passed, checks_total,
 //!   failed_check, calls}]} (≤ 50 rows, counts and slugs only; an upsert, so sending a row again is harmless).
 //! - POST <worker>/edge/manager/health {"mem_avail_mb":N}
@@ -96,6 +97,13 @@ impl Cloud {
         self.post(CTL_PATH, &serde_json::json!({ "op": if paused { "stop" } else { "resume" }, "at": at_ms })).await.map(|_| ())
     }
 
+    /// The cloud's own /stop state: (stopped, when it was set, ms). Read once at start-up (the heartbeat brings it after).
+    pub async fn pause_state(&self) -> Result<(bool, i64)> {
+        let v = self.get(CTL_PATH).await?;
+        let stopped = v["stopped"].as_bool().ok_or_else(|| anyhow!("cloud {CTL_PATH}: no stopped field"))?;
+        Ok((stopped, v["at"].as_i64().unwrap_or(0)))
+    }
+
     /// Runs rows in the manager's shape (≤ 50 a call).
     pub async fn push_runs(&self, rows: &[Value]) -> Result<()> {
         for chunk in rows.chunks(50) {
@@ -183,17 +191,52 @@ pub async fn flush_pause(cloud: &Cloud, data_dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// Retry every 30 s (or at once when woken) until the cloud has heard the latest /stop or /resume.
-pub async fn pause_loop(cloud: Cloud, data_dir: PathBuf, wake: std::sync::Arc<tokio::sync::Notify>) {
-    loop {
-        if pending_pause(&data_dir).is_some() {
-            if let Err(e) = flush_pause(&cloud, &data_dir).await {
-                eprintln!("{e} (will retry in 30 s)");
-            }
+/// Tries in a row the cloud may miss at one /stop or /resume before he hears about it (about a minute).
+pub const TELL_AFTER_FAILS: u32 = 3;
+
+/// The one line he gets when the cloud stays out of reach (no error details: they go to the log).
+pub fn unreachable_line(paused: bool) -> &'static str {
+    if paused {
+        "I'm stopped on the laptop, but I can't reach the cloud to stop it too, so approved posts may still go out there. I'll keep trying."
+    } else {
+        "I'm running again on the laptop, but I can't reach the cloud to start it too. I'll keep trying."
+    }
+}
+
+/// Counts failed tries at the latest wish, so he is told once, not every 30 s.
+#[derive(Debug, Default)]
+pub struct PauseRetry {
+    wish: Option<(bool, i64)>,
+    fails: u32,
+    told: bool,
+}
+
+impl PauseRetry {
+    /// One try at telling the cloud the latest /stop or /resume. Returns the line for him when the cloud has missed
+    /// TELL_AFTER_FAILS tries in a row at this wish (once per wish; a success or a newer wish starts again).
+    pub async fn step(&mut self, cloud: &Cloud, data_dir: &Path) -> Option<String> {
+        let Some(wish) = pending_full(data_dir) else {
+            *self = PauseRetry::default();
+            return None;
+        };
+        if self.wish != Some(wish) {
+            *self = PauseRetry { wish: Some(wish), fails: 0, told: false };
         }
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(30)) => {}
-            _ = wake.notified() => {}
+        match flush_pause(cloud, data_dir).await {
+            Ok(_) => {
+                *self = PauseRetry::default();
+                None
+            }
+            Err(e) => {
+                eprintln!("{e} (will retry in 30 s)");
+                self.fails += 1;
+                if self.fails >= TELL_AFTER_FAILS && !self.told {
+                    self.told = true;
+                    Some(unreachable_line(wish.0).to_string())
+                } else {
+                    None
+                }
+            }
         }
     }
 }

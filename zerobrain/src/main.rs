@@ -137,6 +137,9 @@ async fn main() -> Result<()> {
     if cfg.headless {
         eprintln!("swarm: {} (up to {} sub-agents at once); recall on demand: {}", cfg.swarm.label(), cfg.swarm_max_agents, cfg.recall_on_demand);
     }
+    // a /stop (or /resume) he sent while the laptop was off holds before any reminder or skill can run
+    daemon.load_stop();
+    daemon.check_cloud_stop_at_boot().await;
     daemon.boot().await?;
     eprintln!("zerobrain up: memory={} headless={}", cfg.memory_path.display(), cfg.headless);
 
@@ -217,7 +220,7 @@ async fn main() -> Result<()> {
     // /stop and /resume reach the cloud too: the latest wish is retried every 30 s until the Worker hears it
     // (CLOUD_PAUSE=off turns this off).
     if let (Some(e), true) = (&cfg.edge, cfg.manager.cloud_pause) {
-        tokio::spawn(zerobrain::cloud::pause_loop(zerobrain::cloud::Cloud::new(&e.url, &e.key), cfg.data_dir.clone(), daemon.cloud_wake.clone()));
+        tokio::spawn(daemon.clone().cloud_pause_loop(zerobrain::cloud::Cloud::new(&e.url, &e.key)));
     }
     // Claude Code teaches the bot every evening (and when he taps 🎓 Claude teach); see src/teach.rs.
     if let Some(t) = zerobrain::teach::Teacher::from_config(http.clone(), cfg.clone(), daemon.store.clone(), daemon.ledger.clone()) {
@@ -249,6 +252,10 @@ async fn main() -> Result<()> {
                         // a /stop (or /resume) made in the cloud while it is newer than ours holds here too
                         if let Some((stopped, at)) = stop {
                             d.honour_cloud_stop(stopped, at).await;
+                        }
+                        // the Worker answered: a /stop or /resume it hasn't heard yet is tried again now
+                        if zerobrain::cloud::pending_pause(&d.cfg.data_dir).is_some() {
+                            d.cloud_wake.notify_one();
                         }
                         let mut last = after;
                         // when shared-memory sync is working it brings the cloud's turns itself: logging them here too would double them

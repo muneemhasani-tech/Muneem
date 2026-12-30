@@ -158,6 +158,92 @@ async fn cloud_pause_off_sends_nothing() {
     assert!(w.hits("/edge/ctl").is_empty() && e.daemon.agent.is_stopped());
 }
 
+#[tokio::test]
+async fn a_cloud_that_stays_out_of_reach_is_told_once_and_the_retry_clears_it() {
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let u = up.clone();
+    let w = worker(move |p, _| if p.starts_with("/edge/ctl") && !u.load(std::sync::atomic::Ordering::SeqCst) { (500, "{\"ok\":false}".into()) } else { (200, "{\"ok\":true}".into()) }).await;
+    let mem = tempfile::tempdir().unwrap();
+    let e = env_full(|_| {}, &[("EDGE_URL", &w.url), ("EDGE_KEY", KEY), ("ZB_MEMINFO", &meminfo(mem.path()))], Scripted::new(vec![], "hi"));
+    e.daemon.handle_text("/stop").await;
+    until(|| !w.hits("/edge/ctl").is_empty()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(e.daemon.agent.is_stopped(), "the laptop's own stop holds");
+    let cloud = zerobrain::cloud::Cloud::new(&w.url, KEY);
+    let mut retry = zerobrain::cloud::PauseRetry::default();
+    let n = e.said().len();
+    for _ in 0..zerobrain::cloud::TELL_AFTER_FAILS + 3 {
+        e.daemon.retry_cloud_pause(&cloud, &mut retry).await;
+    }
+    let told: Vec<String> = e.said()[n..].to_vec();
+    assert_eq!(told.len(), 1, "one line, not one every 30 s: {told:?}");
+    assert_eq!(told[0], zerobrain::cloud::unreachable_line(true));
+    assert!(!told[0].contains(KEY) && !told[0].contains(&w.url), "no key or address in his message");
+    assert_eq!(zerobrain::cloud::pending_pause(&e.daemon.cfg.data_dir), Some(true), "still kept for the next try");
+    // the cloud answers again: the next try clears the wish and says nothing more
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    e.daemon.retry_cloud_pause(&cloud, &mut retry).await;
+    assert!(zerobrain::cloud::pending_pause(&e.daemon.cfg.data_dir).is_none());
+    assert_eq!(e.said().len(), n + 1);
+    let last: serde_json::Value = serde_json::from_str(&w.hits("/edge/ctl").last().unwrap().body).unwrap();
+    assert_eq!(last["op"], "stop");
+    // nothing pending: a try sends nothing at all
+    let before = w.hits("/edge/ctl").len();
+    e.daemon.retry_cloud_pause(&cloud, &mut retry).await;
+    assert_eq!(w.hits("/edge/ctl").len(), before);
+    // a new wish (/resume) that can't get through is told once more, in its own words
+    up.store(false, std::sync::atomic::Ordering::SeqCst);
+    e.daemon.handle_text("/resume").await;
+    assert!(!e.daemon.agent.is_stopped());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let m = e.said().len();
+    for _ in 0..zerobrain::cloud::TELL_AFTER_FAILS {
+        e.daemon.retry_cloud_pause(&cloud, &mut retry).await;
+    }
+    assert_eq!(e.said()[m..].to_vec(), vec![zerobrain::cloud::unreachable_line(false).to_string()]);
+    assert_eq!(zerobrain::cloud::pending_pause(&e.daemon.cfg.data_dir), Some(false));
+}
+
+#[tokio::test]
+async fn a_stop_sent_while_the_laptop_was_off_holds_from_the_heartbeat_and_at_start_up() {
+    let at = Utc::now().timestamp_millis();
+    let w = worker(move |p, _| {
+        if p.starts_with("/edge/heartbeat") {
+            (200, format!("{{\"ok\":true,\"log\":[],\"teach\":false,\"stopped\":true,\"stop_at\":{at}}}"))
+        } else if p.starts_with("/edge/ctl") {
+            (200, format!("{{\"ok\":true,\"stopped\":true,\"at\":{at},\"by\":\"telegram\",\"jobs_off\":[]}}"))
+        } else {
+            (200, "{\"ok\":true}".into())
+        }
+    })
+    .await;
+    // the heartbeat's answer, read by the laptop's own Telegram client, stops the laptop
+    let e = env_full(|_| {}, &[("EDGE_URL", &w.url), ("EDGE_KEY", KEY)], Scripted::new(vec![], "hi"));
+    let tg = zerobrain::telegram::Telegram::with_edge(reqwest::Client::new(), "1234567890:TOKEN-SECRET", 42, Some((&w.url, KEY))).unwrap();
+    let (_, _, stop) = tg.heartbeat(0).await.unwrap();
+    assert_eq!(stop, Some((true, at)));
+    let hb = w.hits("/edge/heartbeat");
+    assert_eq!((hb[0].method.as_str(), hb[0].key.as_str()), ("POST", KEY));
+    let (stopped, when) = stop.unwrap();
+    let n = e.said().len();
+    e.daemon.honour_cloud_stop(stopped, when).await;
+    assert!(e.daemon.agent.is_stopped() && e.daemon.cfg.data_dir.join("stopped").exists(), "stopped, and it holds across a restart");
+    assert_eq!(e.said().len(), n, "quietly: the cloud already answered his /stop");
+    assert!(w.hits("/edge/ctl").is_empty(), "nothing is sent back for the cloud's own stop");
+    // at start-up the laptop asks the cloud once, before any reminder can run
+    let f = env_full(|_| {}, &[("EDGE_URL", &w.url), ("EDGE_KEY", KEY)], Scripted::new(vec![], "hi"));
+    f.daemon.check_cloud_stop_at_boot().await;
+    assert!(f.daemon.agent.is_stopped());
+    let c = w.hits("/edge/ctl");
+    assert_eq!((c[0].method.as_str(), c[0].key.as_str()), ("GET", KEY));
+    // a cloud that can't be reached at start-up changes nothing (fail-open) and does not hang
+    let dead = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()) };
+    let g = env_full(|_| {}, &[("EDGE_URL", &dead), ("EDGE_KEY", KEY)], Scripted::new(vec![], "hi"));
+    let t0 = std::time::Instant::now();
+    g.daemon.check_cloud_stop_at_boot().await;
+    assert!(!g.daemon.agent.is_stopped() && t0.elapsed() < std::time::Duration::from_secs(6));
+}
+
 // ================= written posts never redo a cloud-drafted day =================
 
 #[tokio::test]
