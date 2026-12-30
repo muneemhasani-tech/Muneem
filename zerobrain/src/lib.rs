@@ -15,6 +15,7 @@ pub mod llm;
 pub mod meetings;
 pub mod menu;
 pub mod opencode;
+pub mod handoff;
 pub mod memory;
 pub mod notify;
 pub mod outbox;

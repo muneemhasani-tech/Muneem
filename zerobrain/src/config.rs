@@ -78,6 +78,9 @@ pub struct Config {
     pub opencode_brains: Vec<crate::opencode::Brain>,
     /// Folders of public code (OPENCODE_PUBLIC_DIRS, comma-separated): the only jobs Gemini's free tier may see.
     pub opencode_public_dirs: Vec<PathBuf>,
+    /// ZeroBrain's own code folders (CLAUDE_ONLY_DIRS, comma-separated): with CODE_ENGINE=claude-for-self, only jobs
+    /// in these folders may use Claude Code.
+    pub claude_only_dirs: Vec<PathBuf>,
     /// Most model steps one OpenCode run may take (OPENCODE_MAX_STEPS, default 60).
     pub opencode_max_steps: u32,
     /// Python with NVIDIA's Kumo package (KUMO_PYTHON, e.g. ~/kumo-test/venv/bin/python): /fairprice and /sold are off without it.
@@ -352,6 +355,7 @@ impl Config {
             runner_reap_bin: Some(opt("RUNNER_REAP_BIN", "")).filter(|s| !s.trim().is_empty()),
             opencode_brains: crate::opencode::brains(v),
             opencode_public_dirs: opt("OPENCODE_PUBLIC_DIRS", "").split(',').map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+            claude_only_dirs: opt("CLAUDE_ONLY_DIRS", "").split(',').map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
             opencode_max_steps: num("OPENCODE_MAX_STEPS", "60")?.clamp(5, 400) as u32,
             kumo_python: Some(opt("KUMO_PYTHON", "")).filter(|s| !s.trim().is_empty()),
             kumo_script: PathBuf::from(opt("KUMO_SCRIPT", "edge/sandbox/kumo/fair_price.py")),
