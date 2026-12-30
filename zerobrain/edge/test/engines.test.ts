@@ -29,7 +29,11 @@ import {
   type Kind,
   type Msg,
 } from "../src/engines";
-import { jobClass, loadWork, parseCheck, parsePlan, privateJobText, startWork, stopWork, workListText, workTick, type WorkDeps } from "../src/work";
+import { jobClass, loadWork, parseCheck, parsePlan, startWork, stopWork, workListText, workTick, type WorkDeps } from "../src/work";
+import { JOB_PREFIX, jobAsk, leadsText } from "../src/cloud247";
+import { isRestricted } from "../src/privacy";
+/** The free engines a cloud job may use (engines.ts). */
+const FREE = new Set(["gemini-flash", "gemini-flash-lite", "glm-flash", "workers-ai-llama", "gemma"]);
 import { parseCloudCommand } from "../src/extras";
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS } from "../src/spatial";
 
@@ -426,20 +430,30 @@ describe("cloud jobs (section 6)", () => {
     expect(h.sent).toHaveLength(1); // nothing more
   });
 
-  it("a plan that reads the leads never goes on to a free engine, even when the ask doesn't say leads", async () => {
-    const h = harness(({ phase }) => (phase === "plan" ? '{"steps":[{"do":"read this week\'s Instagram activity","read":"leads"},{"do":"write the summary"}]}' : "A summary"));
-    h.d.read.leads = async () => (h.reads.push("leads"), "@buyer_one (instagram, keyword price): how much is the Uttara flat?");
-    await startWork(h.d, "summarise this week's Instagram activity", "plan", 0);
-    await tick(h); // plan: it reads leads, so the job goes back to the laptop's private engine
-    expect(h.reads).toEqual([]); // the leads were never read
-    expect(h.calls.map((c) => c.phase)).toEqual(["plan"]);
-    expect((await loadWork(DB, 1))!).toMatchObject({ state: "done", note: "needs the private engine" });
-    expect(h.sent.map((m) => m.text)).toEqual([privateJobText(1, "lead", null)]);
-    await tick(h, 2);
-    expect(h.calls.map((c) => c.phase)).toEqual(["plan"]); // nothing more
-    expect(jobClass({ ask: "plan the week", steps: [{ do: "x", read: "notes" }] })).toBe("general");
-    expect(jobClass({ ask: "plan the week", steps: [{ do: "x", read: "leads" }] })).toBe("lead");
-    expect(jobClass({ ask: "call back my buyers", steps: [] })).toBe("buyer");
+  it("a repeating leads job (/every) runs on the free engines, with phone numbers hidden (owner, 31 Dec)", async () => {
+    const users: string[] = [];
+    const classes: unknown[] = [];
+    const h = harness(({ phase, user }) => {
+      users.push(user);
+      if (phase === "plan") return '{"steps":[{"do":"read last week\'s leads","read":"leads"},{"do":"write the summary"}]}';
+      if (phase === "check") return "PASS";
+      return user.includes("final answer") ? "2 price asks this week; reply to buyer_one first." : "Read: 1 lead";
+    });
+    const ask = h.d.ask;
+    h.d.ask = (m, o) => (classes.push(o.dataClass), ask(m, o));
+    h.d.read.leads = async () => (h.reads.push("leads"), leadsText([{ username: "buyer_one", keyword: "price", comment: "call me on 01700-000000 about the Uttara flat", channel: "instagram", status: "new", at: T } as any]));
+    expect(jobClass({ ask: "summarise last week's new leads" })).toBe("general");
+    expect(jobClass({ ask: "call back my buyers" })).toBe("buyer"); // buyers, sellers, customers, applicants: still private
+    await startWork(h.d, jobAsk(JOB_PREFIX + "summarise last week's new leads"), "plan", 0);
+    await tick(h, 6);
+    expect(h.reads).toEqual(["leads"]);
+    expect(h.sent.at(-1)!.text).toBe("☁️ Job #1 done:\n2 price asks this week; reply to buyer_one first.");
+    expect(h.calls.every((c) => FREE.has(c.engine))).toBe(true);
+    expect(classes.every((c) => !isRestricted(c as any))).toBe(true);
+    const sawLeads = users.filter((u) => u.includes("buyer_one"));
+    expect(sawLeads.length).toBeGreaterThan(0);
+    for (const u of users) expect(u).not.toContain("01700-000000");
+    expect(sawLeads.join("\n")).toContain("[number]");
   });
 
   it("a single step for an unusable plan; kinds outside plan/write/code/long are not checked", async () => {

@@ -259,12 +259,12 @@ async function privateJob(d: WorkDeps, j: Job, cls: DataClass) {
   await d.send(privateJobText(j.id, cls, notice));
 }
 
-/** What a job's model calls may see: the ask's own class, or "lead" once its plan reads the leads (usernames and
- *  comments of other people), because what a step read is carried into every later call. */
-export function jobClass(j: Pick<Job, "ask" | "steps">): DataClass {
+/** The class a job's model calls carry. Lead data runs on the free engines (the owner's decision, 31 Dec: "keep
+ *  lead data on free models"); phone numbers stay hidden (leadsText, and the filter in askEngines). Asks about
+ *  buyers, sellers, customers or applicants still never go to a free engine. */
+export function jobClass(j: Pick<Job, "ask">): DataClass {
   const cls = dataClassOfAsk(j.ask);
-  if (isRestricted(cls)) return cls;
-  return (j.steps ?? []).some((s) => s.read === "leads") ? "lead" : cls;
+  return cls === "lead" ? "general" : cls;
 }
 
 async function stepJob(d: WorkDeps, j: Job) {
@@ -300,9 +300,6 @@ async function planPhase(d: WorkDeps, j: Job) {
   const a = await d.ask([{ role: "system", content: sys }, { role: "user", content: j.ask }], { kind: "plan", dataClass: jobClass(j) });
   if (isHoldReply(a.text)) return holdJob(d, j);
   j.steps = parsePlan(a.text, j.ask);
-  // a plan that reads the leads never goes on to a free engine
-  const cls = jobClass(j);
-  if (isRestricted(cls)) return privateJob(d, j, cls);
   j.phase = "step";
   j.step_i = 0;
   j.tries = 0;
