@@ -19,6 +19,9 @@
 // - Raw links: never on Instagram or TikTok ("link in bio"); required on written posts (mrarealestatebd.com).
 // - Hooks: a written hook is 8 words or fewer in ALL CAPS; a spoken hook is 12 words or fewer, not in caps.
 // - Scripts keep the lead CTA out of the spoken words (HUMPS stage S), so "CTA at the end" is not checked on them.
+// - Leasing: the caption rulebook and voice.ts allow "luxury residential rentals and full building leases". The owner
+//   settled it on 30 Dec 2026: commercial leasing only, no residential rentals of any kind. This module follows him;
+//   voice.ts still carries the old line until the captions branch switches to rulesFor().
 
 import { guardPrices } from "./figures";
 
@@ -48,7 +51,7 @@ export const RULES: Record<RuleId, { name: string; serious: boolean }> = {
   rates_line: { name: "A tax, fee or rate carries the line \"Rates can change. Verify before you pay.\"", serious: true },
   invented_price: { name: "No price that is not in your text", serious: true },
   invented_rate: { name: "No rate or percent that is not in your text", serious: true },
-  rentals: { name: "Only luxury rentals or full building leases", serious: true },
+  rentals: { name: "No residential rentals: MRA leases commercial space only", serious: true },
   raw_url: { name: "No raw link on Instagram or TikTok (say \"link in bio\")", serious: false },
   keyword_here: { name: "No comment-a-word call to action here", serious: false },
   cta_end: { name: "Ends with a call to action", serious: false },
@@ -111,9 +114,12 @@ const TAX_WORDS = /\b(tax|taxes|stamp duty|duty|registration fee|registration|mu
 const NEG_DEV = /\b(scam\w*|cheat\w*|fraud\w*|liars?|lie|lies|lying|greedy|rip\w*|hidden|hide|hides|tricks?|tricked|overcharg\w*|inflat\w*|mark ?ups?|crooks?|dishonest|shady|traps?|loot\w*|con)\b/i;
 const DEV = /\b(developers?|builders?|real estate compan(y|ies)|housing compan(y|ies))\b/i;
 const PROMISE = /\b(guarantee\w*|assured (returns?|profits?)|risk[- ]free|safe investment|sure profit|(will|always|going to|set to) (double|triple|rise|go up|increase|grow|appreciate|skyrocket)|prices? (will|are going to|are set to) \w+|can'?t lose)\b/i;
-// an offer to rent, not a word about rent ("rental income" on a flat he sells is fine)
-const RENTAL = /\b(for rent|to[- ]let|for lease|rentals? available|we rent|renting out|rent out|tenants? wanted)\b/i;
-const RENTAL_OK = /\b(luxury|full building|building lease|whole building)\b/i;
+// Leasing (owner, 30 Dec 2026): commercial leasing only, no residential rentals of any kind (luxury included).
+// An offer to rent or lease breaks the rule unless the sentence is about commercial space and names no home.
+// A word about rent is not an offer: "rental income" or "rental yield" on a flat he sells is fine.
+const RENTAL = /\b(for rent|to[- ]let|for lease|on lease|we rent|we lease|renting out|rent out|lease out|leasing|tenants? wanted|sublet|(building|full|whole|long[- ]term|short[- ]term) lease|rentals?(?!\s+(income|yield|value|rate|return|returns|market|prices?)\b))\b/i;
+const COMMERCIAL = /\b(commercial|office|offices|shop|shops|showroom|retail|warehouse|factory|godown|restaurant|clinic|business space|corporate)\b/i;
+const RESIDENTIAL = /\b(flats?|apartments?|homes?|house|houses|duplex|residen\w*|family|families|bachelors?|luxury|furnished|bedrooms?|\d\s*bed|penthouse|condo\w*)\b/i;
 const EMOJI = /\p{Extended_Pictographic}/u;
 
 /** Lower-case words joined by single spaces and padded, so " w" is a word-start test (posts.rs norm). */
@@ -197,8 +203,8 @@ export function check(text: string, o: CheckOpts = {}): Broken[] {
   if (badPrice.length) add("invented_price", `It has a price that is not in your text: "${badPrice[0].slice(0, 90)}". Use only your figures, or none.`);
   const badRate = inventedRates(t, src);
   if (badRate.length) add("invented_rate", `It has a rate that is not in your text: ${badRate.map((r) => `${r}%`).join(", ")}. Take it out.`);
-  const rent = sentencesOf(t).find((s) => RENTAL.test(s) && !RENTAL_OK.test(s));
-  if (rent) add("rentals", "It offers general rentals. MRA only does luxury rentals and full building leases.");
+  const rent = sentencesOf(t).find((s) => RENTAL.test(s) && (RESIDENTIAL.test(s) || !COMMERCIAL.test(s)));
+  if (rent) add("rentals", "It offers a home for rent. MRA leases commercial space only (offices, shops, commercial buildings), never homes.");
 
   if (kind === "hook") {
     const n = wordsOf(t).length;
@@ -250,7 +256,7 @@ export function rulesFor(o: { platform?: Platform; kind?: TextKind } = {}): stri
     "- Developers are described neutrally (\"read the installment sheet\"). No accusations.",
     "- No guaranteed returns, no price predictions, nothing about prices rising.",
     `- Use only the prices and rates in the owner's text. Never invent one. A tax, fee or rate needs the exact line "${DISCLAIMER}"; if unsure, leave the figure out.`,
-    "- MRA does not offer general rentals. Only luxury rentals and full building leases may be mentioned.",
+    "- MRA does not rent out homes of any kind (no residential or luxury rentals). Only commercial leasing (offices, shops, commercial buildings) may be offered.",
     "- No client names. A story is framed as \"Imagine...\".",
     "- A written (on-screen) hook is 8 words or fewer, in ALL CAPS. A spoken line is 12 words or fewer.",
   ];

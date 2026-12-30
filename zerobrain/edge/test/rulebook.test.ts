@@ -65,12 +65,12 @@ describe("rulebook: each hard rule", () => {
     expect(has(`Stamp duty is 2%. ${DISCLAIMER}`, "invented_rate", { source: "stamp duty 1.5%" })).toBe(true);
     expect(has(`Stamp duty is 1.5%. ${DISCLAIMER}`, "invented_rate", { source: "stamp duty 1.5%" })).toBe(false);
   });
-  it("only luxury rentals and full building leases", () => {
-    expect(has("Flats for rent in Mirpur.", "rentals")).toBe(true);
-    expect(has("Luxury rentals in Gulshan.", "rentals")).toBe(false);
-    expect(has("Full building lease in Banani.", "rentals")).toBe(false);
-    expect(has("Rental income on a Gulshan flat: what it earns a year.", "rentals")).toBe(false); // a word about rent, not an offer
-    expect(has("Flat to let in Uttara.", "rentals")).toBe(true);
+  it("no residential rentals of any kind; commercial leasing is fine", () => {
+    // breaks it: any home offered for rent or lease, luxury included
+    for (const t of ["Flats for rent in Mirpur.", "Luxury rentals in Gulshan.", "Flat to let in Uttara.", "A furnished 3 bed apartment on lease in Banani.", "We rent out family homes in Dhanmondi.", "Full building lease in Banani.", "Space for rent in Gulshan."]) expect(has(t, "rentals"), t).toBe(true);
+    // keeps it: commercial space, or rent talked about without an offer
+    for (const t of ["Office space for lease in Gulshan 2.", "Commercial building on lease in Banani.", "Shops for rent on the ground floor of a commercial building.", "Rental income on a Gulshan flat: what it earns a year.", "Check the rental yield before you buy a flat."]) expect(has(t, "rentals"), t).toBe(false);
+    expect(isSerious(check("Luxury rentals in Gulshan."))).toBe(true);
   });
   it("no raw link on Instagram or TikTok; fine on Facebook", () => {
     expect(has("Check your price at mrarealestatebd.com", "raw_url", { platform: "instagram", kind: "caption" })).toBe(true);
@@ -119,6 +119,6 @@ describe("rulebook: each hard rule", () => {
   });
   it("the prompt block names every hard rule", () => {
     const p = rulesFor({ kind: "caption", platform: "instagram" });
-    for (const w of ["em dashes", "same road", "neutrally", "guaranteed", DISCLAIMER, "luxury", "link in bio", "8 words"]) expect(p).toContain(w);
+    for (const w of ["em dashes", "same road", "neutrally", "guaranteed", DISCLAIMER, "commercial leasing", "link in bio", "8 words"]) expect(p).toContain(w);
   });
 });
