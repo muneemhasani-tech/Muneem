@@ -19,12 +19,12 @@ describe("posting by tapping (postwiz)", () => {
     expect(labels(first)).toEqual(["All of them", "Facebook and Instagram", "Let me pick", "✖ Cancel"]);
     expect(datas(first)).toEqual(["t:w:c:31", "t:w:c:3", "t:w:p:0:0", "t:w:x"]);
     const none = wizScreen("p:0:0", video);
-    expect(labels(none)).toEqual(["▫️ Facebook", "▫️ Instagram", "▫️ Threads", "‹ Back", "Next ›", "✖ Cancel"]);
+    expect(labels(none)).toEqual(["○ Facebook", "○ Instagram", "○ Threads", "‹ Back", "Next ›", "✖ Cancel"]);
     expect(datas(none)).toContain("t:w:p:0:1"); // Next shows YouTube and TikTok
-    expect(labels(wizScreen("p:0:1", video))).toEqual(expect.arrayContaining(["▫️ YouTube", "▫️ TikTok"]));
+    expect(labels(wizScreen("p:0:1", video))).toEqual(expect.arrayContaining(["○ YouTube", "○ TikTok"]));
     expect(datas(wizScreen("p:0:1", video))).not.toContain("t:w:c:0"); // nothing ticked: no Next
     const fb = wizScreen("p:1", video);
-    expect(labels(fb)).toContain("✅ Facebook");
+    expect(labels(fb)).toContain("✓ Facebook");
     expect(datas(fb)).toContain("t:w:p:0:0"); // tapping a ticked one unticks it
     expect(datas(wizScreen("p:1:1", video))).toContain("t:w:c:1");
     for (const r of [first, none, fb, wizScreen("p:1:1", video)]) expect(labels(r).filter((l) => !["‹ Back", "Next ›", "✖ Cancel"].includes(l)).length).toBeLessThanOrEqual(3);

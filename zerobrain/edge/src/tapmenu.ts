@@ -24,7 +24,7 @@ export type TapResult =
   | { kind: "prompt"; which: PromptKind };
 
 export const OTHER_MARK = "✏️";
-export const SETTINGS = "⚙️ Settings";
+export const SETTINGS = "Settings ›";
 const T = (d: string) => `t:${d}`;
 
 const findJob = (id: string): Job | undefined => JOBS.find((j) => j.id === id);
@@ -52,7 +52,9 @@ export function jobButton(j: Job): Btn {
   if (j.where === "laptop" && !j.steps?.length) return [j.label, j.command]; // the laptop reads it as typed text
   return [j.label, T(`j:${j.id}`)];
 }
-export const menuLabel = (id: string) => `${findMenu(id)!.symbol} ${findMenu(id)!.label}`;
+// Plain words, no emoji (his Telegram look of 22 Dec, matching mrarealestatebd.com); "›" marks a button that opens
+// more choices, so he can tell a menu from a job.
+export const menuLabel = (id: string) => `${findMenu(id)!.label} ›`;
 export const areaButtonLabel = menuLabel;
 function itemButton(id: string): Btn {
   if (findMenu(id)) return [menuLabel(id), menuData(id)];
@@ -67,7 +69,7 @@ export function homeScreen(): TapResult {
 function menuScreen(m: Area): TapResult {
   if (m.id === "home") return homeScreen();
   const back = parentOf(m.id);
-  return { kind: "screen", text: `${m.symbol} ${m.intro}`, markup: ik([...col(items(m).map(itemButton)), nav(back === "home" ? "h" : `a:${back}`)]) };
+  return { kind: "screen", text: m.intro, markup: ik([...col(items(m).map(itemButton)), nav(back === "home" ? "h" : `a:${back}`)]) };
 }
 
 const picksText = (p: Pick[]) => p.join(".");

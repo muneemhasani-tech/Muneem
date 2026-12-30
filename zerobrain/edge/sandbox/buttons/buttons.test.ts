@@ -95,11 +95,13 @@ describe("every ZeroBrain job is a few taps away, and no screen has more than 3 
     }
   });
 
-  it("home has the 3 parts, one symbol each, and Settings in its bottom row", () => {
+  it("home has the 3 parts in plain words, and Settings in its bottom row", () => {
     const h = homeScreen();
-    expect(choices(h).map((b) => b.text)).toEqual(["🗓 Today", "🏠 Property", "📣 MRA"]);
-    expect(h.buttons.at(-1)!.map((b) => b.text)).toEqual(["⚙️ Settings"]);
-    expect(choices(tap("a:settings")).map((b) => b.text)).toEqual(["💻 Laptop", "🧠 Memory", "📈 Learning"]);
+    expect(choices(h).map((b) => b.text)).toEqual(["My day ›", "Property ›", "MRA ›"]);
+    expect(h.buttons.at(-1)!.map((b) => b.text)).toEqual(["Settings ›"]);
+    expect(choices(tap("a:settings")).map((b) => b.text)).toEqual(["Laptop ›", "Memory ›", "Learning ›"]);
+    // no emoji on any button of the menu (30 Dec)
+    for (const p of walk()) for (const b of p.screen.buttons.flat()) expect(/\p{Extended_Pictographic}/u.test(b.text), b.text).toBe(false);
   });
 });
 
@@ -176,7 +178,7 @@ describe("typing still works, and loose messages get 'Did you mean' buttons", ()
 
 describe("the preview", () => {
   it("is written", () => {
-    expect(readFileSync(new URL("./preview.txt", import.meta.url), "utf8")).toMatch(/🗓 Today/);
+    expect(readFileSync(new URL("./preview.txt", import.meta.url), "utf8")).toMatch(/My day ›/);
     expect(areaOf("plot")).toBe("checkplot_m");
     expect(jobScreen("today").kind).toBe("run");
   });

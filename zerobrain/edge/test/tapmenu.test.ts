@@ -10,7 +10,7 @@ import { cloudRoute, parseCloudCommand } from "../src/extras";
 import { parseLearnCommand } from "../src/learn";
 import { LAPTOP_COMMANDS } from "../sandbox/buttons/sim";
 
-const NAV = new Set(["‹ Back", "⌂ Home", "⚙️ Settings"]);
+const NAV = new Set(["‹ Back", "⌂ Home", "Settings ›"]);
 const btns = (r: TapResult) => (r.kind === "screen" || r.kind === "other" ? ((r.markup as any).inline_keyboard ?? []).flat() : r.kind === "run" ? r.after.flat().map(([text, callback_data]) => ({ text, callback_data })) : []) as Array<{ text: string; callback_data: string }>;
 const inc = (text: string) => ({ text, forwarded: false, edited: false, media: null, callback: null });
 
@@ -86,15 +86,15 @@ describe("the tap menu", () => {
   });
 
   it("the bottom keyboard has the 3 parts, old buttons still work, and button data becomes the tap command", () => {
-    expect((MENU_KEYBOARD as any).keyboard.flat().map((b: any) => b.text)).toEqual(["🗓 Today", "🏠 Property", "📣 MRA"]);
+    expect((MENU_KEYBOARD as any).keyboard.flat().map((b: any) => b.text)).toEqual(["My day", "Property", "MRA"]);
     const m: any = { message: { text: "🎙 Meetings" } }; // a button of the old 9-area keyboard, still on his phone
     rewriteTaps(m);
     expect(m.message.text).toBe("/tap a:meetings");
     expect(parseCloudCommand("/tap a:meetings")).toEqual({ op: "tap", arg: "a:meetings" });
     expect(btns(tapScreen("a:meetings")).map((b) => b.text)).toContain("Recent meetings");
-    expect(btns(tapScreen("e")).map((b) => b.text)).toContain("🗓 Today"); // the old A to Z list now opens Home
+    expect(btns(tapScreen("e")).map((b) => b.text)).toContain("My day ›"); // the old A to Z list now opens Home
     expect(tapData("t:s:cost:0")).toEqual({ command: "/tap s:cost:0" });
-    expect(btns(homeScreen()).map((b) => b.text)).toEqual(["🗓 Today", "🏠 Property", "📣 MRA", "⚙️ Settings"]);
+    expect(btns(homeScreen()).map((b) => b.text)).toEqual(["My day ›", "Property ›", "MRA ›", "Settings ›"]);
     for (const a of AREAS_HOME) expect(tapScreen(`a:${a.id}`).kind).toBe("screen");
   });
 

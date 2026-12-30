@@ -84,7 +84,7 @@ export function walk(limit = 8): Array<{ taps: number; path: string[]; screen: S
 }
 
 /** Choices on a screen: every button but Back, Home, Settings on Home, Next and Cancel. */
-export const NAV = new Set(["‹ Back", "⌂ Home", "⚙️ Settings", "Next ›", "✖ Cancel"]);
+export const NAV = new Set(["‹ Back", "⌂ Home", "Settings ›", "Next ›", "✖ Cancel"]);
 export const choices = (s: Screen) => s.buttons.flat().filter((b) => !NAV.has(b.text));
 
 export function didYouMeanScreen(text: string): Screen {

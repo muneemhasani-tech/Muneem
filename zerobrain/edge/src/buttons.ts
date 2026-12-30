@@ -28,15 +28,16 @@ export const promptBtn = (label: string, which: PromptKind): Btn => [label, `p:$
 // its menu as buttons under the reply. Settings sits in the bottom row of Home (send /menu or "settings").
 const MENU: Array<Array<[string, string]>> = [
   [
-    ["🗓 Today", "/tap a:day"],
-    ["🏠 Property", "/tap a:property"],
-    ["📣 MRA", "/tap a:mra"],
+    ["My day", "/tap a:day"],
+    ["Property", "/tap a:property"],
+    ["MRA", "/tap a:mra"],
   ],
 ];
 /** Bumped when the menu changes: the next cloud reply sends the new buttons to the phone by itself. */
-export const MENU_VERSION = "2026-12-28";
+export const MENU_VERSION = "2026-12-30";
 // labels of earlier menus, still on phones until the new one arrives
 const OLD_MENU: Array<[string, string]> = [
+  ["🗓 Today", "/tap a:day"], ["🏠 Property", "/tap a:property"], ["📣 MRA", "/tap a:mra"],
   ["📅 My day", "/tap a:day"], ["🛠 Jobs", "/tap a:jobs"], ["📣 Social", "/tap a:social"], ["🧑‍💼 Hiring", "/tap a:hiring"],
   ["🧠 Memory", "/tap a:memory"], ["🎙 Meetings", "/tap a:meetings"], ["💻 Laptop", "/tap a:laptop"], ["☰ Everything", "/tap h"],
   ["⚙️ Settings", "/tap a:settings"], ["⚙ Settings", "/tap a:settings"],
@@ -58,11 +59,11 @@ export const MENU_KEYBOARD: Markup = {
 export const MENU_TEXT = [
   "Your buttons are under the chat. Tap one of the 3, then tap what you need.",
   "",
-  "• 🗓 Today: your day, reminders, and jobs I do for you",
-  "• 🏠 Property: money, land and selling",
-  "• 📣 MRA: posts, leads, hiring and meetings",
+  "• *My day:* your calendar, reminders, and jobs I do for you",
+  "• *Property:* money, land and selling",
+  "• *MRA:* posts, leads, hiring and meetings",
   "",
-  "Settings (laptop, memory, learning): type settings, or tap Home on any screen and then Settings.",
+  "*Settings* (laptop, memory, learning): type settings, or tap Home on any screen.",
   "Every screen has 3 choices or fewer. When I ask a question, tap an answer, or tap Type or say it.",
   "You can still just type or send a voice note, like \"remind me in 2 hours to call Karim\".",
   "",

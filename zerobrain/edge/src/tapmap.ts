@@ -182,8 +182,8 @@ export const JOBS: Job[] = [
  *  every screen and is not counted as a choice; the bottom keyboard is always Home. */
 export const MENUS: Area[] = [
   { id: "home", symbol: "⌂", label: "Home", intro: "Tap what you need. You can also just type, or send a voice note.", groups: [{ title: "", jobs: ["day", "property", "mra"] }] },
-  { id: "day", symbol: "🗓", label: "Today", intro: "Your day. Tap one.", groups: [{ title: "", jobs: ["calendar_m", "remind_m", "work_m"] }] },
-  { id: "calendar_m", symbol: "📅", label: "My day", intro: "Which day?", groups: [{ title: "", jobs: ["today", "tomorrow", "week"] }] },
+  { id: "day", symbol: "🗓", label: "My day", intro: "Your day. Tap one.", groups: [{ title: "", jobs: ["calendar_m", "remind_m", "work_m"] }] },
+  { id: "calendar_m", symbol: "📅", label: "Calendar", intro: "Which day?", groups: [{ title: "", jobs: ["today", "tomorrow", "week"] }] },
   { id: "remind_m", symbol: "⏰", label: "Remind me", intro: "Reminders and the morning brief.", groups: [{ title: "", jobs: ["remind_new", "reminders", "brief_m"] }] },
   { id: "brief_m", symbol: "☀", label: "Morning brief", intro: "The 9 AM brief.", groups: [{ title: "", jobs: ["brief_now", "brief_onoff", "calendar"] }] },
   { id: "work_m", symbol: "🛠", label: "Do a job", intro: "Jobs I do for you.", groups: [{ title: "", jobs: ["work_new", "myjobs_m", "laptopwork_m"] }] },

@@ -4,8 +4,8 @@ His rule (28 Dec 2026): a user is never shown more than 3 choices at a step.
 
 ## What he sees
 
-- **Bottom keyboard:** 🗓 Today · 🏠 Property · 📣 MRA. Old buttons still on his phone keep working.
-- **Home** (type `menu`, or tap ⌂ Home on any screen): the same 3, with ⚙️ Settings in the last row.
+- **Bottom keyboard:** My day · Property · MRA (plain words, no emoji, since 30 Dec). Old buttons still on his phone keep working.
+- **Home** (type `menu`, or tap ⌂ Home on any screen): the same 3, with Settings in the last row.
 - **Every screen:** 3 choices or fewer, one to a row. The last row is ‹ Back and ⌂ Home. Those are not counted as choices.
 - **A question:** 2 likely answers and "Type or say it". A question that can't be typed shows 2 answers and More….
 - **A photo or file with no caption:** 2 likely jobs and More….
@@ -16,7 +16,7 @@ His rule (28 Dec 2026): a user is never shown more than 3 choices at a step.
 
 | Home | Next | Then |
 |---|---|---|
-| 🗓 Today | 📅 My day | Today · Tomorrow · This week |
+| My day | 📅 My day | Today · Tomorrow · This week |
 | | ⏰ Remind me | New reminder · My reminders · ☀ Morning brief (now, on or off, link calendar) |
 | | 🛠 Do a job | New job · ✅ Check on jobs (my jobs, recent tasks, schedules) · 🤖 Laptop helpers (Claude Code, skills, stop) |
 | 🏠 Property | 🧾 Money | Registration cost · 🏦 Loan and rent (loan, rent or buy, rental income) · 📏 Price check (per sqft, katha to sqft, MRA fee) |

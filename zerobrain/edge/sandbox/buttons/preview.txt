@@ -2,260 +2,260 @@ ZeroBrain, all by tapping (sandbox preview). No screen has more than 3 choices.
 
 == Home ==
 Tap what you need. You can also just type, or send a voice note.
-[ 🗓 Today ]   
-[ 🏠 Property ]
-[ 📣 MRA ]     
-[ ⚙️ Settings ]
+[ My day › ]  
+[ Property › ]
+[ MRA › ]     
+[ Settings › ]
 
-== 🗓 Today ==
-🗓 Your day. Tap one.
-[ 📅 My day ]  
-[ ⏰ Remind me ]
-[ 🛠 Do a job ]
+== 🗓 My day ==
+Your day. Tap one.
+[ Calendar › ] 
+[ Remind me › ]
+[ Do a job › ] 
 [ ⌂ Home ]     
 
-== 📅 My day ==
-📅 Which day?
+== 📅 Calendar ==
+Which day?
 [ Today ]     
 [ Tomorrow ]  
 [ This week ] 
 [ ‹ Back ]     [ ⌂ Home ]    
 
 == ⏰ Remind me ==
-⏰ Reminders and the morning brief.
+Reminders and the morning brief.
 [ New reminder ]   
 [ My reminders ]   
-[ ☀ Morning brief ]
+[ Morning brief › ]
 [ ‹ Back ]          [ ⌂ Home ]         
 
 == ☀ Morning brief ==
-☀ The 9 AM brief.
+The 9 AM brief.
 [ Morning brief now ]      
 [ Morning brief on or off ]
 [ Link my calendar ]       
 [ ‹ Back ]                  [ ⌂ Home ]                 
 
 == 🛠 Do a job ==
-🛠 Jobs I do for you.
-[ New job ]          
-[ ✅ Check on jobs ]  
-[ 🤖 Laptop helpers ]
-[ ‹ Back ]            [ ⌂ Home ]           
+Jobs I do for you.
+[ New job ]         
+[ Check on jobs › ] 
+[ Laptop helpers › ]
+[ ‹ Back ]           [ ⌂ Home ]          
 
 == ✅ Check on jobs ==
-✅ What is running and what ran.
+What is running and what ran.
 [ My jobs ]     
 [ Recent tasks ]
 [ Schedules ]   
 [ ‹ Back ]       [ ⌂ Home ]      
 
 == 🤖 Laptop helpers ==
-🤖 Claude Code, skills, and stop.
+Claude Code, skills, and stop.
 [ Ask Claude Code ]
 [ Skills ]         
 [ Stop everything ]
 [ ‹ Back ]          [ ⌂ Home ]         
 
 == 🏠 Property ==
-🏠 Property. Tap one.
-[ 🧾 Money ]  
-[ 📜 Land ]   
-[ ✍ Sell ]    
+Property. Tap one.
+[ Money › ]   
+[ Land › ]    
+[ Sell › ]    
 [ ⌂ Home ]    
 
 == 🧾 Money ==
-🧾 Money questions.
+Money questions.
 [ Registration cost ]
-[ 🏦 Loan and rent ] 
-[ 📏 Price check ]   
+[ Loan and rent › ]  
+[ Price check › ]    
 [ ‹ Back ]            [ ⌂ Home ]           
 
 == 🏦 Loan and rent ==
-🏦 Loans and rent.
+Loans and rent.
 [ Loan payment ] 
 [ Rent or buy ]  
 [ Rental income ]
 [ ‹ Back ]        [ ⌂ Home ]       
 
 == 📏 Price check ==
-📏 Prices and sizes.
+Prices and sizes.
 [ Price per sqft ]
 [ Katha to sqft ] 
 [ MRA fee ]       
 [ ‹ Back ]         [ ⌂ Home ]        
 
 == 📜 Land ==
-📜 Land and plots.
-[ 🔎 Check a plot ] 
-[ 📑 Papers needed ]
-[ 📍 Saved places ] 
-[ ‹ Back ]           [ ⌂ Home ]          
+Land and plots.
+[ Check a plot › ] 
+[ Papers needed › ]
+[ Saved places › ] 
+[ ‹ Back ]          [ ⌂ Home ]         
 
 == 🔎 Check a plot ==
-🔎 Which check?
+Which check?
 [ Look up a khatian or dag ]
 [ Find a plot ]             
 [ Plot report ]             
 [ ‹ Back ]                   [ ⌂ Home ]                  
 
 == 📑 Papers needed ==
-📑 Papers and free checks.
+Papers and free checks.
 [ Papers needed ]     
 [ Check land records ]
 [ ‹ Back ]             [ ⌂ Home ]            
 
 == 📍 Saved places ==
-📍 Nearby places and saved pins.
+Nearby places and saved pins.
 [ Nearby places ]
 [ Saved places ] 
 [ ‹ Back ]        [ ⌂ Home ]       
 
 == ✍ Sell ==
-✍ Selling.
+Selling.
 [ Write a listing ] 
-[ 🎬 Post designs ] 
+[ Post designs › ]  
 [ Plan site visits ]
 [ ‹ Back ]           [ ⌂ Home ]          
 
 == 🎬 Post designs ==
-🎬 Picture posts and photos.
+Picture posts and photos.
 [ Make a picture post ]
 [ Picture library ]    
 [ ‹ Back ]              [ ⌂ Home ]             
 
 == 📣 MRA ==
-📣 MRA. To post, just send me the video or photo. Or tap one.
-[ ✏ Post ]      
-[ 💼 People ]   
-[ 🔔 Platforms ]
-[ ⌂ Home ]      
+MRA. To post, just send me the video or photo. Or tap one.
+[ Post › ]     
+[ People › ]   
+[ Platforms › ]
+[ ⌂ Home ]     
 
 == ✏ Post ==
-✏ Posting.
+Posting.
 [ Post a video or photo ]
 [ Write captions ]       
-[ 🗂 Waiting posts ]     
+[ Waiting posts › ]      
 [ ‹ Back ]                [ ⌂ Home ]               
 
 == 🗂 Waiting posts ==
-🗂 Waiting posts, ideas and test mode.
+Waiting posts, ideas and test mode.
 [ Waiting posts ]
 [ Post ideas ]   
 [ Post for real ]
 [ ‹ Back ]        [ ⌂ Home ]       
 
 == 💼 People ==
-💼 Leads, hiring and meetings.
-[ 📸 Replies and leads ]
-[ 🧑‍💼 Hiring ]        
-[ 🎙 Meetings ]         
-[ ‹ Back ]               [ ⌂ Home ]              
+Leads, hiring and meetings.
+[ Replies and leads › ]
+[ Hiring › ]           
+[ Meetings › ]         
+[ ‹ Back ]              [ ⌂ Home ]             
 
 == 📸 Replies and leads ==
-📸 Replies and leads.
+Replies and leads.
 [ Replies overview ]
 [ Leads ]           
 [ Auto replies ]    
 [ ‹ Back ]           [ ⌂ Home ]          
 
 == 🧑‍💼 Hiring ==
-🧑‍💼 Hiring. Tap one.
+Hiring. Tap one.
 [ Hiring ]        
 [ Open a role ]   
 [ New applicants ]
 [ ‹ Back ]         [ ⌂ Home ]        
 
 == 🎙 Meetings ==
-🎙 Meetings.
+Meetings.
 [ Recent meetings ]       
 [ Notes from a recording ]
 [ Recording notice ]      
 [ ‹ Back ]                 [ ⌂ Home ]                
 
 == 🔔 Platforms ==
-🔔 Each platform's settings.
-[ 🔔 FB, Insta, WhatsApp ]  
-[ 🔔 YouTube, TikTok, more ]
-[ All platforms ]           
-[ ‹ Back ]                   [ ⌂ Home ]                  
+Each platform's settings.
+[ FB, Insta, WhatsApp › ]  
+[ YouTube, TikTok, more › ]
+[ All platforms ]          
+[ ‹ Back ]                  [ ⌂ Home ]                 
 
 == 🔔 FB, Insta, WhatsApp ==
-🔔 Which one?
+Which one?
 [ Facebook ]  
 [ Instagram ] 
 [ WhatsApp ]  
 [ ‹ Back ]     [ ⌂ Home ]    
 
 == 🔔 YouTube, TikTok, more ==
-🔔 Threads, YouTube or TikTok?
+Threads, YouTube or TikTok?
 [ Threads ]   
 [ YouTube ]   
 [ TikTok ]    
 [ ‹ Back ]     [ ⌂ Home ]    
 
 == ⚙ Settings ==
-⚙ Settings. Tap one.
-[ 💻 Laptop ]  
-[ 🧠 Memory ]  
-[ 📈 Learning ]
-[ ⌂ Home ]     
+Settings. Tap one.
+[ Laptop › ]  
+[ Memory › ]  
+[ Learning › ]
+[ ⌂ Home ]    
 
 == 💻 Laptop ==
-💻 Your laptop.
+Your laptop.
 [ Is my laptop on? ]
 [ Usage ]           
-[ 💻 More laptop ]  
+[ More laptop › ]   
 [ ‹ Back ]           [ ⌂ Home ]          
 
 == 💻 More laptop ==
-💻 Engines, alerts and starting again.
+Engines, alerts and starting again.
 [ AI engines ]   
 [ Laptop alerts ]
 [ Start again ]  
 [ ‹ Back ]        [ ⌂ Home ]       
 
 == 🧠 Memory ==
-🧠 What I remember.
-[ 🧠 What you know ]  
-[ Remember this ]     
-[ 🔎 Search my notes ]
-[ ‹ Back ]             [ ⌂ Home ]            
+What I remember.
+[ What you know › ]  
+[ Remember this ]    
+[ Search my notes › ]
+[ ‹ Back ]            [ ⌂ Home ]           
 
 == 🧠 What you know ==
-🧠 What I keep about you.
+What I keep about you.
 [ What you know about me ]
 [ My ventures ]           
 [ Forget something ]      
 [ ‹ Back ]                 [ ⌂ Home ]                
 
 == 🔎 Search my notes ==
-🔎 Search and tidy your notes.
+Search and tidy your notes.
 [ Search my notes ]
 [ Tidy my notes ]  
 [ ‹ Back ]          [ ⌂ Home ]         
 
 == 📈 Learning ==
-📈 What I'm learning.
-[ 📈 What I learned ]
-[ 📈 Teach now ]     
-[ 👍 Correct me ]    
-[ ‹ Back ]            [ ⌂ Home ]           
+What I'm learning.
+[ What I learned › ]
+[ Teach now › ]     
+[ Correct me › ]    
+[ ‹ Back ]           [ ⌂ Home ]          
 
 == 📈 What I learned ==
-📈 Lessons so far.
+Lessons so far.
 [ What I learned ]   
 [ Undo last lesson ] 
 [ What I'm learning ]
 [ ‹ Back ]            [ ⌂ Home ]           
 
 == 📈 Teach now ==
-📈 Lessons and tests.
+Lessons and tests.
 [ Teach now ]     
 [ Test questions ]
 [ ‹ Back ]         [ ⌂ Home ]        
 
 == 👍 Correct me ==
-👍 Rate my last answer.
+Rate my last answer.
 [ Good answer ] 
 [ Wrong answer ]
 [ Correct me ]  

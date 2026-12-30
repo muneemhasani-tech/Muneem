@@ -19,7 +19,7 @@
   {
    "id": "day",
    "symbol": "🗓",
-   "label": "Today",
+   "label": "My day",
    "intro": "Your day. Tap one.",
    "groups": [
     {
@@ -35,7 +35,7 @@
   {
    "id": "calendar_m",
    "symbol": "📅",
-   "label": "My day",
+   "label": "Calendar",
    "intro": "Which day?",
    "groups": [
     {
