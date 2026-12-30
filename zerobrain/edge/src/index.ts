@@ -21,6 +21,7 @@ import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./v
 import { mktgCommand, splitTrigger, type Tool } from "./mktg";
 import { parseLearnCommand } from "./learn";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
+import { EVERY_USAGE, JOB_PREFIX, isJob, jobAsk, jobLabel, leadsText, parseEvery, tidyPlan, type LeadRow } from "./cloud247";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
   ALLOWED_UPDATES,
@@ -461,6 +462,29 @@ async function memoryCommand(env: Env, cmd: MemCmd): Promise<string> {
     case "list": {
       const rows = await env.DB.prepare("SELECT slug, text FROM mem_facts WHERE deleted = 0 ORDER BY slug LIMIT 25").all<{ slug: string; text: string }>();
       return rows.results.length ? rows.results.map((r) => `${r.slug}: ${r.text.slice(0, 80)}`).join("\n") : "no remembered facts yet. /remember [name:] <fact>";
+    }
+    case "tidy": {
+      // the laptop is off: tidy the shared memory in D1; the copies are forgotten (synced) and kept in a journal
+      const journal: Array<{ slug: string; text: string; tags: string; keep: string; at: number }> = JSON.parse((await kvGet(env, "tidy_journal")) ?? "[]");
+      if (cmd.restore) {
+        const j = journal.find((x) => x.slug === cmd.restore);
+        if (!j) return `Nothing set aside as '${cmd.restore}'. /tidy shows what it merged.`;
+        const err = await putFact(env, { slug: j.slug, text: j.text, tags: j.tags ? j.tags.split(",") : [] }, "cloud");
+        if (err) return `❌ ${err}`;
+        await kvSet(env, "tidy_journal", JSON.stringify(journal.filter((x) => x.slug !== j.slug)));
+        return `🧠 Brought back '${j.slug}'.`;
+      }
+      const rows = await env.DB.prepare("SELECT slug, text, tags, rev FROM mem_facts WHERE deleted = 0 ORDER BY rev LIMIT 500").all<{ slug: string; text: string; tags: string; rev: number }>();
+      const plan = tidyPlan(rows.results);
+      if (!plan.length) return `🧹 Memory is tidy: ${rows.results.length} facts, no repeats.`;
+      const bySlug = new Map(rows.results.map((r) => [r.slug, r]));
+      for (const p of plan) {
+        const f = bySlug.get(p.drop)!;
+        journal.push({ slug: f.slug, text: f.text, tags: f.tags, keep: p.keep, at: now() });
+        await putFact(env, { slug: p.drop, deleted: true }, "cloud");
+      }
+      await kvSet(env, "tidy_journal", JSON.stringify(journal.slice(-200)));
+      return [`🧹 Merged ${plan.length} repeated fact${plan.length > 1 ? "s" : ""}:`, ...plan.slice(0, 15).map((p) => `• '${p.drop}' was a copy of '${p.keep}'`), "", "Bring one back with /tidy restore <name>."].join("\n");
     }
     case "ventures": {
       const lines = [fullProfile()];
@@ -1278,7 +1302,7 @@ async function remindersList(env: Env): Promise<string> {
   const rows = await env.DB.prepare("SELECT id, due, text, repeat FROM reminders WHERE done = 0 ORDER BY due LIMIT 30").all<{ id: number; due: number; text: string; repeat: string | null }>();
   if (!rows.results.length) return "No reminders yet. Tap New reminder to add one.";
   const off = tzOff(env);
-  return ["⏰ Your reminders:", ...rows.results.map((r) => `#${r.id} ${fmtWhen(r.due, now(), off)} ${r.text}${r.repeat ? ` (every ${r.repeat})` : ""}`), "", "Tap Remove under a reminder to delete it."].join("\n");
+  return ["⏰ Your reminders:", ...rows.results.map((r) => `#${r.id} ${fmtWhen(r.due, now(), off)} ${isJob(r.text) ? jobLabel(r.text) : r.text}${r.repeat ? ` (every ${r.repeat})` : ""}`), "", "Tap Remove under a reminder to delete it."].join("\n");
 }
 
 async function findText(env: Env, q: string): Promise<string> {
@@ -1346,6 +1370,18 @@ async function cloudCommandText(env: Env, cmd: CloudCmd, inc: Incoming): Promise
       if ((n?.n ?? 0) >= 100) return "You have 100 reminders waiting; remove some with /unremind first.";
       const row = await env.DB.prepare("INSERT INTO reminders (due, text, repeat, created) VALUES (?, ?, ?, ?) RETURNING id").bind(w.due, text, w.repeat, now()).first<{ id: number }>();
       return `⏰ Got it (#${row?.id}): ${fmtWhen(w.due, now(), off)}${w.repeat ? `, then every ${w.repeat}` : ""}, "${text}". It goes off even when the laptop is off.`;
+    }
+    case "every": {
+      // a repeating cloud job: saved as a repeating reminder; when due, the cron starts a cloud job (cloud247.ts)
+      if (inc.edited) return "Edits don't change jobs. Use /reminders and /unremind, then /every again.";
+      if (!cmd.arg) return EVERY_USAGE;
+      const w = parseEvery(cmd.arg, now(), off);
+      if ("error" in w) return w.error;
+      const ask = redactSecrets(cleanText(w.ask, 480), secretsOf(env));
+      const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders WHERE done = 0").first<{ n: number }>();
+      if ((n?.n ?? 0) >= 100) return "You have 100 reminders and jobs waiting; remove some with /unremind first.";
+      const row = await env.DB.prepare("INSERT INTO reminders (due, text, repeat, created) VALUES (?, ?, ?, ?) RETURNING id").bind(w.due, JOB_PREFIX + ask, w.repeat, now()).first<{ id: number }>();
+      return `🛠 Repeating job saved (#${row?.id}): first run ${fmtWhen(w.due, now(), off)}, then every ${w.repeat}, "${ask}". It runs in the cloud, so it works with the laptop off. Remove it with /unremind ${row?.id}.`;
     }
     case "reminders":
       return remindersList(env);
@@ -1775,6 +1811,14 @@ function workDeps(env: Env): WorkDeps {
         return (await agenda(env, from, which === "week" ? 7 : 1)) ?? "His calendar is not linked, so there is nothing to read.";
       },
       reminders: () => remindersList(env),
+      leads: async () => {
+        try {
+          const rows = await env.DB.prepare("SELECT username, keyword, comment, channel, status, at FROM ig_leads WHERE at >= ? ORDER BY at DESC LIMIT 200").bind(now() - 7 * 86_400_000).all<LeadRow>();
+          return leadsText(rows.results);
+        } catch {
+          return "No leads are stored yet.";
+        }
+      },
     },
     recordAnswer: (q, a) => recordAnswer(learnDeps(env), q, a, []),
     remember: async (j, reply) => {
@@ -1904,6 +1948,13 @@ async function fireReminders(env: Env) {
       : await env.DB.prepare("UPDATE reminders SET done = 1 WHERE id = ? AND done = 0 RETURNING id").bind(r.id).first();
     if (!claim) continue;
     const late = now() - r.due > 10 * 60_000 ? ` (due ${fmtWhen(r.due, now(), tzOff(env))})` : "";
+    if (isJob(r.text)) {
+      // a repeating cloud job (/every): the cron does the work; the answer arrives when the job is done
+      const ask = jobAsk(r.text);
+      const w = await startWork(workDeps(env), ask, kindOf(ask, false), 0);
+      await tgSend(env, `🛠 Your repeating job #${r.id} started${late}: "${ask}"\n${w.text}`, w.markup);
+      continue;
+    }
     await tgSend(env, `⏰ Reminder: ${r.text}${late}`, firedReminderButtons(r.id));
   }
   await env.DB.prepare("DELETE FROM reminders WHERE done = 1 AND due < ?").bind(now() - 30 * 86_400_000).run();

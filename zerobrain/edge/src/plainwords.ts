@@ -4,6 +4,7 @@
 // happens when the cloud really knows the command it produces, so an odd phrase can never turn into an error.
 
 import { cloudCommandOf } from "./extras";
+import { plainEvery } from "./cloud247";
 
 // a "when" the reminder parser understands, at the start of what follows "remind me"
 const WHEN_START = /^(?:in\s+\d|at\s+\d|\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\b|\d{1,2}[:.]\d{2}\b|today\b|tonight\b|tomorrow\b|tmrw\b|every\s+|on\s+(?:sun|mon|tue|wed|thu|fri|sat)|(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*\b|\d{4}-\d{2}-\d{2})/i;
@@ -46,6 +47,10 @@ export function plainCommand(text: string): string | null {
     if (w && w.index! > 0) return `/remind ${w[1].trim()} ${task.slice(0, w.index).trim()}`;
     return null; // no time given: let the chat ask when
   }
+
+  // a repeating cloud job: "every Monday 9 AM send me a summary of new leads"
+  const ev = plainEvery(raw);
+  if (ev) return ev;
 
   // corrections: "wrong, it's 2,160 sq ft" / "actually the answer is ..." / "correction: ..."
   const f = raw.match(/^(?:(?:that'?s\s+)?wrong|no|actually|correction)[\s,.:!-]+(?:it'?s|it is|the (?:right |correct )?answer is|should be|it should be)\s+(.+)$/i) ?? raw.match(/^correction:\s*(.+)$/i);

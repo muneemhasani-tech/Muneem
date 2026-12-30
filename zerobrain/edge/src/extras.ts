@@ -155,6 +155,8 @@ export function nextRepeat(due: number, repeat: Repeat, now: number): number | n
 
 export type CloudCmd =
   | { op: "remind"; arg: string }
+  /** a repeating cloud job (cloud247.ts) */
+  | { op: "every"; arg: string }
   | { op: "reminders" }
   | { op: "unremind"; id: number | null }
   | { op: "agenda"; from: "today" | "tomorrow"; days: number }
@@ -219,6 +221,8 @@ export function parseCloudCommand(text: string): CloudCmd | null {
     case "remind":
     case "remindme":
       return { op: "remind", arg };
+    case "every":
+      return { op: "every", arg };
     case "reminders":
       return { op: "reminders" };
     case "unremind": {
