@@ -35,12 +35,24 @@ p=Image.new('RGB',(640,640),NAVY); put_mark(p, 380, 320, 312);
 d=ImageDraw.Draw(p); d.line([(262,456),(378,456)], fill=GOLD, width=3)
 p.save('1-bot-photo.png')
 
-# 2 wallpapers for an iPhone (1290 x 2796)
+# 2 wallpapers for an iPhone (1290 x 2796): a soft gradient, MRA's logo as a large quiet watermark in the middle,
+#   a thin gold rule under it, and the roofline pattern so faint it reads as texture. Bubbles sit on top of it all.
 W,H=1290,2796
-dark=pattern(W,H,NAVY,NAVY2,(70,58,44),size=170,w=5,every=11)
-dark.save('2-wallpaper-navy.png')
-light=pattern(W,H,IVORY,(229,224,213),(225,208,172),size=170,w=5,every=11)
-light.save('3-wallpaper-ivory.png')
+def gradient(top, bottom):
+    g=Image.new('RGB',(1,H)); 
+    for y in range(H):
+        t=y/(H-1); g.putpixel((0,y), tuple(round(top[i]+(bottom[i]-top[i])*t) for i in range(3)))
+    return g.resize((W,H))
+def wallpaper(top, bottom, texture, mark_color, mark_alpha, rule, name):
+    img=gradient(top, bottom)
+    tex=pattern(W,H,(0,0,0),(255,255,255),(255,255,255),size=170,w=4,every=10**6).convert('L')
+    img.paste(Image.new('RGB',(W,H),texture),(0,0),tex.point(lambda v: v*18//255))
+    put_mark(img, 980, W//2, int(H*0.47), color=mark_color, alpha=mark_alpha)
+    d=ImageDraw.Draw(img); y=int(H*0.47)+330
+    d.line([(W//2-120,y),(W//2+120,y)], fill=rule, width=4)
+    img.save(name)
+wallpaper((16,30,78),(7,15,44),(60,80,140),(255,255,255),26,(122,98,52),'2-wallpaper-navy.png')
+wallpaper((247,244,238),(236,231,220),(196,186,164),(11,22,62),30,(200,160,90),'3-wallpaper-ivory.png')
 
 # 4 description picture 640x360 (shows on the empty chat before Start)
 dp=Image.new('RGB',(640,360),NAVY); put_mark(dp, 210, 320, 120)
