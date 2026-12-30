@@ -968,3 +968,53 @@ describe("designs the laptop made (static and carousel posts)", () => {
     expect((await scheduleStored(d, "now ig\nHi", ["a".repeat(32)])).text).toContain("no longer stored");
   });
 });
+
+describe("Instagram trial reels (30 Dec 2026)", () => {
+  const limit: [string, () => Response] = [`GET ${IG}/1789/content_publishing_limit?`, () => res({ data: [{ quota_usage: 0, config: { quota_total: 100 } }] })];
+  it("a trial reel sends Meta's trial_params on the reel container; the card says so before Approve", async () => {
+    const out = await scheduleCommand(deps(), `now ig\nTour\n${VID}`, null, false, [], { igTrial: "MANUAL" });
+    expect(out.text).toContain("Instagram: a trial reel, shown to non-followers first. You share it with your followers yourself");
+    const id = out.text.match(/^🗓 #(\d+)/)![1];
+    expect(await DB.prepare("SELECT ig_trial FROM sched_posts WHERE id = ?").bind(id).first()).toEqual({ ig_trial: "MANUAL" });
+    const calls = mockFetch([limit, [`POST ${IG}/1789/media`, () => res({ id: "K1" })]]);
+    await tick();
+    expect(posts(calls)).toHaveLength(0); // nothing before his Approve tap
+    await queueCommand(deps(), `ok ${id}`);
+    await tick();
+    expect(posts(calls).map(bodyOf)).toEqual([{ media_type: "REELS", video_url: VID, caption: "Tour", trial_params: { graduation_strategy: "MANUAL" } }]);
+    const auto = await scheduleCommand(deps(), `now ig\nAuto\n${VID}`, null, false, [], { igTrial: "SS_PERFORMANCE" });
+    expect(auto.text).toContain("Instagram shares it with your followers by itself if it does well");
+  });
+  it("a trial for a photo, or a post not on Instagram, is a normal post", async () => {
+    await scheduleCommand(deps(), `now ig\nPhoto\n${IMG}`, null, false, [], { igTrial: "MANUAL" });
+    await scheduleCommand(deps(), `now fb\nFb only\n${VID}`, null, false, [], { igTrial: "MANUAL" });
+    expect((await DB.prepare("SELECT ig_trial FROM sched_posts").all()).results).toEqual([{ ig_trial: null }, { ig_trial: null }]);
+  });
+  it("Meta refuses the trial: nothing goes out on Instagram, he is asked, and only his tap posts a normal reel", async () => {
+    const out = await scheduleCommand(deps(), `now ig\nTour\n${VID}`, null, false, [], { igTrial: "MANUAL" });
+    const id = out.text.match(/^🗓 #(\d+)/)![1];
+    await queueCommand(deps(), `ok ${id}`);
+    let trialRefused = true;
+    const calls = mockFetch([
+      limit,
+      [`POST ${IG}/1789/media_publish`, () => res({ id: "IGPOST1" })],
+      [`POST ${IG}/1789/media`, (c) => (trialRefused && JSON.parse(c.body).trial_params ? graphErr(400, 100, "(#100) Trial reels are not available for this account") : res({ id: "K9" }))],
+      [`GET ${IG}/K9?`, () => res({ status_code: "FINISHED" })],
+      [`GET ${IG}/IGPOST1?`, () => res({ permalink: "https://www.instagram.com/reel/x/" })],
+    ]);
+    await tick();
+    expect(posts(calls)).toHaveLength(1); // only the refused trial container: no normal reel behind his back
+    expect((await result("instagram")).step).toBe("failed");
+    const ask = sent.find((s) => /refused the trial reel/.test(s.text))!;
+    expect(ask.text).toContain("Nothing went out on Instagram");
+    expect(JSON.stringify(ask.markup)).toContain(`/queue reel ${id}`);
+    for (let i = 0; i < 3; i++) await tick();
+    expect(posts(calls)).toHaveLength(1); // still nothing until he taps
+    trialRefused = false;
+    expect((await queueCommand(deps(), `reel ${id}`)).text).toContain("as a normal reel");
+    for (let i = 0; i < 3; i++) await tick();
+    const bodies = posts(calls).map(bodyOf);
+    expect(bodies[1]).toEqual({ media_type: "REELS", video_url: VID, caption: "Tour" });
+    expect((await result("instagram")).step).toBe("done");
+  });
+});

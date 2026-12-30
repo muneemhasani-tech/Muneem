@@ -16,7 +16,7 @@ import { investCommand, visitsCommand } from "./realtor";
 import { isLandDocCaption, landDocKind, landDocQuestion, landcheckCommand, parseLandAsk } from "./landcheck";
 import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } from "./plotfile";
 import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
-import { ALBUM_MAX, DRAFT_TTL_MS, POST_WORDS_TTL_MS, allMask, mediaMessage, picked, platformsScreen, postWords, scheduleArg, whenScreen, wizScreen, wordsMask, wordsScreen, type Draft, type WizResult } from "./postwiz";
+import { ALBUM_MAX, DRAFT_TTL_MS, POST_WORDS_TTL_MS, TRIAL_CODES, allMask, mediaMessage, picked, platformsScreen, postWords, scheduleArg, whenScreen, wizScreen, wordsMask, wordsScreen, type Draft, type WizResult } from "./postwiz";
 import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./voice";
 import { mktgCommand, splitTrigger, type Tool } from "./mktg";
 import { parseLearnCommand } from "./learn";
@@ -946,6 +946,7 @@ async function wizAnswer(env: Env, data: string, inc: Incoming, body: any, updat
     if (w) {
       d.mask = wordsMask(d, w);
       if (w.private) d.private = true;
+      if (w.trial && d.kind === "video") d.igTrial = w.trial;
       await kvSet(env, "post_draft", JSON.stringify(d));
       const s = wordsScreen(d, w) as Extract<WizResult, { kind: "screen" }>;
       return okm(said[1].slice(0, 300), { text: s.text, markup: s.markup });
@@ -960,7 +961,9 @@ async function wizAnswer(env: Env, data: string, inc: Incoming, body: any, updat
     const s = whenScreen(d, d.mask, typed[1] === "idea" ? "a" : "m") as Extract<WizResult, { kind: "screen" }>;
     return okm(typed[1] === "idea" ? "(typed an idea for the post)" : "(typed the post caption)", { text: s.text, markup: s.markup });
   }
-  const mk = data.match(/^[pcng]:(\d+)/);
+  const tr = data.match(/^r:(\d+):([nma])$/);
+  if (tr) d.igTrial = TRIAL_CODES[tr[2] as "n" | "m" | "a"];
+  const mk = data.match(/^[pcngr]:(\d+)/);
   if (mk) {
     d.mask = Number(mk[1]) & allMask(d); // a caption typed next carries on with these platforms
     await kvSet(env, "post_draft", JSON.stringify(d));
@@ -1023,7 +1026,7 @@ async function wizPost(env: Env, d: Draft, r: Extract<WizResult, { kind: "go" }>
   const missing: string[] = [];
   let caps: Partial<Record<CapPlatform, string>> = {};
   // designs the laptop made are already stored; a photo or video he sent is copied from Telegram
-  const priv = { private: !!d.private };
+  const priv = { private: !!d.private, igTrial: d.kind === "video" && r.mask & 2 ? (d.igTrial ?? null) : null };
   const queue = (arg: string) => (d.keys?.length ? scheduleStored(deps, arg, d.keys, priv) : scheduleCommand(deps, arg, upd, false, more, priv));
   if (r.mode === "m") {
     outs.push(await queue(scheduleArg(r.when, ps.map((x) => x.code), d.text)));

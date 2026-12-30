@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { d1 } from "./d1";
-import { POST_WORDS_TTL_MS, allMask, captionScreen, platformsScreen, postWords, privateNote, whenScreen, wordsMask, wordsScreen, type Draft } from "../src/postwiz";
+import { POST_WORDS_TTL_MS, allMask, captionScreen, platformsScreen, postWords, privateNote, trialNote, whenScreen, wizScreen, wordsMask, wordsScreen, type Draft } from "../src/postwiz";
 
 const TODAY = ["Finish this task", "Post on private", "/code post the videoin all the connected channels", "This is the video file finish the task handed before", "Here is the video"];
 const video: Draft = { kind: "video", message: { message_id: 1, video: { file_id: "V" } }, text: "BUYING COSTS.", mask: 0, at: 0 };
@@ -225,5 +225,52 @@ describe("typed words while a video waits, through the whole Worker", () => {
     const uid2 = h.nextId();
     await h.run({ update_id: uid2, message: { message_id: 401, from: { id: 42 }, chat: h.chat, date: 4, voice: { file_id: "VOICE2", file_size: 6, mime_type: "audio/ogg", duration: 2 } } });
     expect((h.DB.raw.prepare("SELECT state FROM updates WHERE update_id = ?").get(uid2) as any).state).toBe("queued");
+  });
+});
+
+describe("Instagram trial reels in the video buttons (30 Dec 2026)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const labels = (r: any) => ((r.markup?.inline_keyboard ?? []) as any[][]).flat().map((b) => b.text as string);
+  const datas = (r: any) => ((r.markup?.inline_keyboard ?? []) as any[][]).flat().map((b) => b.callback_data as string);
+  it("with Instagram ticked on a video: Reel, or a trial reel, as chips on the same screen", () => {
+    expect(labels(platformsScreen(video, 1)).join(" ")).not.toMatch(/Trial/); // no Instagram, no choice
+    const s = platformsScreen(video, 2);
+    expect(labels(s)).toEqual(expect.arrayContaining(["✅ Reel", "▫️ Trial reel (non-followers first)", "▫️ Trial reel, shared if it does well"]));
+    expect(datas(s)).toEqual(expect.arrayContaining(["t:w:r:2:n", "t:w:r:2:m", "t:w:r:2:a"]));
+    expect(labels(platformsScreen({ ...video, igTrial: "MANUAL" }, 3))).toEqual(expect.arrayContaining(["▫️ Reel", "✅ Trial reel (non-followers first)"]));
+    expect(labels(platformsScreen(photo, 2)).join(" ")).not.toMatch(/Trial|Reel/); // photos have no reels
+    expect(wizScreen("r:3:m", video)).toEqual(platformsScreen(video, 3));
+    for (const d of datas(platformsScreen(video, 31))) expect(new TextEncoder().encode(d).length).toBeLessThanOrEqual(64);
+    expect(trialNote({ ...video, igTrial: "MANUAL" }, 3)).toMatch(/trial reel, shown to non-followers first/);
+    expect(trialNote({ ...video, igTrial: "MANUAL" }, 1)).toBe("");
+  });
+  it("his words: 'facebook instagram trial reel' ticks both and picks a trial reel", () => {
+    expect(postWords("facebook instagram trial reel")).toEqual({ mask: 3, all: false, private: false, trial: "MANUAL" });
+    expect(postWords("trial reel, auto")!.trial).toBe("SS_PERFORMANCE");
+    expect(postWords("facebook and instagram")).toMatchObject({ mask: 3, trial: null });
+    expect(postWords("post it on instagram")!.trial).toBeNull();
+  });
+  it("video -> 'facebook instagram trial reel' -> his text, now: one card, Instagram as a trial reel, waiting for Approve", async () => {
+    const h = await harness({ IG_USER_ID: "3", IG_ACCESS_TOKEN: "z" });
+    h.laptopOn();
+    await h.sendVideo("BUYING COSTS. RATED BY SURPRISE.");
+    h.tg.length = 0;
+    await h.say("facebook instagram trial reel");
+    expect(h.said()).toMatch(/Facebook, Instagram[\s\S]*Use it as it is[\s\S]*trial reel, shown to non-followers first/);
+    h.tg.length = 0;
+    await h.press("t:w:g:3:m:0");
+    const post = h.DB.raw.prepare("SELECT platforms, state, ig_trial, test FROM sched_posts").get();
+    expect(post).toEqual({ platforms: "facebook,instagram", state: "review", ig_trial: "MANUAL", test: 0 });
+    expect(h.said()).toMatch(/Instagram: a trial reel, shown to non-followers first/);
+    expect(h.DB.raw.prepare("SELECT COUNT(*) AS n FROM sched_results").get()).toEqual({ n: 0 });
+    expect(h.outside).toEqual([]);
+  });
+  it("tapping Trial reel keeps it on the draft; tapping Reel takes it off", async () => {
+    const h = await harness({ IG_USER_ID: "3", IG_ACCESS_TOKEN: "z" });
+    await h.sendVideo("Caption");
+    await h.press("t:w:r:2:m");
+    expect(JSON.parse((h.DB.raw.prepare("SELECT v FROM kv WHERE k = 'post_draft'").get() as any).v)).toMatchObject({ mask: 2, igTrial: "MANUAL" });
+    await h.press("t:w:r:2:n");
+    expect(JSON.parse((h.DB.raw.prepare("SELECT v FROM kv WHERE k = 'post_draft'").get() as any).v)).toMatchObject({ mask: 2, igTrial: null });
   });
 });

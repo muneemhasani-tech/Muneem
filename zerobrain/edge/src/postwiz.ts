@@ -8,11 +8,14 @@
 //   c:<mask>              which words: his text, MRA captions written for each platform, or type new ones
 //   n:<mask>:<m|a>[:1]    when ("m" = his text as it is, "a" = MRA captions written for each platform); :1 = more times
 //   g:<mask>:<m|a>:<i>    make the post cards
+//   r:<mask>:<n|m|a>      Instagram for a video: n = a normal Reel, m = a trial reel (non-followers first, he
+//                         shares it later), a = a trial reel Instagram shares with followers if it does well
 //   x                     cancel
 // The photo or video itself, and his text, wait in kv ("post_draft", index.ts): callback data holds at most 64 bytes.
 
 import type { Btn, Markup } from "./buttons";
 import type { CapPlatform } from "./voice";
+import type { IgTrial } from "./scheduler";
 
 export interface Draft {
   kind: "video" | "photo";
@@ -28,6 +31,8 @@ export interface Draft {
   album?: string;
   /** he typed or said "private" or "test": each post card is stamped private (scheduler.ts test stamp 2) */
   private?: boolean;
+  /** an Instagram trial reel (videos only): Meta's graduation_strategy */
+  igTrial?: IgTrial | null;
 }
 
 /** Instagram takes at most 10 items in a carousel, so an album posts its first 10 photos. */
@@ -81,6 +86,23 @@ export function privateNote(d: Pick<Draft, "kind" | "private">, mask: number): s
   return `\n\n🔒 Private: ${said.join(" ")}`;
 }
 
+export const TRIAL_CODES: Record<"n" | "m" | "a", IgTrial | null> = { n: null, m: "MANUAL", a: "SS_PERFORMANCE" };
+const trialOn = (d: Pick<Draft, "kind" | "igTrial">, mask: number) => d.kind === "video" && !!(mask & 2) && !!d.igTrial;
+/** Which kind of Instagram post, on the screens after Where (videos with Instagram ticked only). */
+export function trialNote(d: Pick<Draft, "kind" | "igTrial">, mask: number): string {
+  if (!trialOn(d, mask)) return "";
+  return d.igTrial === "SS_PERFORMANCE" ? "\n\nInstagram: a trial reel, shown to non-followers first; Instagram shares it with your followers if it does well." : "\n\nInstagram: a trial reel, shown to non-followers first; you share it with your followers later if you like.";
+}
+
+const REEL_LABEL: Record<"n" | "MANUAL" | "SS_PERFORMANCE", string> = {
+  n: "Instagram: Reel (tap to change)",
+  MANUAL: "Instagram: Trial reel, non-followers first",
+  SS_PERFORMANCE: "Instagram: Trial reel, shared if it does well",
+};
+const REEL_NEXT: Record<"n" | "MANUAL" | "SS_PERFORMANCE", "n" | "m" | "a"> = { n: "m", MANUAL: "a", SS_PERFORMANCE: "n" };
+/** The tick page that holds Instagram (where the reel button is). */
+const instagramPage = (d: Pick<Draft, "kind">) => Math.max(0, Math.floor(allowed(d).findIndex((x) => x.bit === 2) / 3));
+
 const what = (d: Draft) => {
   const n = d.keys?.length ?? 1;
   return d.kind === "video" ? "this video" : n > 1 ? `these ${n} slides (one carousel post)` : d.keys ? "this design" : d.album ? "these photos (one post with all of them)" : "this photo";
@@ -105,8 +127,11 @@ export function platformsScreen(d: Draft, mask: number, page?: number): WizResul
   const ticks: Btn[][] = list.slice(pg * 3, pg * 3 + 3).map((x) => [[`${m & x.bit ? "✓" : "○"} ${x.label}`, W(`p:${m ^ x.bit}:${pg}`)]]);
   const back: Btn = ["‹ Back", pg > 0 ? W(`p:${m}:${pg - 1}`) : W("p:0")];
   const next: Btn | null = pg < pages - 1 ? ["Next ›", W(`p:${m}:${pg + 1}`)] : m ? ["Next ›", W(`c:${m}`)] : null;
+  // a video going to Instagram: one button that cycles Reel -> trial reel -> trial reel shared if it does well
+  const tr = d.igTrial ?? null;
+  const reel: Btn[][] = d.kind === "video" && m & 2 ? [[[REEL_LABEL[tr ?? "n"], W(`r:${m}:${REEL_NEXT[tr ?? "n"]}`)]]] : [];
   const more = pg < pages - 1 ? `\n\nNext shows ${list.slice((pg + 1) * 3).map((x) => x.label).join(" and ")}.` : "";
-  return { kind: "screen", text: `Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${more}${privateNote(d, m)}`, markup: ik([...ticks, next ? [back, next] : [back], [CANCEL]]) };
+  return { kind: "screen", text: `Tap to tick, then Next.${m ? `\n\nPicked: ${pickedNames(m)}` : ""}${more}${trialNote(d, m)}${privateNote(d, m)}`, markup: ik([...ticks, ...reel, next ? [back, next] : [back], [CANCEL]]) };
 }
 
 export function captionScreen(d: Draft, mask: number): WizResult {
@@ -115,13 +140,13 @@ export function captionScreen(d: Draft, mask: number): WizResult {
   if (!d.text.trim()) {
     return {
       kind: "screen",
-      text: `${pickedNames(mask)}\n\nWhat should the post say?${privateNote(d, mask)}`,
+      text: `${pickedNames(mask)}\n\nWhat should the post say?${trialNote(d, mask)}${privateNote(d, mask)}`,
       markup: ik([[["Give me an idea, I write the captions", W(`c:${mask}:idea`)]], [["I'll type the caption", W(`c:${mask}:type`)]], [back, CANCEL]]),
     };
   }
   return {
     kind: "screen",
-    text: `${pickedNames(mask)}\n\nYour text:\n${preview(d.text)}\n\nUse it as it is, or let me write a caption for each platform in MRA's voice from it?${privateNote(d, mask)}`,
+    text: `${pickedNames(mask)}\n\nYour text:\n${preview(d.text)}\n\nUse it as it is, or let me write a caption for each platform in MRA's voice from it?${trialNote(d, mask)}${privateNote(d, mask)}`,
     markup: ik([[["Use my text as it is", W(`n:${mask}:m`)]], [["Write MRA captions for each", W(`n:${mask}:a`)]], [["Type new text", W(`c:${mask}:type`)]], [back, CANCEL]]),
   };
 }
@@ -133,7 +158,7 @@ export function whenScreen(d: Draft, mask: number, mode: "m" | "a", page = 0): W
   const how = mode === "a" ? "I write a caption for each platform in MRA's voice" : "your text as it is";
   return {
     kind: "screen",
-    text: `${pickedNames(mask)}, ${how}.\n\nWhen? You still approve each post before anything goes out.${privateNote(d, mask)}`,
+    text: `${pickedNames(mask)}, ${how}.\n\nWhen? You still approve each post before anything goes out.${trialNote(d, mask)}${privateNote(d, mask)}`,
     markup: ik([...rows, [["‹ Back", page ? W(`n:${mask}:${mode}`) : W(`c:${mask}`)], CANCEL]]),
   };
 }
@@ -143,6 +168,8 @@ export function wizScreen(data: string, d: Draft): WizResult {
   if (data === "x") return { kind: "cancel" };
   let m = data.match(/^p:(\d+)(?::(\d))?$/);
   if (m) return platformsScreen(d, Number(m[1]), m[2] === undefined ? (Number(m[1]) ? 0 : undefined) : Number(m[2]));
+  m = data.match(/^r:(\d+):[nma]$/);
+  if (m) return platformsScreen(d, Number(m[1]), instagramPage(d)); // index.ts keeps the reel choice on the draft first
   m = data.match(/^c:(\d+)(?::(idea|type))?$/);
   if (m) {
     if (m[2] === "idea") return { kind: "prompt", which: "postidea" };
@@ -177,6 +204,8 @@ export interface PostWords {
   all: boolean;
   /** "private", "unlisted", "test" */
   private: boolean;
+  /** "trial reel" (MANUAL), "trial reel auto" (SS_PERFORMANCE); null = not said */
+  trial: IgTrial | null;
 }
 
 const NAMED: Array<[RegExp, number]> = [
@@ -193,6 +222,9 @@ const HERE_RE = /\b(here is|here's|heres|this is)\s+(the\s+|my\s+)?(video|photo|
 const ALL_RE = /\b(all|every)\b[\w\s]{0,30}?\b(channels?|platforms?|accounts?|socials?|pages?)\b|\beverywhere\b|\b(on|to|in)\s+all\b|\ball\s+of\s+them\b/i;
 const PRIVATE_RE = /\b(private|privately|unlisted|only me|self[ _-]?only|test|as a test)\b/i;
 const BARE_RE = /^(ok(ay)?\s+|yes\s+|please\s+)?(finish|finished|done|go|go ahead|do it|send it|complete|private|privately|unlisted|as a test)((\s+(it|this|that|the task|this task|task|now|please|then))*)\s*[.!]*$/i;
+const TRIAL_RE = /\btrial\s*reels?\b/i;
+/** a message of platform names only ("facebook instagram", "fb and ig trial reel") */
+const NAMES_ONLY_RE = /^(?:\s*(?:facebook|fb|instagram|insta|ig|threads|youtube|yt|shorts|tiktok|tik tok|and|&|\+|,|on|to|the|a|as|plus|trial|reels?|auto|private|unlisted|post it|post)\s*)+[.!]*$/i;
 const QUESTION_RE = /\?\s*$|^(what|how|why|when|which|who|whose|where|is|are|was|were|do|does|did|should|shall)\b/i;
 const ASK_RE = /^(can|could|will|would)\s+you\s+(please\s+)?(post|publish|upload|share|finish)\b/i;
 const OTHER_JOB_RE = /\b(make|create|design|draw|carousel|static|edit|cut|trim)\b/i;
@@ -211,11 +243,13 @@ export function postWords(text: string): PostWords | null {
   // a question is his own question ("what did we post?"), unless it asks for the posting ("can you post it ...?")
   if ((QUESTION_RE.test(t) && !ASK_RE.test(t)) || OTHER_JOB_RE.test(t)) return null;
   const media = MEDIA_RE.test(t);
-  const mean = BARE_RE.test(t) || VERB_RE.test(t) || HERE_RE.test(t) || ALL_RE.test(t) || (media && ACT_RE.test(t));
+  const mean = TRIAL_RE.test(t) || NAMES_ONLY_RE.test(t) || BARE_RE.test(t) || VERB_RE.test(t) || HERE_RE.test(t) || ALL_RE.test(t) || (media && ACT_RE.test(t));
   if (!mean) return null;
   let mask = 0;
   for (const [re, bit] of NAMED) if (re.test(t)) mask |= bit;
-  return { mask, all: ALL_RE.test(t), private: PRIVATE_RE.test(t) };
+  const trial: IgTrial | null = TRIAL_RE.test(t) ? (/\bauto|if it does well|automatic/i.test(t) ? "SS_PERFORMANCE" : "MANUAL") : null;
+  if (trial) mask |= 2; // a trial reel is on Instagram
+  return { mask, all: ALL_RE.test(t), private: PRIVATE_RE.test(t), trial };
 }
 
 /** His words applied to the waiting draft: which platforms are ticked now (0 = none named yet). */
