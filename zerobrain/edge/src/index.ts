@@ -2153,7 +2153,8 @@ async function onGetUpdates(req: Request, env: Env, url: URL): Promise<Response>
 /** Claude Code on the laptop asks what there is to teach (everything since it last taught, a week at most). */
 async function onLearnQueue(env: Env, url: URL): Promise<Response> {
   await ensureSchema(env);
-  const q = await learnQueue(learnDeps(env), { audit: url.searchParams.get("audit") === "1" });
+  const cf = Number(url.searchParams.get("catchup_from") || 0);
+  const q = await learnQueue(learnDeps(env), { audit: url.searchParams.get("audit") === "1", catchupFrom: cf > 0 ? cf : undefined });
   return json({ ok: true, ...q });
 }
 

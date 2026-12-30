@@ -98,10 +98,21 @@ pub fn reap_job(pid: u32, tag: &str, reap_bin: Option<&str>) {
 
 /// Run a command in its own process group with a wall-clock limit, wait for the process (not pipe EOF), and
 /// leave nothing of it running afterwards. Err is "could not start: …" or "took longer than N s".
-pub async fn output_reaped(mut cmd: tokio::process::Command, secs: u64, reap_bin: Option<&str>) -> Result<std::process::Output, String> {
+pub async fn output_reaped(cmd: tokio::process::Command, secs: u64, reap_bin: Option<&str>) -> Result<std::process::Output, String> {
+    output_reaped_input(cmd, None, secs, reap_bin).await
+}
+
+/// The same, with `input` written to the child's stdin (then closed).
+pub async fn output_reaped_input(mut cmd: tokio::process::Command, input: Option<Vec<u8>>, secs: u64, reap_bin: Option<&str>) -> Result<std::process::Output, String> {
     let tag = job_tag();
-    cmd.env("ZB_JOB", &tag).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
+    cmd.env("ZB_JOB", &tag).stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
     let mut child = cmd.spawn().map_err(|e| format!("could not start: {e}"))?;
+    if let (Some(bytes), Some(mut w)) = (input, child.stdin.take()) {
+        // written in the background so a child that never reads can't block us; dropping it closes stdin
+        tokio::spawn(async move {
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut w, &bytes).await;
+        });
+    }
     let pid = child.id().unwrap_or(0);
     let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
     let out_task = tokio::spawn(async move {
