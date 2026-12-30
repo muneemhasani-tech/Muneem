@@ -8,7 +8,7 @@ does for MRA runs on free models through OpenCode, with no paid tokens and no lo
 | Setting | Effect |
 |---|---|
 | `CODE_ENGINE=claude-for-self` | jobs whose folder is inside `CLAUDE_ONLY_DIRS` get Claude Code, with OpenCode behind it when Claude is out of usage; every other job gets OpenCode only; the nightly teacher gets OpenCode |
-| `CLAUDE_ONLY_DIRS` | comma-separated folders of ZeroBrain's own code, e.g. `/home/<you>/Muneem/zerobrain`. Empty means nothing counts, so Claude never runs |
+| `CLAUDE_ONLY_DIRS` | comma-separated folders of ZeroBrain's own code, including the folder `/code` jobs run in (DEFAULT_WORKSPACE), e.g. `/home/<you>/zb/code/Muneem/zerobrain,/home/<you>/Muneem/zerobrain`. Empty means nothing counts, so Claude never runs |
 
 A folder that only looks like ZeroBrain's (`zerobrain-copy`) does not count: the check is on the real path.
 

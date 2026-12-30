@@ -1408,7 +1408,7 @@ async function cloudCommandText(env: Env, cmd: CloudCmd, inc: Incoming): Promise
     case "unremind": {
       if (cmd.id === null) return "Which one? /reminders shows the numbers, then /unremind <number>.";
       const r = await env.DB.prepare("UPDATE reminders SET done = 1 WHERE id = ? AND done = 0 RETURNING text").bind(cmd.id).first<{ text: string }>();
-      return r ? `🗑 Removed #${cmd.id}: "${r.text}"` : `No reminder #${cmd.id} waiting (see /reminders).`;
+      return r ? `🗑 Removed #${cmd.id}: "${isJob(r.text) ? jobAsk(r.text) : r.text}"` : `No reminder #${cmd.id} waiting (see /reminders).`;
     }
     case "agenda": {
       const start = localMidnight(now(), off) + (cmd.from === "tomorrow" ? 86_400_000 : 0);
