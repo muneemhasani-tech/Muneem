@@ -151,14 +151,14 @@ import {
   type PromptKind,
 } from "./buttons";
 import { guardMessages } from "./privacy";
-import { JOB_NAMES as JOB_LIST, jobOf as jobOfName, flushHeld, govHousekeeping, governedSend, isStopped, jobCommand, jobOn, jobsText, setStop, stopCommandOf, stopState, type GovDeps, type JobName, type MsgClass, type StopBy } from "./safety";
+import { JOB_NAMES as JOB_LIST, jobOf as jobOfName, flushHeld, govHousekeeping, governedSend, isQuiet, isStopped, jobCommand, jobOn, jobsText, setStop, stopCommandOf, stopState, type GovDeps, type JobName, type MsgClass, type StopBy } from "./safety";
 import { Answer, AskOpts, Kind, Msg, askEngines, enginesText, kindOf, leastJudged, ledgerHousekeeping, linkRef, setVerdict, setVerdictRow, weakKinds } from "./engines";
 import { WorkDeps, startWork, stopWork, workListText, workSchema, workTick } from "./work";
 import { PROPERTY_HELP, costCommand, docsCommand, emiCommand, feeCommand, listingCommand, rateCommand, unitsCommand, yieldCommand, type PropDeps } from "./property";
 import { VIDEO_HELP, editCommand, onVideoDone, onVideoNext, videoKeyOk } from "./video";
 import { FLOORPLAN_BUDGET_MS, FLOORPLAN_CALL_MS, SPATIAL_HELP, SpatialDeps, distanceCommand, floorPlanAnswer, isFloorPlanCaption, mapExport, onTour, pinCommand, pinsList, placeCommand, tourCommand } from "./spatial";
 import { HIRE_HELP, HIRING_OFF, HireDeps, hireAllowedWhileOff, hireCommand, hireTick, morningDigest, onApply, rememberBase, retentionSweep } from "./hiring";
-import { IgDeps, hasRule, igCommand, igTick, rewriteIgEdit, triggerWord } from "./instagram";
+import { IgDeps, SOCIAL_TICK_CALLS, SOCIAL_TICK_CALLS_REDUCED, hasRule, igCommand, igTick, rewriteIgEdit, triggerWord } from "./instagram";
 import { waReceive, waVerify } from "./whatsapp";
 import { kvMedia } from "./kvmedia";
 import { chiefCommand, onRadarGet, onRnd, radarTick, type ChiefDeps } from "./chief";
@@ -2186,10 +2186,42 @@ function schedDeps(env: Env): SchedDeps {
   };
 }
 
+/** The kv key of the last minute with no Instagram, Facebook and WhatsApp round (never two minutes in a row). */
+const POLL_SKIP_KEY = "poll_skipped_min";
+
+/** How many outgoing calls this minute's Instagram, Facebook and WhatsApp round may make (instagram.ts). Decided
+ *  before any job starts, because the jobs run side by side and a daily job claims its day first thing. A daily job
+ *  (the brief, the hiring digest, the lead digest, the start of the nightly learning, the 08:00 send of what the
+ *  quiet hours held) never shares a minute with a full round: that minute has no round, and the new comments and
+ *  messages are read the minute after. Never two minutes in a row: the second gets a small round. While the
+ *  nightly learning runs (up to 8 AI calls a minute), the round is small too. Nothing is dropped either way. */
+export async function pollMode(env: Env): Promise<number> {
+  const t = now();
+  const off = tzOff(env);
+  const today = localDateKey(t, off);
+  const h = localParts(t, off).h;
+  const briefHour = Number(env.BRIEF_HOUR || BRIEF_HOUR_DEFAULT);
+  const due =
+    ((await jobOn(env.DB, "brief")) && briefDue(t, off, briefHour, await kvGet(env, "brief_date"), await flag(env, "brief_on", true))) ||
+    ((await jobOn(env.DB, "hiring")) && briefDue(t, off, briefHour, await kvGet(env, "hire_digest_date"), true)) ||
+    ((await jobOn(env.DB, "replies")) && h >= Number(env.IG_DIGEST_HOUR ?? 20) && (await kvGet(env, "ig_digest_date")) !== today) ||
+    ((await jobOn(env.DB, "learning")) && h === Number(env.LEARN_HOUR ?? 3) && (await kvGet(env, "learn_date")) !== today && (await learnOn(env.DB))) ||
+    (!isQuiet(t, off) && !!(await env.DB.prepare("SELECT 1 AS x FROM gov_outbox WHERE state = 'held' LIMIT 1").first().catch(() => null)));
+  const minute = Math.floor(t / 60_000);
+  const skippedLast = (await kvGet(env, POLL_SKIP_KEY)) === String(minute - 1);
+  if (due && !skippedLast) {
+    await kvSet(env, POLL_SKIP_KEY, String(minute));
+    return 0;
+  }
+  if (due) return SOCIAL_TICK_CALLS_REDUCED;
+  const learning = JSON.parse((await kvGet(env, "learn_job")) ?? "null") as { phase?: string } | null;
+  return learning && learning.phase !== "done" ? SOCIAL_TICK_CALLS_REDUCED : SOCIAL_TICK_CALLS;
+}
+
 /** Every minute: answer Instagram comments and DMs, publish what is due. Each is off until its secrets are set. */
-async function socialJob(env: Env) {
+async function socialJob(env: Env, calls = SOCIAL_TICK_CALLS) {
   for (const [name, sw, job] of [
-    ["instagram", "replies", () => igTick({ ...igDeps(env), send: govSend(env, "inbox", "replies") })],
+    ["instagram", "replies", () => igTick({ ...igDeps(env), send: govSend(env, "inbox", "replies") }, calls)],
     ["post queue", "posting", () => schedTick({ ...schedDeps(env), send: govSend(env, "inbox", "posting") })],
   ] as const) {
     try {
@@ -2513,6 +2545,15 @@ export default {
     } catch (err) {
       console.log("stop flag unreadable, running nothing automatic", String(err).slice(0, 200));
     }
+    // the Instagram, Facebook and WhatsApp round's size, read before the daily jobs claim their day
+    let calls = SOCIAL_TICK_CALLS_REDUCED;
+    if (!stopped) {
+      try {
+        calls = await pollMode(e);
+      } catch (err) {
+        console.log("poll mode failed, a small round", String(err).slice(0, 200));
+      }
+    }
     ctx.waitUntil(sweep(e, stopped));
     if (stopped) {
       ctx.waitUntil(workHousekeeping(e));
@@ -2522,7 +2563,7 @@ export default {
     gate("learning", learnJob);
     ctx.waitUntil(workJob(e));
     ctx.waitUntil(hiringJob(e)); // checks its own switch: off, it only deletes what is past its date
-    ctx.waitUntil(socialJob(e));
+    ctx.waitUntil(socialJob(e, calls));
     gate("rajuk", acqJob);
     ctx.waitUntil(chiefJob(e)); // the chiefs' radar checks its own switch (off by default)
   },
