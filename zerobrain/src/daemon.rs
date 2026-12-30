@@ -199,6 +199,12 @@ impl Daemon {
             text.push_str("\n\n");
             text.push_str(&known);
         }
+        // MRA's real estate fact notes (kb/*.md plus what NotebookLM answered here), only the parts that fit
+        let kb = crate::kb::block(query, &crate::kb::learned(&self.cfg.data_dir));
+        if !kb.is_empty() {
+            text.push_str("\n\n");
+            text.push_str(&kb);
+        }
         if !grounding.is_empty() {
             text.push_str("
 
@@ -591,7 +597,9 @@ impl Daemon {
         put("/notes", crate::meetings::notes_text(&self.cfg.meetings).to_string());
         // which laptop features work now, so the cloud can hide buttons that would only say "not set up"
         let features = serde_json::json!({ "meetings": crate::meetings::backend(&self.cfg.meetings) != crate::meetings::Backend::None });
-        serde_json::json!({ "at": Utc::now().timestamp_millis(), "texts": texts, "posts": self.posts_kit(), "features": features })
+        // the fact notes learned from NotebookLM answers, so the cloud answers from them too (edge/src/kb.ts)
+        let kb = crate::kb::learned(&self.cfg.data_dir);
+        serde_json::json!({ "at": Utc::now().timestamp_millis(), "texts": texts, "posts": self.posts_kit(), "features": features, "kb": kb })
     }
 
     /// The owner gets one plain sentence; the raw error (with the provider's reply in it) goes to the log.
@@ -1012,6 +1020,43 @@ impl Daemon {
 
     /// Deliver due jobs.
     /// Every 15 s: start today's teaching run when it is due.
+    /// Once a day after 3 AM: NotebookLM answers kept since yesterday become parts of the learned fact notes
+    /// (src/kb.rs); the first time, past answers in the call log seed them. He hears one line when notes grew.
+    pub fn tick_kb(self: &Arc<Self>) {
+        if self.agent.is_stopped() {
+            return;
+        }
+        let local = Utc::now() + chrono::Duration::minutes(self.cfg.tz_offset_minutes as i64);
+        if chrono::Timelike::hour(&local) < crate::kb::FOLD_HOUR {
+            return;
+        }
+        let day = local.format("%Y-%m-%d").to_string();
+        let mark = crate::kb::kb_dir(&self.cfg.data_dir).join(".last_fold");
+        if std::fs::read_to_string(&mark).map(|s| s.trim() == day).unwrap_or(false) {
+            return;
+        }
+        let _ = std::fs::create_dir_all(crate::kb::kb_dir(&self.cfg.data_dir));
+        let _ = std::fs::write(&mark, &day);
+        let seeded = crate::kb::seed_from_calllog(&self.cfg.data_dir).unwrap_or_else(|e| {
+            eprintln!("fact notes: seeding from the call log failed: {e}");
+            0
+        });
+        match crate::kb::fold(&self.cfg.data_dir, &day) {
+            Ok(f) if f.added + f.updated > 0 => {
+                let most = f.top.first().map(|(n, c)| format!(" Most asked so far: {n} ({c} questions).")).unwrap_or_default();
+                let from_log = if seeded > 0 { format!(" {seeded} came from past answers and are marked to check.") } else { String::new() };
+                let msg = format!("📚 Fact notes: {} new and {} updated from NotebookLM answers.{from_log}{most}", f.added, f.updated);
+                let d = self.clone();
+                tokio::spawn(async move { d.reply(&msg).await });
+                if let Some(m) = self.mirror.get() {
+                    m.wake.notify_one();
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("fact notes: fold failed: {e}"),
+        }
+    }
+
     pub fn tick_teach(self: &Arc<Self>) {
         if self.agent.is_stopped() {
             return; // /stop pauses schedules, watches, teaching and the tidy until /resume

@@ -43,19 +43,22 @@ describe("ZeroBrain's look in Telegram", () => {
     const m = lookMarkup({ inline_keyboard: [[{ text: "🔄 Refresh", callback_data: "c:/x" }]] });
     expect(m.inline_keyboard[0][0]).toEqual({ text: "Refresh", callback_data: "c:/x" });
   });
-  it("every menu button has one allowed symbol and a plain name, and old labels still work", () => {
-    const labels: string[] = [...(MENU_KEYBOARD as any).keyboard.flat(), ...[MORE_KEYBOARD, PROPERTY_KEYBOARD].flatMap((k: any) => k.inline_keyboard.flat())].map((b: any) => b.text);
+  it("the bottom menu is plain words (30 Dec), older keyboards keep one allowed symbol, and old labels still work", () => {
+    const bottom: string[] = (MENU_KEYBOARD as any).keyboard.flat().map((b: any) => b.text);
+    expect(bottom).toEqual(["My day", "Property", "MRA"]);
+    for (const l of bottom) expect(/^[\p{L} ]+$/u.test(l), l).toBe(true);
+    const labels: string[] = [MORE_KEYBOARD, PROPERTY_KEYBOARD].flatMap((k: any) => k.inline_keyboard.flat()).map((b: any) => b.text);
     for (const l of labels) {
       expect(buttonLabel(l), l).toBe(l);
       expect(/^\S+ [\p{L}\p{N}]/u.test(l), l).toBe(true);
       expect(l.length, l).toBeLessThanOrEqual(22);
     }
     // one meaning per symbol within each keyboard (the older More keyboard shares 🧠 and 🧑‍💼 with the areas)
-    for (const k of [(MENU_KEYBOARD as any).keyboard.flat(), (PROPERTY_KEYBOARD as any).inline_keyboard.flat(), (MORE_KEYBOARD as any).inline_keyboard.flat()]) {
+    for (const k of [(PROPERTY_KEYBOARD as any).inline_keyboard.flat(), (MORE_KEYBOARD as any).inline_keyboard.flat()]) {
       const ls = k.map((b: any) => b.text).filter((l: string) => !l.startsWith("📑"));
       expect(new Set(ls.map((l: string) => l.split(" ")[0])).size).toBe(ls.length);
     }
-    for (const [old, cmd] of [["🧠 Learn", "/learn"], ["Status", "/status"], ["👍 Good", "/good"], ["💻 Laptop on?", "/status"], ["🛠 Do a task", "/prompt work"]]) {
+    for (const [old, cmd] of [["🧠 Learn", "/learn"], ["Status", "/status"], ["👍 Good", "/good"], ["💻 Laptop on?", "/status"], ["🛠 Do a task", "/prompt work"], ["🗓 Today", "/tap a:day"], ["📣 MRA", "/tap a:mra"]]) {
       const u: any = { message: { text: old } };
       expect(rewriteTaps(u)).toBe(true);
       expect(u.message.text).toBe(cmd);

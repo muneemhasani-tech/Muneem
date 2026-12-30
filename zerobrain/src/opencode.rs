@@ -32,6 +32,9 @@ pub enum CodeEngine {
     OpenCode,
     /// Claude Code first; OpenCode when Claude Code can't run or fails before it starts work (e.g. out of usage)
     ClaudeThenOpenCode,
+    /// Claude Code (then OpenCode) only for jobs that change ZeroBrain's own code (a workspace under CLAUDE_ONLY_DIRS);
+    /// OpenCode for every other job and for the nightly teacher (the owner's rule, 31 Dec 2026)
+    ClaudeForSelf,
 }
 
 impl CodeEngine {
@@ -40,7 +43,28 @@ impl CodeEngine {
             "" | "claude" => Ok(Self::Claude),
             "opencode" => Ok(Self::OpenCode),
             "claude-then-opencode" | "auto" => Ok(Self::ClaudeThenOpenCode),
-            o => Err(anyhow::anyhow!("CODE_ENGINE must be claude, opencode or claude-then-opencode (got '{o}')")),
+            "claude-for-self" | "self" => Ok(Self::ClaudeForSelf),
+            o => Err(anyhow::anyhow!("CODE_ENGINE must be claude, opencode, claude-then-opencode or claude-for-self (got '{o}')")),
+        }
+    }
+
+    /// The engine for one job in `ws`. Only `ClaudeForSelf` depends on the folder: a job inside one of `self_dirs`
+    /// (ZeroBrain's own code) gets Claude Code with OpenCode behind it, any other job gets OpenCode alone.
+    pub fn for_job(self, ws: &Path, self_dirs: &[PathBuf]) -> CodeEngine {
+        match self {
+            Self::ClaudeForSelf if is_public(ws, self_dirs) => Self::ClaudeThenOpenCode,
+            Self::ClaudeForSelf => Self::OpenCode,
+            e => e,
+        }
+    }
+
+    /// The engine for the nightly teacher: it reads chats and writes lessons and never changes ZeroBrain's code,
+    /// so `ClaudeForSelf` gives it OpenCode.
+    pub fn for_teacher(self) -> CodeEngine {
+        if self == Self::ClaudeForSelf {
+            Self::OpenCode
+        } else {
+            self
         }
     }
 }
@@ -678,6 +702,35 @@ mod tests {
         assert_eq!(CodeEngine::parse("OpenCode").unwrap(), CodeEngine::OpenCode);
         assert_eq!(CodeEngine::parse("auto").unwrap(), CodeEngine::ClaudeThenOpenCode);
         assert!(CodeEngine::parse("gpt").is_err());
+        assert_eq!(CodeEngine::parse("claude-for-self").unwrap(), CodeEngine::ClaudeForSelf);
+        assert_eq!(CodeEngine::parse("Self").unwrap(), CodeEngine::ClaudeForSelf);
+    }
+
+    #[test]
+    fn claude_only_for_zerobrains_own_code() {
+        let base = std::env::temp_dir().join(format!("zb-self-{}", std::process::id()));
+        let own = base.join("Muneem").join("zerobrain");
+        let other = base.join("work").join("mra-site");
+        std::fs::create_dir_all(own.join("src")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let dirs = vec![own.clone()];
+        let e = CodeEngine::ClaudeForSelf;
+        assert_eq!(e.for_job(&own, &dirs), CodeEngine::ClaudeThenOpenCode);
+        assert_eq!(e.for_job(&own.join("src"), &dirs), CodeEngine::ClaudeThenOpenCode);
+        assert_eq!(e.for_job(&other, &dirs), CodeEngine::OpenCode);
+        // a look-alike folder next to it is not ZeroBrain's code
+        let twin = base.join("Muneem").join("zerobrain-copy");
+        std::fs::create_dir_all(&twin).unwrap();
+        assert_eq!(e.for_job(&twin, &dirs), CodeEngine::OpenCode);
+        // no folders listed: nothing counts as ZeroBrain's code, so Claude never runs
+        assert_eq!(e.for_job(&own, &[]), CodeEngine::OpenCode);
+        assert_eq!(e.for_teacher(), CodeEngine::OpenCode);
+        // the other engines don't depend on the folder
+        for x in [CodeEngine::Claude, CodeEngine::OpenCode, CodeEngine::ClaudeThenOpenCode] {
+            assert_eq!(x.for_job(&other, &dirs), x);
+            assert_eq!(x.for_teacher(), x);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

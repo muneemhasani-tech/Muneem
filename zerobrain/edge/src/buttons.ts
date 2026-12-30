@@ -24,28 +24,23 @@ export const promptBtn = (label: string, which: PromptKind): Btn => [label, `p:$
 
 // Each button does one useful thing, says it in plain words, and carries one symbol that means only that
 // (the symbols are listed in style.ts BUTTON_SYMBOLS; any other emoji on a button is taken off when it is sent).
-// The 9 areas of the tap menu (tapmap.ts). Each opens its jobs as buttons under the reply.
+// The 3 parts of the tap menu (tapmap.ts), his rule of 28 Dec: no screen shows more than 3 choices. Each opens
+// its menu as buttons under the reply. Settings sits in the bottom row of Home (send /menu or "settings").
 const MENU: Array<Array<[string, string]>> = [
   [
-    ["📅 My day", "/tap a:day"],
-    ["🏠 Property", "/tap a:property"],
-    ["🛠 Jobs", "/tap a:jobs"],
-  ],
-  [
-    ["📣 Social", "/tap a:social"],
-    ["🧑‍💼 Hiring", "/tap a:hiring"],
-    ["🧠 Memory", "/tap a:memory"],
-  ],
-  [
-    ["🎙 Meetings", "/tap a:meetings"],
-    ["💻 Laptop", "/tap a:laptop"],
-    ["☰ Everything", "/tap e"],
+    ["My day", "/tap a:day"],
+    ["Property", "/tap a:property"],
+    ["MRA", "/tap a:mra"],
   ],
 ];
 /** Bumped when the menu changes: the next cloud reply sends the new buttons to the phone by itself. */
-export const MENU_VERSION = "2026-12-24";
+export const MENU_VERSION = "2026-12-30";
 // labels of earlier menus, still on phones until the new one arrives
 const OLD_MENU: Array<[string, string]> = [
+  ["🗓 Today", "/tap a:day"], ["🏠 Property", "/tap a:property"], ["📣 MRA", "/tap a:mra"],
+  ["📅 My day", "/tap a:day"], ["🛠 Jobs", "/tap a:jobs"], ["📣 Social", "/tap a:social"], ["🧑‍💼 Hiring", "/tap a:hiring"],
+  ["🧠 Memory", "/tap a:memory"], ["🎙 Meetings", "/tap a:meetings"], ["💻 Laptop", "/tap a:laptop"], ["☰ Everything", "/tap h"],
+  ["⚙️ Settings", "/tap a:settings"], ["⚙ Settings", "/tap a:settings"],
   ["⏰ Reminders", "/reminders"], ["🔎 Search", "/prompt find"], ["🛠 Do a task", "/prompt work"], ["💻 Laptop on?", "/status"],
   ["👍 Good answer", "/good"], ["👎 Wrong answer", "/bad"],
   ["👍 Good", "/good"], ["👎 Bad", "/bad"], ["📅 Today", "/today"], ["🔎 Find", "/prompt find"],
@@ -62,19 +57,14 @@ export const MENU_KEYBOARD: Markup = {
   input_field_placeholder: "Ask anything, or tap a button",
 };
 export const MENU_TEXT = [
-  "Your buttons are under the chat. Tap an area, then tap what you need.",
+  "Your buttons are under the chat. Tap one of the 3, then tap what you need.",
   "",
-  "• 📅 My day: calendar, reminders and the morning brief",
-  "• 🏠 Property: costs, loans, land checks, listings and visits",
-  "• 🛠 Jobs: jobs I do for you, on the cloud or the laptop",
-  "• 📣 Social: posts, Instagram and video edits",
-  "• 🧑‍💼 Hiring: roles and applicants",
-  "• 🧠 Memory: search, what I know, and rating my answers",
-  "• 🎙 Meetings: notes from your meetings",
-  "• 💻 Laptop: is it on, usage and alerts",
-  "• ☰ Everything: every job, A to Z",
+  "• *My day:* your calendar, reminders, and jobs I do for you",
+  "• *Property:* money, land and selling",
+  "• *MRA:* posts, leads and meetings",
   "",
-  "When I ask a question, tap an answer. Tap Other to type your own.",
+  "*Settings* (laptop, memory, learning): type settings, or tap Home on any screen.",
+  "Every screen has 3 choices or fewer. When I ask a question, tap an answer, or tap Type or say it.",
   "You can still just type or send a voice note, like \"remind me in 2 hours to call Karim\".",
   "",
   "_Send /menu if the buttons disappear._",
@@ -102,7 +92,7 @@ export const PROPERTY_KEYBOARD = kb([
 
 // ---------- one-line prompts ----------
 
-export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind" | "landlook" | "plotfind" | "pin" | "hireown" | "igkey";
+export type PromptKind = "fix" | "find" | "remind" | "evaladd" | "work" | "hirecard" | "cost" | "emi" | "yield" | "rate" | "units" | "fee" | "listing" | "visits" | "invest" | "landcheck" | "plot" | "code" | "remember" | "forget" | "postcaption" | "postidea" | "captions" | "design" | "designedit" | "libfind" | "landlook" | "plotfind" | "pin" | "hireown" | "igkey" | "hooks" | "script" | "score" | "cta" | "blogbrief" | "repurpose" | "review";
 export const PROMPTS: Record<PromptKind, { text: string; command: string; placeholder: string }> = {
   fix: { text: "What should the answer have been? Reply here and I'll learn it tonight.", command: "/fix", placeholder: "The right answer is…" },
   find: { text: "What should I look for? Reply here.", command: "/find", placeholder: "a name, a word, a topic" },
@@ -138,6 +128,14 @@ export const PROMPTS: Record<PromptKind, { text: string; command: string; placeh
   pin: { text: "Which place should I save? Reply with a name and the area, for example: Rupganj plot, Rupganj", command: "/pin", placeholder: "Rupganj plot, Rupganj" },
   hireown: { text: "What must a good applicant have or be able to do? Reply with 3 to 6 things, split by commas.", command: "/hire mine", placeholder: "has sold property, visits sites, speaks English" },
   igkey: { text: "Which word should people send, and what should I reply? Put the word first, then a colon. For example: PRICE: Here is our price list for Bashundhara", command: "/ig key", placeholder: "PRICE: Here is our price list for Bashundhara" },
+  // MRA's writing tools (mktg.ts), from Social > Write and check
+  hooks: { text: "What is the video about? Reply with the topic. I'll write 3 hooks: what to say, the words on screen and the first move.", command: "/hooks", placeholder: "Stamp duty and the costs buyers forget" },
+  script: { text: "What is the video about? Reply with the topic and any facts it must use. I'll write a 30 second script, beat by beat.", command: "/script", placeholder: "Why the khatian must match the seller's name" },
+  score: { text: "Paste the script or the caption. I'll score it out of 100 and give the top 3 fixes.", command: "/score", placeholder: "MOST BUYERS MISS THIS FEE. Check the papers first. Save this." },
+  cta: { text: "What is the video about? Reply with the topic. If people should comment a word, put it first, like FLAT: buying a flat.", command: "/cta", placeholder: "FLAT: buying a flat in Bashundhara" },
+  blogbrief: { text: "What should the blog post be about? Reply with the topic. I'll plan the keyword, title, link name and outline.", command: "/blogbrief", placeholder: "Ready flat or under construction in Bashundhara" },
+  repurpose: { text: "Paste the finished script. I'll make a carousel, a LinkedIn post, a WhatsApp message, a Story and a new hook from it.", command: "/repurpose", placeholder: "Imagine you pay for a flat and the papers name someone else" },
+  review: { text: "Paste the caption. Put the platform first if you like, like instagram: then the caption. I'll check it against MRA's rules.", command: "/review", placeholder: "Buying a flat? Read the installment sheet first. Save this." },
   evaladd: { text: "Reply with a test question, then | must: words the right answer needs. For example: Stamp duty on a flat? | must: 1%", command: "/eval add", placeholder: "question | must: word, word" },
 };
 export const isPromptKind = (s: string): s is PromptKind => s in PROMPTS;
@@ -175,7 +173,7 @@ export function rewriteTaps(update: any, botPrompts = PROMPTS): boolean {
 
 // ---------- inline buttons for each kind of answer ----------
 
-export const AGENDA_BUTTONS = kb([[cmdBtn("📅 Today", "/today"), cmdBtn("🌅 Tomorrow", "/tomorrow"), cmdBtn("🗓 This week", "/week")]]);
+export const AGENDA_BUTTONS = kb([[cmdBtn("Today", "/today"), cmdBtn("Tomorrow", "/tomorrow"), cmdBtn("This week", "/week")]]);
 export const BRIEF_BUTTONS = kb([[cmdBtn("🗓 This week", "/week"), cmdBtn("⏰ Reminders", "/reminders"), cmdBtn("🧠 What I learned", "/learn")]]);
 export const ALERT_BUTTONS = kb([[cmdBtn("💻 Laptop on?", "/status"), cmdBtn("🔔 Stop laptop alerts", "/alerts off")]]);
 export const FEEDBACK_FIX_BUTTONS = kb([[promptBtn("Tell me the right answer", "fix")]]);
@@ -194,11 +192,9 @@ export function firedReminderButtons(id: number): Markup | undefined {
 export function toggleButtons(command: string, on: boolean): Markup | undefined {
   return kb([[cmdBtn(on ? "Turn off" : "Turn on", `${command} ${on ? "off" : "on"}`)]]);
 }
-export function learnButtons(on: boolean, canUndo: boolean): Markup | undefined {
-  const row2: Btn[] = [];
-  if (canUndo) row2.push(cmdBtn("Undo last change", "/learn undo"));
-  row2.push(cmdBtn(on ? "Pause learning" : "Resume learning", on ? "/learn off" : "/learn on"));
-  return kb([[cmdBtn("See lessons", "/learn lessons"), cmdBtn("Learn now", "/learn now"), cmdBtn("Claude teaches", "/teach")], [cmdBtn("✅ Check my answers", "/eval"), ...row2]]);
+export function learnButtons(on: boolean, _canUndo: boolean): Markup | undefined {
+  // 3 choices (his rule, 28 Dec). Undo, Teach now and the test questions sit under Settings > Learning.
+  return kb([[cmdBtn("See lessons", "/learn lessons")], [cmdBtn("Learn now", "/learn now")], [cmdBtn(on ? "Pause learning" : "Resume learning", on ? "/learn off" : "/learn on")]]);
 }
 export function lessonsButtons(topics: string[]): Markup | undefined {
   const rows: Btn[][] = [];

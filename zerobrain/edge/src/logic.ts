@@ -3,6 +3,7 @@ import { STYLE_RULE } from "./style";
 
 import VENTURE_FILE from "../../ventures.json";
 import { knowledgeBlock } from "./knowledge";
+import { kbBlock, type KbSection } from "./kb";
 
 export const HOLD_TOKEN = "HOLD_FOR_LAPTOP";
 
@@ -79,6 +80,8 @@ export type MemCmd =
   | { op: "forget"; name: string }
   | { op: "list" }
   | { op: "ventures" }
+  /** cloud /tidy (laptop off): merge repeated facts; restore brings one back */
+  | { op: "tidy"; restore?: string }
   | { op: "usage"; msg: string };
 
 /** `/remember [name:] <fact>`, `/forget <name>`, `/memory`, `/ventures`, `/venture <key> <note>`. Same grammar as the laptop. */
@@ -105,6 +108,10 @@ export function parseMemoryCommand(text: string): MemCmd | null {
       return { op: "list" };
     case "/ventures":
       return { op: "ventures" };
+    case "/tidy": {
+      const r = arg.match(/^restore\s+(\S+)$/i);
+      return r ? { op: "tidy", restore: r[1] } : { op: "tidy" };
+    }
     case "/venture": {
       const [key, ...noteParts] = restParts;
       const v = key ? VENTURES.find((x) => x.key === key.toLowerCase() || x.name.toLowerCase() === key.toLowerCase() || x.aliases.includes(key.toLowerCase())) : undefined;
@@ -141,7 +148,7 @@ export function pickFacts(facts: Fact[], query: string, k = 8): Fact[] {
 }
 
 /** The cloud's system prompt: who it is, the venture profile, what it can and cannot do, and the shared facts. */
-export function edgeSystem(query: string, facts: Fact[] = []): string {
+export function edgeSystem(query: string, facts: Fact[] = [], learned: KbSection[] = []): string {
   const parts = [
     `You are zerobrain, the assistant of ${VENTURE_OWNER || "the owner"}.`,
     profileFor(query),
@@ -156,6 +163,8 @@ export function edgeSystem(query: string, facts: Fact[] = []): string {
   }
   const known = knowledgeBlock(query);
   if (known) parts.push(known);
+  const kb = kbBlock(query, learned);
+  if (kb) parts.push(kb);
   return parts.join("\n");
 }
 

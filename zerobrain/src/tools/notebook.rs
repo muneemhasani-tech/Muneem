@@ -24,6 +24,9 @@ pub struct NotebookConfig {
     pub tags: String,
     /// Seconds to wait for all answers (NOTEBOOKLM_TIMEOUT_S, default 150).
     pub timeout_s: u64,
+    /// Where answers a quoted source backed are kept for the nightly fold into the fact notes (src/kb.rs);
+    /// `None` keeps nothing.
+    pub inbox: Option<std::path::PathBuf>,
 }
 
 pub struct NotebookTool {
@@ -214,6 +217,15 @@ impl NotebookTool {
             }
         }
         kept.sort();
+        if !kept.is_empty() {
+            if let Some(inbox) = &self.cfg.inbox {
+                let names: Vec<&str> = kept.iter().filter_map(|k| k.lines().next()).map(|l| l.trim_matches(['[', ']'])).collect();
+                let source = format!("NotebookLM, {}", names.join(", "));
+                if let Err(e) = crate::kb::record(inbox, question, &kept.join("\n\n"), &source) {
+                    eprintln!("fact notes: could not keep a NotebookLM answer: {e}");
+                }
+            }
+        }
         if kept.is_empty() {
             if let Some(f) = failures.iter().find(|f| explain_failure(f).contains("nlm login")) {
                 return explain_failure(f);
@@ -285,7 +297,7 @@ mod tests {
     use super::*;
 
     fn cfg(bin: &str, notebooks: &str) -> NotebookConfig {
-        NotebookConfig { bin: bin.into(), notebooks: notebooks.into(), tags: "mra-facts".into(), timeout_s: 30 }
+        NotebookConfig { bin: bin.into(), notebooks: notebooks.into(), tags: "mra-facts".into(), timeout_s: 30, inbox: None }
     }
 
     const GOOD: &str = r#"{"answer":"The **stamp duty rate is 1.5%** [1].\n\n🏢 If you are looking at a new flat, I can also break down VAT.","references":[{"cited_text":"Stamp Duty : 1.5% (proposals exist to lower to 1%). Registration Fee : 1% ."}]}"#;

@@ -97,7 +97,7 @@ mod policy_coverage {
             Arc::new(email::EmailSendTool::new(Arc::new(NoMail), "a@b.co".into(), 1)),
             Arc::new(email_read::EmailReadTool { source: Arc::new(NoSource) }),
             Arc::new(browser::BrowserReadTool::new(vec![])),
-            Arc::new(notebook::NotebookTool { cfg: notebook::NotebookConfig { bin: "nlm".into(), notebooks: String::new(), tags: "mra".into(), timeout_s: 1 } }),
+            Arc::new(notebook::NotebookTool { cfg: notebook::NotebookConfig { bin: "nlm".into(), notebooks: String::new(), tags: "mra".into(), timeout_s: 1, inbox: None } }),
             Arc::new(computer::ComputerRunTool::new(vec![], d.path().into(), d.path().into(), vec![], false, 1)),
         ];
         let b = Broker::standard();

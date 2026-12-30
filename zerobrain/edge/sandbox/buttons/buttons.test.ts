@@ -7,37 +7,61 @@ import { rewriteTaps } from "../../src/buttons";
 import { readingGrade } from "../messages";
 import { d1 } from "../../test/d1";
 import { AFTER_FILE, AREAS_HOME, JOBS } from "./map";
-import { areaOf, commandFor, didYouMean, everythingScreen, fileScreen, homeScreen, jobScreen, tap, understood, walk } from "./sim";
+import { PARKED } from "../../src/tapmap";
+import { areaOf, choices, commandFor, didYouMean, fileScreen, homeScreen, jobScreen, tap, understood, walk } from "./sim";
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
-describe("every ZeroBrain job is a few taps away", () => {
+describe("every ZeroBrain job is a few taps away, and no screen has more than 3 choices", () => {
   const paths = walk();
   const reached = new Map<string, number>();
-  for (const p of paths) if (p.screen.kind === "run") {
-    const id = p.path.find((d) => d.startsWith("j:"))?.slice(2) ?? p.path.at(-1)!.split(":")[1];
-    reached.set(id, Math.min(reached.get(id) ?? 99, p.taps));
+  const jobOf = (d: string) => JOBS.find((j) => d === `j:${j.id}` || d.startsWith(`s:${j.id}:`) || (j.prompt && d === `p:${j.prompt}`) || (j.where === "laptop" && !j.steps?.length && d === j.command))?.id;
+  for (const p of paths) {
+    const last = p.path.at(-1);
+    const id = last && jobOf(last);
+    if (id && (p.screen.kind === "run" || p.screen.kind === "prompt" || p.screen.kind === "step")) {
+      const opened = p.path.findIndex((d) => jobOf(d) === id);
+      reached.set(id, Math.min(reached.get(id) ?? 99, opened + 1));
+    }
   }
 
-  it("each job is in exactly one area and in Everything", () => {
+  it("each job sits in exactly one menu, and every menu holds 3 or fewer", () => {
     for (const j of JOBS) {
       const homes = AREAS_HOME.filter((a) => a.groups.some((g) => g.jobs.includes(j.id)));
       expect(homes.length, j.id).toBe(1);
     }
-    const all = new Set<string>();
-    for (let p = 0; p < 20; p++) {
-      const s = everythingScreen(p);
-      s.buttons.flat().forEach((b) => b.data.startsWith("j:") && all.add(b.data.slice(2)));
-      if (!s.buttons.flat().some((b) => b.text === "More ›")) break;
-    }
-    expect(all.size).toBe(JOBS.length);
+    for (const m of AREAS_HOME) expect(m.groups.flatMap((g) => g.jobs).length, m.id).toBeLessThanOrEqual(3);
   });
 
-  it("a job with no questions runs in 2 taps; with questions, 2 plus one tap each", () => {
+  it("every job opens within 4 taps of Home", () => {
     for (const j of JOBS) {
-      const want = 2 + (j.steps?.filter((s) => s.chips.length).length ?? 0);
-      if (j.steps?.some((s) => !s.chips.length)) continue; // asks him to type or say it (search words, a fact)
-      expect(reached.get(j.id), j.id).toBeLessThanOrEqual(want);
+      if (PARKED.has(j.id)) { expect(reached.has(j.id), `${j.id} is switched off and must not be in the menus`).toBe(false); continue; }
+      expect(reached.has(j.id), j.id).toBe(true);
+      expect(reached.get(j.id)!, j.id).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("no screen shows more than 3 choices (Back, Home, Settings, Next and Cancel are not choices)", () => {
+    for (const p of paths) expect(choices(p.screen).length, `${p.path.join(" > ")}: ${choices(p.screen).map((b) => b.text).join(", ")}`).toBeLessThanOrEqual(3);
+    expect(choices(fileScreen("photo")).length).toBeLessThanOrEqual(3);
+    expect(choices(fileScreen("document")).length).toBeLessThanOrEqual(3);
+  });
+
+  it("every chip of a question that can't be typed is still reachable, through More…", () => {
+    for (const j of JOBS) {
+      (j.steps ?? []).forEach((s, si) => {
+        if (s.other || !s.chips.length) return;
+        const picks = Array(si).fill(0);
+        const seen = new Set<string>();
+        let screen = jobScreen(j.id, picks);
+        for (let guard = 0; guard < 6; guard++) {
+          choices(screen).forEach((b) => b.data.startsWith(`s:${j.id}:`) && seen.add(b.data));
+          const more = screen.buttons.flat().find((b) => b.text === "More…");
+          if (!more) break;
+          screen = tap(more.data);
+        }
+        expect(seen.size, `${j.id} step ${si}`).toBe(s.chips.length);
+      });
     }
   });
 
@@ -58,35 +82,37 @@ describe("every ZeroBrain job is a few taps away", () => {
   it("buttons are short, clear and fit Telegram's limits", () => {
     for (const p of paths) {
       for (const b of p.screen.buttons.flat()) {
-        expect(bytes(b.data), b.data).toBeLessThanOrEqual(64);
+        expect(bytes(b.data), b.data).toBeLessThanOrEqual(62); // "t:" goes in front
         expect(b.text.length, b.text).toBeLessThanOrEqual(26);
       }
-      expect(p.screen.buttons.flat().length, p.screen.text).toBeLessThanOrEqual(16);
-      if (p.screen.kind !== "run" && p.screen.text.split(/\s+/).length >= 4) expect(readingGrade(p.screen.text), p.screen.text).toBeLessThanOrEqual(8);
+      const ask = p.screen.text.split("\n\n").at(-1)!; // the question itself, not the answers picked so far
+      if (!["run", "other", "prompt"].includes(p.screen.kind) && ask.split(/\s+/).length >= 4) expect(readingGrade(ask), ask).toBeLessThanOrEqual(8);
     }
   });
 
   it("every screen has a way back home, and no screen is a dead end", () => {
     for (const p of paths) {
-      if (p.screen.kind === "home") continue;
+      if (p.screen.kind === "home" || p.screen.buttons.length === 0) continue;
       expect(p.screen.buttons.flat().some((b) => b.data === "h"), p.path.join(" > ")).toBe(true);
     }
   });
 
-  it("home keeps the 9 areas, one symbol each, and none repeats", () => {
-    const h = homeScreen().buttons.flat();
-    expect(h).toHaveLength(9);
-    const syms = h.map((b) => [...b.text][0]);
-    expect(new Set(syms).size).toBe(9);
+  it("home has the 3 parts in plain words, and Settings in its bottom row", () => {
+    const h = homeScreen();
+    expect(choices(h).map((b) => b.text)).toEqual(["My day ›", "Property ›", "MRA ›"]);
+    expect(h.buttons.at(-1)!.map((b) => b.text)).toEqual(["Settings ›"]);
+    expect(choices(tap("a:settings")).map((b) => b.text)).toEqual(["Laptop ›", "Memory ›", "Learning ›"]);
+    // no emoji on any button of the menu (30 Dec)
+    for (const p of walk()) for (const b of p.screen.buttons.flat()) expect(/\p{Extended_Pictographic}/u.test(b.text), b.text).toBe(false);
   });
 });
 
 describe("questions are answered by chips, and the answers are real", () => {
   it("Registration cost: flat from a developer, 1 crore", async () => {
     const s1 = tap("j:cost");
-    expect(s1.text).toBe("What is being sold?");
+    expect(s1.text).toBe("Registration cost\n\nWhat is being sold?");
     const s2 = tap(s1.buttons[0][0].data);
-    expect(s2.text).toBe("Deed value?");
+    expect(s2.text).toBe("Registration cost: Flat from a developer\n\nDeed value?");
     const done = tap(s2.buttons.flat().find((b) => b.text === "1 crore")!.data);
     expect(done.text).toBe("/cost 1cr flat developer");
     const r = await costCommand({ DB: d1(), now: () => Date.UTC(2026, 11, 23) } as any, "1cr flat developer");
@@ -103,18 +129,19 @@ describe("questions are answered by chips, and the answers are real", () => {
     expect(investCommand(run("invest")).text.length).toBeGreaterThan(40);
   });
 
-  it("Back goes one question back; Other asks to type or say it", () => {
+  it("Back goes one question back; Type or say it asks him to type", () => {
     const s2 = tap("s:emi:2");
     const back = s2.buttons.flat().find((b) => b.text === "‹ Back")!;
-    expect(tap(back.data).text).toBe("Price?");
-    const other = s2.buttons.flat().find((b) => b.text === "Other…")!;
-    expect(tap(other.data).text).toMatch(/Type it or send a voice note/);
+    expect(tap(back.data).text).toBe("Loan payment\n\nPrice?");
+    const other = s2.buttons.flat().find((b) => b.text === "Type or say it")!;
+    expect(tap(other.data).text).toMatch(/Type it below/);
   });
 
-  it("a photo, file or voice note with no caption gets buttons, and each sets the caption the bot knows", () => {
-    expect(fileScreen("photo").buttons.flat().map((b) => b.text)).toContain("Khatian");
+  it("a photo or file with no caption gets buttons, and each sets the caption the bot knows", () => {
+    expect(fileScreen("photo").buttons.flat().map((b) => b.text)).toContain("More…");
+    expect(tap("fm:photo").buttons.flat().map((b) => b.text)).toContain("Khatian");
     for (const [, caption] of AFTER_FILE.photo) if (caption.startsWith("/")) expect(parseCloudCommand(caption + " now")).not.toBeNull();
-    expect(tap("f:photo:2").text).toBe("khatian");
+    expect(tap("f:photo:2").kind).toBe("run");
   });
 });
 
@@ -134,7 +161,6 @@ describe("typing still works, and loose messages get 'Did you mean' buttons", ()
     ["that's wrong", "bad"],
     ["near schools gulshan 2", "place"],
     ["rent or buy 1.4cr", "invest"],
-    ["edit the video", "edit"],
     ["stop", "stop"],
     ["morning brief", "brief_now"],
   ];
@@ -154,8 +180,8 @@ describe("typing still works, and loose messages get 'Did you mean' buttons", ()
 
 describe("the preview", () => {
   it("is written", () => {
-    expect(readFileSync(new URL("./preview.txt", import.meta.url), "utf8")).toMatch(/📅 My day/);
-    expect(areaOf("plot")).toBe("property");
+    expect(readFileSync(new URL("./preview.txt", import.meta.url), "utf8")).toMatch(/My day ›/);
+    expect(areaOf("plot")).toBe("checkplot_m");
     expect(jobScreen("today").kind).toBe("run");
   });
 });

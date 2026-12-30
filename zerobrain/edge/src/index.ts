@@ -18,8 +18,10 @@ import { plotCommand, plotReport, savePlotFacts, splitPlotData, type PlotDeps } 
 import { afterMarkup, fileButtons, fileCaption, relatedRows, tapScreen, type Pick, type TapResult, type Typed } from "./tapmenu";
 import { ALBUM_MAX, DRAFT_TTL_MS, allMask, mediaMessage, picked, platformsScreen, scheduleArg, whenScreen, wizScreen, type Draft, type WizResult } from "./postwiz";
 import { CAP_ORDER, captionMessages, parseCaptions, type CapPlatform } from "./voice";
+import { mktgCommand, splitTrigger, type Tool } from "./mktg";
 import { parseLearnCommand } from "./learn";
 import { MAX_PDF_BYTES, acquiredLines, acquiredTick, loadAcquired, refreshAcquired, type AcqDeps } from "./acquired";
+import { EVERY_USAGE, JOB_PREFIX, isJob, jobAsk, jobLabel, leadsText, parseEvery, tidyPlan, type LeadRow } from "./cloud247";
 import { cloudPosts, isPostsAsk, mirrorReply, NOTES_SYSTEM, parseMirror, renderNotes, wantsNotes, wrongAsFix, type Mirror } from "./offline";
 import {
   ALLOWED_UPDATES,
@@ -127,8 +129,6 @@ import {
   MENU_KEYBOARD,
   MENU_VERSION,
   MENU_TEXT,
-  MORE_KEYBOARD,
-  PROPERTY_KEYBOARD,
   Markup,
   PROMPTS,
   evalListButtons,
@@ -143,6 +143,8 @@ import {
   kb,
   cmdBtn,
   promptBtn,
+  type Btn,
+  type PromptKind,
 } from "./buttons";
 import { guardMessages } from "./privacy";
 import { JOB_NAMES as JOB_LIST, jobOf as jobOfName, flushHeld, govHousekeeping, governedSend, isStopped, jobCommand, jobOn, jobsText, setStop, stopCommandOf, stopState, type GovDeps, type JobName, type MsgClass, type StopBy } from "./safety";
@@ -159,6 +161,8 @@ import { SOCIAL_HELP, SchedDeps, albumPart, queueCommand, scheduleCommand, sched
 
 export interface Env {
   DB: D1Database;
+  /** "off" turns the writing tools off (/hooks /script /score /cta /blogbrief /repurpose /review); default on */
+  MKTG_TOOLS?: string;
   AI?: Ai;
   TELEGRAM_BOT_TOKEN: string;
   TELEGRAM_USER_ID: string;
@@ -465,6 +469,29 @@ async function memoryCommand(env: Env, cmd: MemCmd): Promise<string> {
       const rows = await env.DB.prepare("SELECT slug, text FROM mem_facts WHERE deleted = 0 ORDER BY slug LIMIT 25").all<{ slug: string; text: string }>();
       return rows.results.length ? rows.results.map((r) => `${r.slug}: ${r.text.slice(0, 80)}`).join("\n") : "no remembered facts yet. /remember [name:] <fact>";
     }
+    case "tidy": {
+      // the laptop is off: tidy the shared memory in D1; the copies are forgotten (synced) and kept in a journal
+      const journal: Array<{ slug: string; text: string; tags: string; keep: string; at: number }> = JSON.parse((await kvGet(env, "tidy_journal")) ?? "[]");
+      if (cmd.restore) {
+        const j = journal.find((x) => x.slug === cmd.restore);
+        if (!j) return `Nothing set aside as '${cmd.restore}'. /tidy shows what it merged.`;
+        const err = await putFact(env, { slug: j.slug, text: j.text, tags: j.tags ? j.tags.split(",") : [] }, "cloud");
+        if (err) return `❌ ${err}`;
+        await kvSet(env, "tidy_journal", JSON.stringify(journal.filter((x) => x.slug !== j.slug)));
+        return `🧠 Brought back '${j.slug}'.`;
+      }
+      const rows = await env.DB.prepare("SELECT slug, text, tags, rev FROM mem_facts WHERE deleted = 0 ORDER BY rev LIMIT 500").all<{ slug: string; text: string; tags: string; rev: number }>();
+      const plan = tidyPlan(rows.results);
+      if (!plan.length) return `🧹 Memory is tidy: ${rows.results.length} facts, no repeats.`;
+      const bySlug = new Map(rows.results.map((r) => [r.slug, r]));
+      for (const p of plan) {
+        const f = bySlug.get(p.drop)!;
+        journal.push({ slug: f.slug, text: f.text, tags: f.tags, keep: p.keep, at: now() });
+        await putFact(env, { slug: p.drop, deleted: true }, "cloud");
+      }
+      await kvSet(env, "tidy_journal", JSON.stringify(journal.slice(-200)));
+      return [`🧹 Merged ${plan.length} repeated fact${plan.length > 1 ? "s" : ""}:`, ...plan.slice(0, 15).map((p) => `• '${p.drop}' was a copy of '${p.keep}'`), "", "Bring one back with /tidy restore <name>."].join("\n");
+    }
     case "ventures": {
       const lines = [fullProfile()];
       for (const v of VENTURES) {
@@ -595,6 +622,7 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
     if (cr.kind === "cloud" && cr.cmd.op === "schedule") return okm(inc.text, await scheduleCommand(schedDeps(env), cr.cmd.arg, body, inc.edited));
     if (cr.kind === "cloud" && cr.cmd.op === "tap") return tapAnswer(env, cr.cmd.arg, inc, body, updateId, start, okm);
     if (cr.kind === "cloud" && cr.cmd.op === "captions") return okm(inc.text || "/captions", await captionsCommand(env, cr.cmd.arg, start));
+    if (cr.kind === "cloud" && cr.cmd.op === "mktg") return okm(inc.text || `/${cr.cmd.tool}`, await mktgRun(env, cr.cmd.tool, cr.cmd.arg, start));
     if (cr.kind === "video") {
       // a video he sends opens the posting buttons (postwiz.ts); nothing is posted until he approves each card
       const d: Draft = { kind: "video", message: mediaMessage(body?.message), text: inc.text.trim(), mask: 0, at: now() };
@@ -708,7 +736,8 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
         }
         const ctx = await memoryContext(env, inc.text);
         const used = await lessonsFor(env, inc.text);
-        const system = withLessons(edgeSystem(inc.text, ctx.facts), used);
+        const learned = (await loadMirror(env))?.kb ?? [];
+        const system = withLessons(edgeSystem(inc.text, ctx.facts, learned), used);
         const a = await ask(env, buildMessages(system, ctx.turns, inc.text), start, { kind });
         // a held reply is passed on as it is; any other answer gets the code checks (no unchecked prices, no hidden plan)
         const out = isHoldReply(a.text) ? a.text : cloudChecked(a.text, inc.text, ctx.turns, system);
@@ -1006,6 +1035,30 @@ async function captionsCommand(env: Env, arg: string, start: number): Promise<Ou
   return { text: `✍️ ${got.length} captions above, in MRA's voice. Check every line before you use one.\n\nTo post one: send the video, tap where it goes, then "✏️ Type new text" and paste the caption.` };
 }
 
+/** Buttons under a writing tool's answer: the next likely tool (the tools read the owner's text, so each opens its
+ *  one-line prompt). */
+const MKTG_NEXT: Record<Tool, Array<[string, PromptKind]>> = {
+  hooks: [["Script", "script"], ["Call to action", "cta"]],
+  script: [["Score it", "score"], ["Other versions", "repurpose"]],
+  score: [["Check a caption", "review"], ["Hooks", "hooks"]],
+  cta: [["Write captions", "captions"], ["Check a caption", "review"]],
+  blogbrief: [["Hooks", "hooks"], ["Script", "script"]],
+  repurpose: [["Write captions", "captions"], ["Blog plan", "blogbrief"]],
+  review: [["Score it", "score"], ["Write captions", "captions"]],
+};
+
+/** /hooks /script /score /cta /blogbrief /repurpose /review (mktg.ts): free AI for content only, rulebook checks in
+ *  code, at most 3 calls inside the one answer's time budget. Every message but the last goes out on its own. */
+async function mktgRun(env: Env, tool: Tool, arg: string, start: number): Promise<Out> {
+  const r = await mktgCommand({ on: (env.MKTG_TOOLS ?? "").trim().toLowerCase() !== "off", ask: (messages, o) => askLLM(env, messages, start, o.kind) }, tool, arg);
+  for (const m of r.messages.slice(0, -1)) await tgSend(env, m);
+  const rows: Btn[][] = [MKTG_NEXT[tool].map(([label, k]) => promptBtn(label, k))];
+  // a call to action with a trigger word: one tap sets up its reply, if nothing answers the word yet
+  const kw = tool === "cta" && r.calls ? splitTrigger(arg).word : null;
+  if (kw && !(await hasRule(env.DB, kw).catch(() => true))) rows.unshift([cmdBtn(`🔗 Reply to ${kw} with the checklist`, `/ig checklist ${kw}`)]);
+  return { text: r.messages.at(-1) ?? "", markup: r.calls ? kb(rows) : undefined };
+}
+
 /** A tap in the button menu (tapmenu.ts). Screens replace the message that was tapped, so the chat stays short;
  *  a finished job runs its command and adds next-step, Back and Home buttons under the answer. */
 async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, updateId: number, start: number, okm: (q: string, out: Out) => Promise<boolean>): Promise<boolean> {
@@ -1060,6 +1113,7 @@ async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, update
       await kvSet(env, "tap_wait", "null");
       const c = r.command;
       let out: Out;
+      const isAgenda = parseCloudCommand(c)?.op === "agenda";
       if (/^\/status\b/i.test(c)) out = await cloudCommand(env, { op: "status" }, inc, updateId);
       else {
         const cc = parseCloudCommand(c);
@@ -1068,7 +1122,9 @@ async function tapAnswer(env: Env, arg: string, inc: Incoming, body: any, update
         else if (lc) out = await learnCommand(env, lc, { ...inc, text: c });
         else out = { text: `Tap to send: ${c}` };
       }
-      return okm(c, { ...out, markup: afterMarkup(r.after, out.markup) });
+      // the calendar's own day buttons repeat the menu's next steps, so a tapped calendar answer shows only those
+      const own = isAgenda && r.after.length ? undefined : out.markup;
+      return okm(c, { ...out, markup: afterMarkup(r.after, own) });
     }
   }
 }
@@ -1256,7 +1312,7 @@ async function remindersList(env: Env): Promise<string> {
   const rows = await env.DB.prepare("SELECT id, due, text, repeat FROM reminders WHERE done = 0 ORDER BY due LIMIT 30").all<{ id: number; due: number; text: string; repeat: string | null }>();
   if (!rows.results.length) return "No reminders yet. Tap New reminder to add one.";
   const off = tzOff(env);
-  return ["⏰ Your reminders:", ...rows.results.map((r) => `#${r.id} ${fmtWhen(r.due, now(), off)} ${r.text}${r.repeat ? ` (every ${r.repeat})` : ""}`), "", "Tap Remove under a reminder to delete it."].join("\n");
+  return ["⏰ Your reminders:", ...rows.results.map((r) => `#${r.id} ${fmtWhen(r.due, now(), off)} ${isJob(r.text) ? jobLabel(r.text) : r.text}${r.repeat ? ` (every ${r.repeat})` : ""}`), "", "Tap Remove under a reminder to delete it."].join("\n");
 }
 
 async function findText(env: Env, q: string): Promise<string> {
@@ -1324,6 +1380,18 @@ async function cloudCommandText(env: Env, cmd: CloudCmd, inc: Incoming): Promise
       if ((n?.n ?? 0) >= 100) return "You have 100 reminders waiting; remove some with /unremind first.";
       const row = await env.DB.prepare("INSERT INTO reminders (due, text, repeat, created) VALUES (?, ?, ?, ?) RETURNING id").bind(w.due, text, w.repeat, now()).first<{ id: number }>();
       return `⏰ Got it (#${row?.id}): ${fmtWhen(w.due, now(), off)}${w.repeat ? `, then every ${w.repeat}` : ""}, "${text}". It goes off even when the laptop is off.`;
+    }
+    case "every": {
+      // a repeating cloud job: saved as a repeating reminder; when due, the cron starts a cloud job (cloud247.ts)
+      if (inc.edited) return "Edits don't change jobs. Use /reminders and /unremind, then /every again.";
+      if (!cmd.arg) return EVERY_USAGE;
+      const w = parseEvery(cmd.arg, now(), off);
+      if ("error" in w) return w.error;
+      const ask = redactSecrets(cleanText(w.ask, 480), secretsOf(env));
+      const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM reminders WHERE done = 0").first<{ n: number }>();
+      if ((n?.n ?? 0) >= 100) return "You have 100 reminders and jobs waiting; remove some with /unremind first.";
+      const row = await env.DB.prepare("INSERT INTO reminders (due, text, repeat, created) VALUES (?, ?, ?, ?) RETURNING id").bind(w.due, JOB_PREFIX + ask, w.repeat, now()).first<{ id: number }>();
+      return `🛠 Repeating job saved (#${row?.id}): first run ${fmtWhen(w.due, now(), off)}, then every ${w.repeat}, "${ask}". It runs in the cloud, so it works with the laptop off. Remove it with /unremind ${row?.id}.`;
     }
     case "reminders":
       return remindersList(env);
@@ -1395,6 +1463,8 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return queueCommand(schedDeps(env), cmd.arg);
     case "captions":
       return captionsCommand(env, cmd.arg, now());
+    case "mktg":
+      return mktgRun(env, cmd.tool, cmd.arg, now());
     case "posthow":
       return { text: POST_HOW };
     case "place":
@@ -1411,8 +1481,11 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
       return tourCommand(spatialDeps(env), cmd.arg);
     case "edit":
       return editCommand({ DB: env.DB, now }, cmd.arg);
-    case "property":
-      return { text: PROPERTY_HELP, markup: PROPERTY_KEYBOARD };
+    case "property": {
+      // the Property menu: 3 choices (his rule, 28 Dec); PROPERTY_HELP still lists the typed commands
+      const r = tapScreen("a:property") as Extract<TapResult, { kind: "screen" }>;
+      return { text: `${PROPERTY_HELP}\n\n${r.text}`, markup: r.markup };
+    }
     case "cost":
       return costCommand(propDeps(env), cmd.arg);
     case "emi":
@@ -1452,8 +1525,10 @@ async function cloudCommand(env: Env, cmd: CloudCmd, inc: Incoming, updateId = 0
     case "menu":
       await kvSet(env, "menu_version", MENU_VERSION);
       return { text: MENU_TEXT, markup: MENU_KEYBOARD };
-    case "more":
-      return { text: "More things I can do. Tap one.", markup: MORE_KEYBOARD };
+    case "more": {
+      const r = tapScreen("h") as Extract<TapResult, { kind: "screen" }>; // Home: 3 choices and Settings
+      return { text: r.text, markup: r.markup };
+    }
     case "status":
       return { text: statusText(await lastSeen(env), now(), timeoutMs(env), await heldCount(env), await brainSeen(env)), markup: ALERT_BUTTONS };
     case "prompt":
@@ -1752,6 +1827,14 @@ function workDeps(env: Env): WorkDeps {
         return (await agenda(env, from, which === "week" ? 7 : 1)) ?? "His calendar is not linked, so there is nothing to read.";
       },
       reminders: () => remindersList(env),
+      leads: async () => {
+        try {
+          const rows = await env.DB.prepare("SELECT username, keyword, comment, channel, status, at FROM ig_leads WHERE at >= ? ORDER BY at DESC LIMIT 200").bind(now() - 7 * 86_400_000).all<LeadRow>();
+          return leadsText(rows.results);
+        } catch {
+          return "No leads are stored yet.";
+        }
+      },
     },
     recordAnswer: (q, a) => recordAnswer(learnDeps(env), q, a, []),
     remember: async (j, reply) => {
@@ -1899,6 +1982,13 @@ async function fireReminders(env: Env) {
       : await env.DB.prepare("UPDATE reminders SET done = 1 WHERE id = ? AND done = 0 RETURNING id").bind(r.id).first();
     if (!claim) continue;
     const late = now() - r.due > 10 * 60_000 ? ` (due ${fmtWhen(r.due, now(), tzOff(env))})` : "";
+    if (isJob(r.text)) {
+      // a repeating cloud job (/every): the cron does the work; the answer arrives when the job is done
+      const ask = jobAsk(r.text);
+      const w = await startWork(workDeps(env), ask, kindOf(ask, false), 0);
+      await tgSend(env, `🛠 Your repeating job #${r.id} started${late}: "${ask}"\n${w.text}`, w.markup);
+      continue;
+    }
     await tgSend(env, `⏰ Reminder: ${r.text}${late}`, firedReminderButtons(r.id));
   }
   await env.DB.prepare("DELETE FROM reminders WHERE done = 1 AND due < ?").bind(now() - 30 * 86_400_000).run();

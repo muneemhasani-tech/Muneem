@@ -323,7 +323,7 @@ impl Teacher {
         write_private(&dir.join("queue.json"), &text)?;
 
         // 3. headless Claude Code, read-only; or the free engine (OpenCode with a private-safe brain), also read-only
-        let engine = self.cfg.code_engine;
+        let engine = self.cfg.code_engine.for_teacher();
         let mut claude_failed: Option<anyhow::Error> = None;
         let mut answer: Option<Value> = None;
         let mut engine_name = "Claude Code";

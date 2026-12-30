@@ -1,12 +1,12 @@
-// SANDBOX ONLY: writes preview.txt (every screen, as it would look) and map.json (for the preview page).
+// SANDBOX ONLY: writes preview.txt (every menu, as it would look) and map.json (for the preview page).
 // Run: npx tsx sandbox/buttons/preview.ts
 import { writeFileSync } from "node:fs";
 import { AREAS_HOME, JOBS } from "./map";
 import { didYouMeanScreen, draw, fileScreen, homeScreen, tap, walk } from "./sim";
 
-const out: string[] = ["ZeroBrain, all by tapping (sandbox preview)", ""];
-out.push("== Home (always at the bottom of the chat) ==", draw(homeScreen()), "");
-for (const a of AREAS_HOME) out.push(`== ${a.symbol} ${a.label} ==`, draw(tap(`a:${a.id}`)), "");
+const out: string[] = ["ZeroBrain, all by tapping (sandbox preview). No screen has more than 3 choices.", ""];
+out.push("== Home ==", draw(homeScreen()), "");
+for (const a of AREAS_HOME) if (a.id !== "home") out.push(`== ${a.symbol} ${a.label} ==`, draw(tap(`a:${a.id}`)), "");
 out.push("== A job with questions: Registration cost ==");
 let s = tap("j:cost");
 out.push(draw(s), "");
