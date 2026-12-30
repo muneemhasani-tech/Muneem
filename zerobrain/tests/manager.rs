@@ -219,7 +219,7 @@ async fn a_stop_sent_while_the_laptop_was_off_holds_from_the_heartbeat_and_at_st
     .await;
     // the heartbeat's answer, read by the laptop's own Telegram client, stops the laptop
     let e = env_full(|_| {}, &[("EDGE_URL", &w.url), ("EDGE_KEY", KEY)], Scripted::new(vec![], "hi"));
-    let tg = zerobrain::telegram::Telegram::with_edge(reqwest::Client::new(), "1234567890:TOKEN-SECRET", 42, Some((&w.url, KEY))).unwrap();
+    let tg = zerobrain::telegram::Telegram::with_edge(reqwest::Client::new(), "1234567890:TOKEN-SECRET", 42, Some((w.url.as_str(), KEY))).unwrap();
     let (_, _, stop) = tg.heartbeat(0).await.unwrap();
     assert_eq!(stop, Some((true, at)));
     let hb = w.hits("/edge/heartbeat");
