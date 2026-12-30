@@ -6,7 +6,8 @@
 #   add --yes to skip the one question.
 # Steps: WSL copy updated from this checkout -> every Rust test (no stopping early) -> release build -> Worker tests ->
 # your yes -> laptop swap with a saved copy and automatic rollback -> changed skill settings copied -> Worker deploy ->
-# build files deleted (only the running binary is kept; the last 2 rollback copies are kept).
+# the build cache is KEPT (~/zb-build-cache, owner's rule 31 Dec: never delete it; `deploy/cache.sh save` compresses a
+# copy to D: and Drive), so the next build only redoes what changed (minutes, not the 50 min of a clean build).
 # Never skips or deletes a test; stops before anything live changes if one fails. Nothing here reads or prints .env.
 set -uo pipefail
 BRANCH=claude/lead-verifier-build-spec-ryd2i6
@@ -26,10 +27,14 @@ echo "Putting live: $(git -C "$REPO_WIN" log --oneline -1)"
 
 if [ $DO_LAPTOP = 1 ]; then
   say "1. Laptop copy (WSL) gets the same commit"
-  wsl_u "cd ~/Muneem && git pull -q --ff-only '$REPO_WSL' $BRANCH && git log --oneline -1" || { echo "pull failed; nothing changed"; exit 1; }
+  # Ubuntu sometimes cannot read C: (I/O error); then the same commit comes from GitHub (push it first)
+  wsl_u "cd ~/Muneem && { git pull -q --ff-only '$REPO_WSL' $BRANCH 2>/dev/null || git pull -q --ff-only origin $BRANCH; } && git log --oneline -1" || { echo "pull failed; nothing changed"; exit 1; }
+  [ "$(wsl_u 'git -C ~/Muneem rev-parse --short HEAD')" = "$(git -C "$REPO_WIN" rev-parse --short HEAD)" ] || { echo "Ubuntu copy is not on this commit (push it?); nothing changed"; exit 1; }
 
-  say "2. Every Rust test, then the release build (about 50 min from clean; nothing live changes)"
-  wsl_u 'source ~/.cargo/env; cd ~/Muneem/zerobrain; export PATH=$HOME/zb-browser/bin:$PATH CARGO_TARGET_DIR=target-next
+  say "2. Every Rust test, then the release build (minutes with the kept cache, about 50 min from clean; nothing live changes)"
+  wsl_u 'source ~/.cargo/env; cd ~/Muneem/zerobrain; export PATH=$HOME/zb-browser/bin:$PATH CARGO_TARGET_DIR=$HOME/zb-build-cache
+    [ -d $CARGO_TARGET_DIR ] || [ ! -f ~/zb-cache-backup/latest.tar.xz ] || bash deploy/cache.sh restore
+    T=$HOME/zb-tok/tokenizers; [ -f $T/lfm3-1.7b/tokenizer.json ] && export ZB_TOKENIZERS=$T/qwen2.5-1.5b-instruct/tokenizer.json,$T/lfm3-1.7b/tokenizer.json
     cargo test -j1 --release --no-fail-fast --lib --tests >/tmp/zb-test.log 2>&1; r=$?
     grep -E "^test result" /tmp/zb-test.log | awk "{p+=\$4; f+=\$6} END {print \"Rust tests: \" p \" passed, \" f \" failed\"}"
     [ $r = 0 ] || { grep -E "FAILED|panicked" /tmp/zb-test.log | head -20; exit 1; }
@@ -55,7 +60,7 @@ if [ $DO_LAPTOP = 1 ]; then
     cp -p $B/target/release/zerobrain $R/zerobrain-$S
     for d in $B/skills/*/; do n=$(basename $d); f=$d/skill.json; L=/home/muneem/zb/data/skills/$n/skill.json
       [ -f $f ] && [ -f $L ] && ! cmp -s $f $L && cp -p $L $R/skill-$n-$S.json && install -o muneem -g muneem -m 644 $f $L && echo "skill settings updated: $n"; done
-    systemctl stop zerobrain && install -o muneem -g muneem -m 755 $B/target-next/release/zerobrain $B/target/release/zerobrain && systemctl start zerobrain
+    systemctl stop zerobrain && install -o muneem -g muneem -m 755 /home/muneem/zb-build-cache/release/zerobrain $B/target/release/zerobrain && systemctl start zerobrain
     sleep 10
     if systemctl is-active --quiet zerobrain && tail -30 /home/muneem/zb/zerobrain.log | grep -q "zerobrain up"; then echo "laptop bot is up on the new build"
     else echo "did not come up; rolling back"; tail -5 /home/muneem/zb/zerobrain.log
@@ -73,8 +78,8 @@ if [ $DO_WORKER = 1 ]; then
 fi
 
 if [ $DO_LAPTOP = 1 ]; then
-  say "6. Delete build files (keeps only the running binary)"
-  wsl_u 'cd ~/Muneem/zerobrain; [ -z "$(pgrep -af target-next/)" ] && rm -rf target-next target/debug target/tmp
-    find target/release -mindepth 1 -maxdepth 1 ! -name zerobrain -exec rm -rf {} +; du -sh target ~/zb-rollback; df -h / | tail -1'
+  say "6. Build cache kept (never deleted); sizes"
+  wsl_u 'du -sh ~/zb-build-cache ~/zb-rollback 2>/dev/null; df -h / | tail -1'
+  echo "To back the cache up compressed (D: copy, then upload to Drive): wsl bash ~/Muneem/zerobrain/deploy/cache.sh save"
 fi
 say "Done. Check in Telegram: send /status and one plain question."
