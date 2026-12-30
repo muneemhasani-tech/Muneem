@@ -916,7 +916,10 @@ const CAP_NAMES: Record<CapPlatform, string> = { facebook: "Facebook", instagram
 async function rewritePostWords(env: Env, u: any): Promise<boolean> {
   if (String(env.POST_WORDS ?? "").trim().toLowerCase() === "off") return false;
   const m = u?.message;
-  if (!m || typeof m.text !== "string" || m.reply_to_message || Number(m.from?.id) !== Number(env.TELEGRAM_USER_ID)) return false;
+  if (!m || typeof m.text !== "string" || Number(m.from?.id) !== Number(env.TELEGRAM_USER_ID)) return false;
+  // a reply counts when it answers his own message (the video) or the post buttons; other bot prompts are theirs
+  const r = m.reply_to_message;
+  if (r && !(Number(r.from?.id) === Number(env.TELEGRAM_USER_ID) || (r.from?.is_bot && JSON.stringify(r.reply_markup ?? {}).includes('"t:w:')))) return false;
   if (MEDIA_KEYS.some((k) => m[k] != null) || FORWARD_KEYS.some((k) => m[k] != null)) return false;
   if (!postWords(m.text)) return false;
   let d: Draft | null = null;

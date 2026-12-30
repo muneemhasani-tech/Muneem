@@ -718,11 +718,7 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     // a trial reel (Meta's trial_params, Content Publishing docs, checked 30 Dec 2026): non-followers see it first
     const trial = c.kind === "video" && (c.post.ig_trial === "MANUAL" || c.post.ig_trial === "SS_PERFORMANCE") ? c.post.ig_trial : null;
     const res = await post(`/${ig}/media`, c.kind === "video" ? { media_type: "REELS", video_url: c.media[0].public, caption, ...(trial ? { trial_params: { graduation_strategy: trial } } : {}) } : { image_url: c.media[0].public, caption });
-    if (!res.ok && trial && res.err!.kind === "client") {
-      // Meta refused the trial (the account may not have trial reels): never post a normal reel without asking
-      await c.d.send(`Instagram refused the trial reel for post #${c.post.id} (${res.err!.message.slice(0, 160)}). Nothing went out on Instagram. Post it there as a normal reel instead?`, kb([[cmdBtn("📣 Post as a normal reel", `/queue reel ${c.post.id}`)]]));
-      return { ...r, step: "failed", err: `Instagram refused the trial reel (${res.err!.message.slice(0, 160)}). Nothing went out on Instagram. Tap "Post as a normal reel" to post it the usual way.` };
-    }
+    if (!res.ok && trial && res.err!.kind === "client") return trialRefused(c, r, res.err!.message);
     if (!res.ok) return onError(r, res, now, true, IG_TOKEN_HELP);
     return { ...r, step: "wait", container_id: String(res.data.id), attempts: 0, next_at: now + MIN, err: null };
   }
@@ -743,6 +739,7 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     if (!s.ok) return onError(r, s, now, true, IG_TOKEN_HELP);
     const code = String(s.data?.status_code ?? "");
     if (code === "PUBLISHED") return { ...r, step: "done", err: null, permalink: r.permalink }; // it went out on the try whose answer was lost
+    if ((code === "ERROR" || code === "EXPIRED") && c.post.ig_trial && c.kind === "video") return trialRefused(c, r, `${code}${s.data?.status ? `: ${s.data.status}` : ""}`);
     if (code === "ERROR" || code === "EXPIRED") return { ...r, step: "failed", err: `Instagram could not use the media (${code}${s.data?.status ? `: ${s.data.status}` : ""}). Check the link works and that photos are JPEG.` };
     if (code !== "FINISHED") return waitMore(r, now, c.kind === "video" || c.media.some((m) => m.kind === "video") ? 10 : 5);
     if (c.test) return { ...r, step: "done", ext_id: null, permalink: TEST_DONE.instagram, err: null };
@@ -750,6 +747,7 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     if (!pub.ok) {
       // an unclear answer is checked on the container next tick, never published blind
       if (pub.err!.kind === "transient") return { ...r, step: "verify", next_at: now + MIN, err: "checking whether it went out" };
+      if (pub.err!.kind === "client" && c.post.ig_trial && c.kind === "video") return trialRefused(c, r, pub.err!.message);
       return onError(r, pub, now, true, IG_TOKEN_HELP);
     }
     const id = String(pub.data.id);
@@ -757,6 +755,13 @@ async function igStep(c: Ctx, r: Res): Promise<Res> {
     return { ...r, step: "done", ext_id: id, permalink: link?.ok ? (link.data?.permalink ?? null) : null, err: null };
   }
   return r;
+}
+/** Meta refused the trial reel (the account may not have trial reels): nothing went out on Instagram, and a normal
+ *  reel is never posted without asking him. His tap on the button (/queue reel <id>) posts it the usual way. */
+async function trialRefused(c: Ctx, r: Res, why: string): Promise<Res> {
+  const w = why.slice(0, 160);
+  await c.d.send(`Instagram refused the trial reel for post #${c.post.id} (${w}). Nothing went out on Instagram. Post it there as a normal reel instead?`, kb([[cmdBtn("📣 Post as a normal reel", `/queue reel ${c.post.id}`)]]));
+  return { ...r, step: "failed", err: `Instagram refused the trial reel (${w}). Nothing went out on Instagram. Tap "Post as a normal reel" to post it the usual way.` };
 }
 async function igCarousel(c: Ctx, r: Res, kids: string[], post: (path: string, body: unknown) => Promise<GraphRes>, now: number): Promise<Res> {
   if (!c.budget.left) return { ...r, step: "kids", children: kids.join(","), next_at: now };

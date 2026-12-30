@@ -19,7 +19,7 @@ describe("words that mean posting (postWords)", () => {
     expect(postWords("Here is the video")).toMatchObject({ all: false, private: false, mask: 0 });
   });
   it("other ways he may say it", () => {
-    for (const t of ["post it", "Publish", "upload it on youtube and tiktok", "post everywhere", "done", "go ahead", "Can you post it on all channels?", "post to every platform", "🎤 Post it on Facebook.", "private", "post it as a test", "share the video"]) expect(postWords(t), t).not.toBeNull();
+    for (const t of ["post it", "Publish", "upload it on youtube and tiktok", "post everywhere", "done", "go ahead", "Can you post it on all channels?", "post to every platform", "🎤 Post it on Facebook.", "private", "post it as a test"]) expect(postWords(t), t).not.toBeNull();
     expect(postWords("upload it on youtube and tiktok")!.mask).toBe(8 | 16);
     expect(postWords("post it fb and ig")!.mask).toBe(1 | 2);
     expect(postWords("post it as a test")!.private).toBe(true);
@@ -39,6 +39,15 @@ describe("words that mean posting (postWords)", () => {
       "/post",
       "remind me at 5 to call the bank",
       "done with the khatian? what did it say about the dag",
+      "publish the blog post",
+      "upload the deed to drive",
+      "reply to all the leads",
+      "read all pages of the deed",
+      "send the photo to the lawyer",
+      "share the video with the buyer",
+      "finish the report before the video call",
+      "the",
+      "on",
       "",
     ])
       expect(postWords(t), t).toBeNull();
@@ -186,11 +195,30 @@ describe("typed words while a video waits, through the whole Worker", () => {
     expect((await h.say("post it")).state).toBe("queued");
   });
 
-  it("an unrelated question while a draft is open goes to the laptop", async () => {
+  it("a swipe-reply 'post it' to the video or to its buttons opens the buttons; a reply to another prompt does not", async () => {
     const h = await harness();
     h.laptopOn();
     await h.sendVideo();
-    for (const t of ["What is the stamp duty on a 1200 sqft flat?", "write a post about stamp duty for tomorrow", "/code fix the parser"]) {
+    const reply = async (text: string, to: object) => {
+      const uid = h.nextId();
+      await h.run({ update_id: uid, message: { message_id: 300 + uid, from: { id: 42 }, chat: h.chat, date: 5, text, reply_to_message: to } });
+      return h.DB.raw.prepare("SELECT state, body FROM updates WHERE update_id = ?").get(uid) as { state: string; body: string };
+    };
+    const toVideo = { message_id: 51, from: { id: 42 }, chat: h.chat, date: 1, video: { file_id: "VIDx" } };
+    const toButtons = { message_id: 77, from: { id: 1, is_bot: true }, chat: h.chat, date: 1, text: "Where should this video go? Tap to tick, then Next.", reply_markup: { inline_keyboard: [[{ text: "▫️ Facebook", callback_data: "t:w:p:1" }]] } };
+    const toOther = { message_id: 78, from: { id: 1, is_bot: true }, chat: h.chat, date: 1, text: "Something else. Reply here." };
+    expect((await reply("post it", toVideo)).state).toBe("edge_done");
+    expect((await reply("post it on all channels", toButtons)).state).toBe("edge_done");
+    const other = await reply("post it", toOther);
+    expect(other.state).toBe("queued");
+    expect(JSON.parse(other.body).message.text).toBe("post it");
+  });
+
+  it("an unrelated question or other words while a draft is open go to the laptop", async () => {
+    const h = await harness();
+    h.laptopOn();
+    await h.sendVideo();
+    for (const t of ["What is the stamp duty on a 1200 sqft flat?", "write a post about stamp duty for tomorrow", "/code fix the parser", "publish the blog post", "upload the deed to drive", "reply to all the leads", "read all pages of the deed", "send the photo to the lawyer", "finish the report before the video call", "the"]) {
       const row = await h.say(t);
       expect(row.state, t).toBe("queued");
       expect(JSON.parse(row.body).message.text, t).toBe(t);

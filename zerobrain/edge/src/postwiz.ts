@@ -215,11 +215,14 @@ const NAMED: Array<[RegExp, number]> = [
   [/\b(youtube|yt|shorts)\b/i, 8],
   [/\b(tiktok|tik tok)\b/i, 16],
 ];
-const MEDIA_RE = /video|\b(photos?|pictures?|pics?|clips?|reels?)\b/i;
-const ACT_RE = /\b(post|posting|publish|publishing|upload|uploading|share|finish|finished|complete|send|go)\b/i;
-const VERB_RE = /(^|[\s,.!])(post|publish|upload)(\s+(it|this|that|these|them|the|my|on|to|in|as|now|everywhere|all|every|private|privately|unlisted|please)\b|\s*[.!]*$)/i;
+// "video" as a substring too (he typed "videoin"), but not a video call
+const MEDIA_RE = /video(?!\s*calls?\b)|\b(photos?|pictures?|pics?|clips?|reels?)\b/i;
+// "send" and "share" are left out: "send the photo to the lawyer" is not posting
+const ACT_RE = /\b(post|posting|publish|publishing|upload|uploading|finish|finished)\b/i;
+const POSTING_RE = /\b(post|posting|publish|upload)\b/i;
+const VERB_RE = /(^|[\s,.!])(post|publish|upload)\s+(it|this|that|these|them|now|everywhere|privately|please)\b|^(please\s+)?(post|publish|upload)(\s+it)?\s*[.!]*$/i;
 const HERE_RE = /\b(here is|here's|heres|this is)\s+(the\s+|my\s+)?(video|photo|pic|picture|clip|reel)/i;
-const ALL_RE = /\b(all|every)\b[\w\s]{0,30}?\b(channels?|platforms?|accounts?|socials?|pages?)\b|\beverywhere\b|\b(on|to|in)\s+all\b|\ball\s+of\s+them\b/i;
+const ALL_RE = /\b(all|every)\b[\w\s]{0,30}?\b(channels?|platforms?|socials?)\b|\beverywhere\b|\b(on|to|in)\s+all\b|\ball\s+of\s+them\b/i;
 const PRIVATE_RE = /\b(private|privately|unlisted|only me|self[ _-]?only|test|as a test)\b/i;
 const BARE_RE = /^(ok(ay)?\s+|yes\s+|please\s+)?(finish|finished|done|go|go ahead|do it|send it|complete|private|privately|unlisted|as a test)((\s+(it|this|that|the task|this task|task|now|please|then))*)\s*[.!]*$/i;
 const TRIAL_RE = /\btrial\s*reels?\b/i;
@@ -243,10 +246,19 @@ export function postWords(text: string): PostWords | null {
   // a question is his own question ("what did we post?"), unless it asks for the posting ("can you post it ...?")
   if ((QUESTION_RE.test(t) && !ASK_RE.test(t)) || OTHER_JOB_RE.test(t)) return null;
   const media = MEDIA_RE.test(t);
-  const mean = TRIAL_RE.test(t) || NAMES_ONLY_RE.test(t) || BARE_RE.test(t) || VERB_RE.test(t) || HERE_RE.test(t) || ALL_RE.test(t) || (media && ACT_RE.test(t));
-  if (!mean) return null;
   let mask = 0;
   for (const [re, bit] of NAMED) if (re.test(t)) mask |= bit;
+  const posting = POSTING_RE.test(t);
+  // "all", a platform name or "private" counts only with a posting word ("reply to all the leads" is not posting)
+  const mean =
+    TRIAL_RE.test(t) ||
+    (NAMES_ONLY_RE.test(t) && mask > 0) ||
+    BARE_RE.test(t) ||
+    VERB_RE.test(t) ||
+    HERE_RE.test(t) ||
+    (media && ACT_RE.test(t)) ||
+    ((posting || media) && (ALL_RE.test(t) || mask > 0 || PRIVATE_RE.test(t)));
+  if (!mean) return null;
   const trial: IgTrial | null = TRIAL_RE.test(t) ? (/\bauto|if it does well|automatic/i.test(t) ? "SS_PERFORMANCE" : "MANUAL") : null;
   if (trial) mask |= 2; // a trial reel is on Instagram
   return { mask, all: ALL_RE.test(t), private: PRIVATE_RE.test(t), trial };

@@ -1017,4 +1017,15 @@ describe("Instagram trial reels (30 Dec 2026)", () => {
     expect(bodies[1]).toEqual({ media_type: "REELS", video_url: VID, caption: "Tour" });
     expect((await result("instagram")).step).toBe("done");
   });
+  it("a trial container that ends in ERROR, or a refused publish, asks him too", async () => {
+    const out = await scheduleCommand(deps(), `now ig\nTour\n${VID}`, null, false, [], { igTrial: "SS_PERFORMANCE" });
+    const id = out.text.match(/^🗓 #(\d+)/)![1];
+    await queueCommand(deps(), `ok ${id}`);
+    const calls = mockFetch([limit, [`POST ${IG}/1789/media`, () => res({ id: "K5" })], [`GET ${IG}/K5?`, () => res({ status_code: "ERROR", status: "trial not allowed" })]]);
+    await tick();
+    await tick();
+    expect((await result("instagram")).step).toBe("failed");
+    expect(posts(calls).filter((c) => c.url.endsWith("/media_publish"))).toHaveLength(0);
+    expect(sent.some((s) => /refused the trial reel/.test(s.text) && JSON.stringify(s.markup).includes(`/queue reel ${id}`))).toBe(true);
+  });
 });
