@@ -76,3 +76,18 @@ async fn the_plain_chain_wrapper_scrubs_too() {
     p.chat(ChatRequest { messages: vec![Message::new("user", "mail x@example.com, dag 3381")], ..Default::default() }).await.unwrap();
     assert_eq!(inner.seen.lock().unwrap()[0], "mail [EMAIL], dag 3381");
 }
+
+#[tokio::test]
+async fn an_engine_named_in_private_engines_may_take_a_lead_turn_but_still_sees_scrubbed_text() {
+    // only this test uses engine "pv", so setting the variable can't change the others
+    std::env::set_var("PRIVATE_ENGINES", "pv");
+    let d = tempfile::tempdir().unwrap();
+    let pv = Arc::new(Seen { fail: false.into(), seen: Mutex::new(vec![]) });
+    let r = RoutedLlm::new(vec![Link { engine: engine("pv"), llm: pv.clone() }], zerobrain::engines::catalog().router.clone(), Arc::new(EngineLedger::open(d.path(), 0)));
+    let tag = TurnTag { data_class: Some("lead".into()), ..TurnTag::new("chat", "t-pv") };
+    let req = ChatRequest { messages: vec![Message::new("user", "lead wants 5 katha, call 01700000001")], ..Default::default() };
+    let m = with_turn(tag, r.chat(req)).await.unwrap();
+    assert_eq!(m.content, "ok");
+    let s = pv.seen.lock().unwrap()[0].clone();
+    assert!(s.contains("[PHONE]") && s.contains("5 katha") && !s.contains("01700000001"), "{s}");
+}

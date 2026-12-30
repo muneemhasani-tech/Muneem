@@ -204,12 +204,117 @@ async fn posts_run_here_when_the_cloud_did_not_draft_them() {
     let day = (Utc::now() + chrono::Duration::minutes(tz as i64)).date_naive().to_string();
     until(|| e.daemon.runs.job_day("t-posts", &day).done).await;
     assert!(e.daemon.runs.job_day("t-posts", &day).done && llm.calls() > 0);
-    // checked again before sending, then handed to the approve pack
-    until(|| !w.hits("/edge/manager/drafts").is_empty()).await;
+    // checked again before sending; the approve pack hand-off is off by default (POSTS_TO_PACK)
+    until(|| w.hits("/edge/manager/day").len() >= 2).await;
     assert_eq!(w.hits("/edge/manager/day").len(), 2);
-    let d: serde_json::Value = serde_json::from_str(&w.hits("/edge/manager/drafts")[0].body).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(w.hits("/edge/manager/drafts").is_empty());
+}
+
+#[tokio::test]
+async fn with_posts_to_pack_on_the_laptop_posts_go_to_the_approve_pack() {
+    let w = worker(|p, _| if p.starts_with("/edge/manager/day") { (200, "{\"ok\":true,\"posts\":null,\"waiting\":[]}".into()) } else { (200, "{\"ok\":true}".into()) }).await;
+    let (tz, hhmm) = tz_for(16, 0);
+    let llm = Scripted::new(vec![], &good_json());
+    let mem = tempfile::tempdir().unwrap();
+    let e = env_full(
+        |d| write_skill(d, "t-posts", serde_json::json!({"name":"t-posts","desc":"d","kind":"native:posts","schedule":{"days":"daily","time":hhmm,"tz_offset_minutes":tz,"catchup_minutes":30}})),
+        &[("EDGE_URL", &w.url), ("EDGE_KEY", KEY), ("POSTS_TO_PACK", "on"), ("ZB_MEMINFO", &meminfo(mem.path()))],
+        llm.clone(),
+    );
+    e.daemon.handle_text("/skill enable t-posts").await;
+    e.daemon.tick_skills().await;
+    let day = (Utc::now() + chrono::Duration::minutes(tz as i64)).date_naive().to_string();
+    until(|| !w.hits("/edge/manager/drafts").is_empty()).await;
+    let h = &w.hits("/edge/manager/drafts")[0];
+    assert_eq!((h.method.as_str(), h.key.as_str()), ("POST", KEY));
+    let d: serde_json::Value = serde_json::from_str(&h.body).unwrap();
     assert_eq!(d["date"], day.as_str());
-    assert!(d["posts"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(|x| x["platform"].is_string() && x["text"].is_string())));
+    assert!(d["posts"].as_array().is_some_and(|p| !p.is_empty() && p.iter().all(|x| x.as_object().unwrap().len() == 3 && x["platform"].is_string() && x["text"].is_string())));
+}
+
+#[tokio::test]
+async fn posts_made_here_are_not_sent_when_the_cloud_finished_them_meanwhile() {
+    // the first look says "not done"; by the time the posts are made, the cloud has done them
+    let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let l2 = looks.clone();
+    let w = worker(move |p, _| {
+        if p.starts_with("/edge/manager/day") {
+            let n = l2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            (200, if n == 0 { "{\"ok\":true,\"posts\":null,\"waiting\":[]}" } else { "{\"ok\":true,\"posts\":{\"by\":\"cloud\",\"at\":1,\"ids\":[]},\"waiting\":[]}" }.into())
+        } else {
+            (200, "{}".into())
+        }
+    })
+    .await;
+    let (tz, hhmm) = tz_for(16, 0);
+    let llm = Scripted::new(vec![], &good_json());
+    let mem = tempfile::tempdir().unwrap();
+    let e = env_full(
+        |d| write_skill(d, "t-posts", serde_json::json!({"name":"t-posts","desc":"d","kind":"native:posts","schedule":{"days":"daily","time":hhmm,"tz_offset_minutes":tz,"catchup_minutes":30}})),
+        &[("EDGE_URL", &w.url), ("EDGE_KEY", KEY), ("ZB_MEMINFO", &meminfo(mem.path()))],
+        llm.clone(),
+    );
+    e.daemon.handle_text("/skill enable t-posts").await;
+    let n = e.said().len();
+    e.daemon.tick_skills().await;
+    let day = (Utc::now() + chrono::Duration::minutes(tz as i64)).date_naive().to_string();
+    until(|| e.daemon.runs.job_day("t-posts", &day).done).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(llm.calls() > 0 && looks.load(std::sync::atomic::Ordering::SeqCst) == 2);
+    assert_eq!(e.said().len(), n, "made, but not sent: the cloud's posts stand");
+}
+
+// ================= a /stop made in the cloud =================
+
+#[tokio::test]
+async fn a_newer_cloud_stop_stops_the_laptop_and_a_newer_cloud_resume_resumes_it() {
+    let e = env_full(|_| {}, &[], Scripted::new(vec![], "hi"));
+    let now = Utc::now().timestamp_millis();
+    e.daemon.honour_cloud_stop(true, now).await;
+    assert!(e.daemon.agent.is_stopped(), "the cloud's /stop holds here too");
+    e.daemon.honour_cloud_stop(false, now - 60_000).await;
+    assert!(e.daemon.agent.is_stopped(), "an older cloud state changes nothing");
+    e.daemon.honour_cloud_stop(false, now + 1_000).await;
+    assert!(!e.daemon.agent.is_stopped(), "a newer cloud /resume resumes");
+}
+
+#[tokio::test]
+async fn an_older_cloud_not_stopped_never_undoes_a_local_stop_still_on_its_way() {
+    let dead = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()) };
+    let e = env_full(|_| {}, &[("EDGE_URL", &dead), ("EDGE_KEY", KEY)], Scripted::new(vec![], "hi"));
+    let before = Utc::now().timestamp_millis() - 5_000;
+    e.daemon.handle_text("/stop").await;
+    assert_eq!(zerobrain::cloud::pending_pause(&e.daemon.cfg.data_dir), Some(true), "the cloud hasn't heard yet");
+    // the heartbeat still reports the cloud's older "running" state
+    e.daemon.honour_cloud_stop(false, before).await;
+    assert!(e.daemon.agent.is_stopped());
+    // CLOUD_PAUSE=off: the cloud's state is ignored too
+    let f = env_full(|_| {}, &[("CLOUD_PAUSE", "off")], Scripted::new(vec![], "hi"));
+    f.daemon.honour_cloud_stop(true, Utc::now().timestamp_millis()).await;
+    assert!(!f.daemon.agent.is_stopped());
+}
+
+// ================= health figures =================
+
+#[tokio::test]
+async fn health_figures_go_to_the_cloud_every_half_hour_and_have_their_own_switch() {
+    let w = worker(|_, _| (200, "{\"ok\":true}".into())).await;
+    let mem = tempfile::tempdir().unwrap();
+    let e = env_full(|_| {}, &[("EDGE_URL", &w.url), ("EDGE_KEY", KEY), ("ZB_MEMINFO", &meminfo(mem.path()))], Scripted::new(vec![], "hi"));
+    e.daemon.tick_manager().await;
+    until(|| !w.hits("/edge/manager/health").is_empty()).await;
+    let h = &w.hits("/edge/manager/health")[0];
+    assert_eq!(h.key, KEY);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&h.body).unwrap(), serde_json::json!({"mem_avail_mb": 2000}));
+    e.daemon.tick_manager().await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(w.hits("/edge/manager/health").len(), 1, "not again within 30 minutes");
+    let w2 = worker(|_, _| (200, "{\"ok\":true}".into())).await;
+    let f = env_full(|_| {}, &[("EDGE_URL", &w2.url), ("EDGE_KEY", KEY), ("HEALTH_PUSH", "off"), ("ZB_MEMINFO", &meminfo(mem.path()))], Scripted::new(vec![], "hi"));
+    f.daemon.tick_manager().await;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    assert!(w2.hits("/edge/manager/health").is_empty());
 }
 
 // ================= Lead Desk land checks =================

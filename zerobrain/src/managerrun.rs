@@ -46,16 +46,15 @@ impl Daemon {
 
     /// The laptop's free memory for the cloud's 07:30 health check, every 30 minutes (counts only).
     fn push_health_soon(self: &Arc<Self>) {
-        static LAST: AtomicI64 = AtomicI64::new(0);
-        if !self.cfg.manager.runs_push {
+        if !self.cfg.manager.health_push {
             return;
         }
         let Some(cloud) = crate::cloud::Cloud::from_cfg(&self.cfg) else { return };
         let now = Utc::now().timestamp();
-        if now - LAST.load(Ordering::SeqCst) < 1800 {
+        if now - self.health_last.load(Ordering::SeqCst) < 1800 {
             return;
         }
-        LAST.store(now, Ordering::SeqCst);
+        self.health_last.store(now, Ordering::SeqCst);
         let Some((mem, _)) = crate::browserlock::memory_mb(&self.cfg.browser_lock.meminfo) else { return };
         tokio::spawn(async move {
             if let Err(e) = cloud.push_health(mem).await {

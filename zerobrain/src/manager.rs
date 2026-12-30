@@ -19,6 +19,12 @@ pub struct ManagerCfg {
     pub runs_push: bool,
     /// POSTS_CLOUD_CHECK (default on): written posts at/after 15:00 first ask the Worker whether it drafted them.
     pub posts_cloud_check: bool,
+    /// POSTS_TO_PACK (default off): the laptop's checked written posts also go to the cloud's approve pack
+    /// (/edge/manager/drafts, which marks the day done). Off because the laptop still sends its own approve
+    /// messages: with the pack on too he would see each post twice.
+    pub posts_to_pack: bool,
+    /// HEALTH_PUSH (default on): the laptop's free memory goes to the cloud's 07:30 health check every 30 min.
+    pub health_push: bool,
     /// LEAD_LAND_CHECKS (default off): the Lead Desk land checks every 30 min, 16:30-21:00.
     pub land_checks: bool,
     pub land_per_hour: usize,
@@ -52,6 +58,8 @@ impl ManagerCfg {
             cloud_pause: on(v, "CLOUD_PAUSE", true),
             runs_push: on(v, "RUNS_PUSH", true),
             posts_cloud_check: on(v, "POSTS_CLOUD_CHECK", true),
+            posts_to_pack: on(v, "POSTS_TO_PACK", false),
+            health_push: on(v, "HEALTH_PUSH", true),
             land_checks: on(v, "LEAD_LAND_CHECKS", false),
             land_per_hour: get("LEAD_LAND_PER_HOUR").and_then(|s| s.parse().ok()).unwrap_or(10).min(10),
             land_per_day: get("LEAD_LAND_PER_DAY").and_then(|s| s.parse().ok()).unwrap_or(15).min(15),
@@ -253,7 +261,7 @@ mod tests {
     #[test]
     fn switches_and_defaults() {
         let c = ManagerCfg::default();
-        assert!(c.cloud_pause && c.runs_push && c.posts_cloud_check && c.did_it_run && !c.land_checks);
+        assert!(c.cloud_pause && c.runs_push && c.posts_cloud_check && c.did_it_run && c.health_push && !c.land_checks && !c.posts_to_pack);
         assert!(c.site_cmd.is_none() && c.fill_cmd.is_none());
         let m: HashMap<String, String> = [("LEAD_LAND_CHECKS", "on"), ("LEAD_LAND_PER_HOUR", "50"), ("CLOUD_PAUSE", "off")].into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
         let c = ManagerCfg::from_map(&m);

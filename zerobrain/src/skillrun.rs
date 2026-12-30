@@ -428,6 +428,9 @@ impl Daemon {
         if let Ok(true) = cloud.posts_done(day).await {
             return false;
         }
+        if !self.cfg.manager.posts_to_pack {
+            return true;
+        }
         let posts = self.last_posts.lock().unwrap().take().map(|(_, p)| p).unwrap_or_default();
         if posts.is_empty() {
             return true;

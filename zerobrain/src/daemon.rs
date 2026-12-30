@@ -44,6 +44,8 @@ pub struct Daemon {
     /// Scheduled runs live in this process (a started row without one of these is a crashed run).
     pub live_runs: Mutex<std::collections::HashSet<String>>,
     /// The last written-posts run's checked posts (date, [{platform, topic, text}]) for the cloud's approve pack.
+    /// When the laptop's health figures last went to the cloud (unix s).
+    pub health_last: std::sync::atomic::AtomicI64,
     pub last_posts: Mutex<Option<(chrono::NaiveDate, Vec<serde_json::Value>)>>,
     /// A Lead Desk land-check pass is running.
     pub land_busy: Arc<std::sync::atomic::AtomicBool>,
@@ -132,7 +134,7 @@ impl Daemon {
         let engine_ledger = Arc::new(crate::engines::EngineLedger::open(&cfg.data_dir, cfg.tz_offset_minutes));
         let runs = crate::runs::RunsLog::new(&cfg.data_dir);
         crate::browserlock::configure(cfg.browser_lock.clone());
-        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), runs, owner_tasks: Default::default(), cloud_wake: Arc::new(tokio::sync::Notify::new()), land_busy: Default::default(), last_posts: Mutex::new(None), live_runs: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default(), pending_note: Mutex::new(None) })
+        Arc::new(Daemon { cfg, bridge, llm, agent, notifier, scheduler, state, executor, store, ledger, skills: Mutex::new(skills), skill_state: Mutex::new(skill_state), skill_running: Default::default(), skill_tasks: Default::default(), runs, owner_tasks: Default::default(), cloud_wake: Arc::new(tokio::sync::Notify::new()), land_busy: Default::default(), last_posts: Mutex::new(None), health_last: Default::default(), live_runs: Default::default(), deferred_notice: Mutex::new(None), pending_ask: Mutex::new(None), rearm: Arc::new(tokio::sync::Notify::new()), retriever: Default::default(), shared: Default::default(), mirror: Default::default(), teacher: Default::default(), indexing: Default::default(), calllog, engine_ledger, router: Default::default(), watching: Default::default(), meetings: Default::default(), pending_note: Mutex::new(None) })
     }
 
     /// System-prompt context for this query: persistent context + retrieved facts + summaries + recent activity,
