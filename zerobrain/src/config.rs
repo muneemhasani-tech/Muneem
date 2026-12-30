@@ -230,6 +230,7 @@ impl Config {
                 notebooks: opt("NOTEBOOKLM_NOTEBOOKS", ""),
                 tags: opt("NOTEBOOKLM_TAGS", "mra-facts"),
                 timeout_s: opt("NOTEBOOKLM_TIMEOUT_S", "150").trim().parse::<u64>().unwrap_or(150).clamp(10, 300),
+                inbox: Some(crate::kb::inbox_path(&data_dir)),
             }),
         };
         let browser_domains = opt("BROWSER_ALLOWED_DOMAINS", "")

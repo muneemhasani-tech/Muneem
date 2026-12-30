@@ -728,7 +728,8 @@ async function answer(env: Env, updateId: number, incIn: Incoming, start: number
         }
         const ctx = await memoryContext(env, inc.text);
         const used = await lessonsFor(env, inc.text);
-        const system = withLessons(edgeSystem(inc.text, ctx.facts), used);
+        const learned = (await loadMirror(env))?.kb ?? [];
+        const system = withLessons(edgeSystem(inc.text, ctx.facts, learned), used);
         const a = await ask(env, buildMessages(system, ctx.turns, inc.text), start, { kind });
         // a held reply is passed on as it is; any other answer gets the code checks (no unchecked prices, no hidden plan)
         const out = isHoldReply(a.text) ? a.text : cloudChecked(a.text, inc.text, ctx.turns, system);

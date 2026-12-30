@@ -32,6 +32,8 @@ with the laptop off. Nothing here is built yet. The detail is in the three plans
 
 ## NotebookLM (laptop only)
 
+The fact notes in `kb/` now hold what these notebooks answer, for the cloud and the laptop, and grow nightly from new NotebookLM answers (docs/FACT_NOTES.md). NotebookLM is still asked when it is set up, but nothing needs it.
+
 `notebook_ask` lets the laptop bot ask the owner's NotebookLM notebooks through the `nlm` tool on Windows
 (`src/tools/notebook.rs`). WSL starts `nlm.exe` directly, so it uses the sign-in from `nlm login`.
 
