@@ -3,6 +3,8 @@
 // and its posts kit. Here the cloud answers from that mirror, writes and checks posts with the free engines, and
 // takes /wrong. Everything in the mirror is data the laptop wrote for display or for checking; none of it is run.
 
+import { parseLearned, type KbSection } from "./kb";
+
 export interface Platform {
   key: string;
   label: string;
@@ -30,6 +32,8 @@ export interface Mirror {
   at: number;
   texts: Record<string, string>;
   posts: PostsKit | null;
+  /** fact notes the laptop learned from NotebookLM answers (src/kb.rs), read with the built-in ones */
+  kb?: KbSection[];
 }
 
 /** Commands the cloud answers from the mirror while the laptop is off. */
@@ -43,7 +47,7 @@ export function parseMirror(raw: unknown): Mirror | null {
   for (const k of MIRROR_COMMANDS) if (typeof m.texts[k] === "string") texts[k] = m.texts[k].slice(0, 3500);
   const p = m.posts as PostsKit | null;
   const posts = p && Array.isArray(p.platforms) && Array.isArray(p.messages) && p.platforms.length ? p : null;
-  return { at: m.at, texts, posts };
+  return { at: m.at, texts, posts, kb: parseLearned((m as { kb?: unknown }).kb) };
 }
 
 /** "3:42 PM" in Dhaka time (the owner's clock). */

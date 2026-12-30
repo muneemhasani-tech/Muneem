@@ -3,6 +3,7 @@ import { STYLE_RULE } from "./style";
 
 import VENTURE_FILE from "../../ventures.json";
 import { knowledgeBlock } from "./knowledge";
+import { kbBlock, type KbSection } from "./kb";
 
 export const HOLD_TOKEN = "HOLD_FOR_LAPTOP";
 
@@ -147,7 +148,7 @@ export function pickFacts(facts: Fact[], query: string, k = 8): Fact[] {
 }
 
 /** The cloud's system prompt: who it is, the venture profile, what it can and cannot do, and the shared facts. */
-export function edgeSystem(query: string, facts: Fact[] = []): string {
+export function edgeSystem(query: string, facts: Fact[] = [], learned: KbSection[] = []): string {
   const parts = [
     `You are zerobrain, the assistant of ${VENTURE_OWNER || "the owner"}.`,
     profileFor(query),
@@ -162,6 +163,8 @@ export function edgeSystem(query: string, facts: Fact[] = []): string {
   }
   const known = knowledgeBlock(query);
   if (known) parts.push(known);
+  const kb = kbBlock(query, learned);
+  if (kb) parts.push(kb);
   return parts.join("\n");
 }
 

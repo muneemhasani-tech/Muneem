@@ -25,6 +25,7 @@ pub mod skills;
 pub mod state;
 pub mod swarm;
 pub mod syllabus;
+pub mod kb;
 pub mod knowledge;
 pub mod kumo;
 pub mod landlook;
