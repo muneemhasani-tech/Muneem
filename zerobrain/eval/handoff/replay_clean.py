@@ -16,7 +16,7 @@ What the first run got wrong, and what this one does instead:
 
 A job passes when its tests pass and OpenCode changed at least one of the files Claude changed.
 Run as root (it switches users itself): python3 -I replay_clean.py <repo> <jobs.jsonl> --out result.json [--n 20] [--dry]"""
-import argparse, json, os, random, shutil, subprocess, time
+import signal, argparse, json, os, random, shutil, subprocess, time
 ap = argparse.ArgumentParser()
 ap.add_argument("repo"); ap.add_argument("jobs"); ap.add_argument("--n", type=int, default=20)
 ap.add_argument("--kind"); ap.add_argument("--model", default="opencode/deepseek-v4.1-flash-free")
@@ -30,8 +30,20 @@ NODE_MODULES = os.path.join(repo, "zerobrain/edge/node_modules")
 TOK = f"{USER_HOME}/zb-tok/tokenizers/qwen2.5-1.5b-instruct/tokenizer.json,{USER_HOME}/zb-tok/tokenizers/lfm3-1.7b/tokenizer.json"
 
 def sh(cmd, cwd=None, t=1800, env=None, inp=None):
-    try: return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=t, env=env, input=inp)
-    except subprocess.TimeoutExpired: return None
+    """Run in its own process group; on a timeout the whole group is killed (OpenCode outlived its
+    wrapper and five stuck copies filled Ubuntu's memory, 31 Dec)."""
+    p = subprocess.Popen(cmd, cwd=cwd, env=env, text=True, start_new_session=True,
+                         stdin=subprocess.PIPE if inp is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = p.communicate(inp, timeout=t)
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        try: os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        subprocess.run(["pkill", "-9", "-u", "claude-runner", "-f", "opencode run --format json"])
+        p.communicate()
+        return None
 def tail(s, n=900): return (s or "")[-n:]
 def mem_avail():
     for l in open("/proc/meminfo"):
