@@ -14,7 +14,7 @@ links: rajuk-planning, taxes-and-fees
 - Purbachal New Town: Sector 1 has 280 plots, Sector 10 has 1,044, Sector 25 has 998, Sector 30 has 204.
 - Swapnonagar-1 (14 storeys, Mirpur Section 9): 1,040 flats. Mirpur and Mohammadpur 480-flat project: 215 flats.
 
-## Other cities (MoHPW development schedules)
+## Plot counts in Chattogram, Rajshahi and Khulna residential areas (MoHPW development schedules)
 - Chattogram: Agrabad 285 plots; Chandgaon 1st phase (Blocks A and B) 523; Kallolok 2nd phase 1,241; Ananya 1,557; Silimpur 965; Karnaphuli 484.
 - Rajshahi: Padma 498 plots; Parijat 50; Banolota commercial and residential extension 288.
 - Khulna: Nibir 221 plots; Nirala 283; KDA Mayuri (Ahsanabad) 422; Sonadanga 2nd phase 250.
