@@ -60,16 +60,31 @@ def make_copy(dest, rev, owner):
     arc = subprocess.run(["git", "-c", "safe.directory=*", "-C", repo, "archive", "--format=tar", rev], capture_output=True)
     if arc.returncode: raise RuntimeError("git archive failed: " + arc.stderr.decode()[-300:])
     subprocess.run(["tar", "-x", "-C", dest], input=arc.stdout, check=True)
+    g = ["git", "-c", "safe.directory=*", "-c", "user.name=replay", "-c", "user.email=replay@localhost", "-C", dest]
+    subprocess.run(g + ["init", "-q"], check=True, capture_output=True)
+    # the rules files stay out of the one commit too (OpenCode read them with `git show HEAD:...`, 31 Dec)
+    open(os.path.join(dest, ".git/info/exclude"), "a").write("CLAUDE.md\nAGENT_MEMORY.md\n")
+    for c in (["add", "-A"], ["commit", "-qm", "start"]): subprocess.run(g + c, check=True, capture_output=True)
+    subprocess.run(["chown", "-R", f"{owner}:{owner}", dest], check=True)
+
+RULES = ("CLAUDE.md", "AGENT_MEMORY.md")
+RULES_STASH = "/root/zb-replay-rules"   # root-only: OpenCode found them under /srv once (31 Dec)
+def hide_rules(dest):
+    """Move the rules files out while OpenCode works. They come back before the tests: the Rust code embeds them."""
+    kept = []
     for d, _, fs in os.walk(dest):
         for f in fs:
-            if f in ("CLAUDE.md", "AGENT_MEMORY.md"): os.remove(os.path.join(d, f))
-    g = ["git", "-c", "safe.directory=*", "-c", "user.name=replay", "-c", "user.email=replay@localhost", "-C", dest]
-    for c in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "start"]): subprocess.run(g + c, check=True, capture_output=True)
-    subprocess.run(["chown", "-R", f"{owner}:{owner}", dest], check=True)
+            if f in RULES:
+                src = os.path.join(d, f); dst = os.path.join(RULES_STASH, os.path.relpath(src, dest))
+                os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.move(src, dst); kept.append((src, dst))
+    return kept
+def restore_rules(kept):
+    for src, dst in kept: shutil.move(dst, src)
 
 def run_opencode(task):
     """OpenCode as claude-runner, in a private mount namespace that hides every other folder with code in it."""
-    inner = ("set -e; for d in /home/muneem /home/claude-runner /mnt /tmp; do mount -t tmpfs none $d; done; "
+    # /mnt/wsl stays visible: Ubuntu's resolv.conf lives there (hiding all of /mnt broke DNS, 31 Dec)
+    inner = ("set -e; for d in /home/muneem /home/claude-runner /tmp /mnt/[a-z]; do mount -t tmpfs none $d; done; "
              f"cd {JOB}; exec runuser -u claude-runner -- env -i HOME={HOME_OC} PATH=/usr/local/bin:/usr/bin:/bin "
              f"OPENCODE_CONFIG={ROOT}/opencode.json opencode run --format json -m \"$0\" \"$1\"")
     return sh(["unshare", "-m", "--propagation", "private", "bash", "-c", inner, a.model, task], t=1800)
@@ -100,6 +115,7 @@ def summarize(stdout):
         if e.get("type") == "tool_use":
             s["tools"][p.get("tool", "?")] = s["tools"].get(p.get("tool", "?"), 0) + 1
         elif e.get("type") == "text": s["final_text"] = (p.get("text") or "")[-300:]
+        elif e.get("type") == "error": s.setdefault("errors", []).append(str((e.get("error") or {}).get("data", e))[:200])
     low = (stdout or "").lower()
     for h in ("github.com/muneemhasani", "git clone", "git fetch", "agent_memory"):
         if h in low: s["leak_hints"].append(h)
@@ -134,6 +150,7 @@ for i, (j, files, tests) in enumerate(picked, 1):
     print(f"[{i}/{len(picked)}] {r['commit']} {r['tests']} {j['task'][:60]}", flush=True)
     harness = []
     make_copy(JOB, j["commit"] + "^", "claude-runner")
+    kept = hide_rules(JOB)
     r["mem_wait_s"] = wait_mem(); t0 = time.time()
     run = run_opencode(j["task"])
     r["opencode_s"] = round(time.time() - t0)
@@ -143,7 +160,12 @@ for i, (j, files, tests) in enumerate(picked, 1):
     open(os.path.join(LOGS, r["commit"] + ".jsonl"), "w").write(run.stdout if run else "")
     open(os.path.join(LOGS, r["commit"] + ".stderr.txt"), "w").write(run.stderr if run else "timeout")
     r["opencode"] = summarize(run.stdout if run else "")
+    if r["opencode"].get("errors") and not r["opencode"]["tools"]:
+        harness.append("OpenCode stopped on an error before doing anything: " + r["opencode"]["errors"][0])
     if r["opencode"]["leak_hints"]: harness.append("check the log: it mentions " + ", ".join(r["opencode"]["leak_hints"]))
+    for src, _ in kept:   # OpenCode may have made its own file with that name: keep ours for the tests
+        if os.path.exists(src): os.remove(src)
+    restore_rules(kept)
     st = sh(["git", "-c", "safe.directory=*", "-C", JOB, "status", "--porcelain"]).stdout
     r["changed"] = [l[3:] for l in st.splitlines() if l.strip()]
     r["touched_same_files"] = any(c.rstrip("/") == f or f.startswith(c) for c in r["changed"] for f in files)
