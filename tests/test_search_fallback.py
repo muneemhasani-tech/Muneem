@@ -92,3 +92,22 @@ def test_bangla_bikroy_ad_counts_but_category_does_not():
     assert w.is_listing(ad, "4100 sft 4 bed flat sale gulshan 2", False, True)
     for cat in ("https://bikroy.com/bn/gulshan/43-flats-for-sale", "https://bikroy.com/bn/gulshan/43-flats-for-sale/3-bedrooms"):
         assert not w.is_listing(cat, "flats", False, True)
+
+
+def test_web_search_form_moves_site_to_the_domain_filter():
+    d = w.for_web_search('site:facebook.com/groups "Gulshan" flat sale (price OR crore)')
+    assert d == {"q": 'site:facebook.com/groups "Gulshan" flat sale (price OR crore)', "search": "Gulshan flat sale", "domain": "facebook.com"}
+    assert w.for_web_search("Bashundhara plot sale")["domain"] == ""
+
+
+def test_facebook_page_videos_count_as_posts():
+    v = "https://www.facebook.com/RedBricksProperty/videos/3-katha-south-face-plot-for-sale-l-block-3200-serial-bashundhara-ra/652910011999582/"
+    assert w.is_listing(v, "3 Katha South Face Plot for Sale @L-Block, Bashundhara R/A")
+    assert not w.is_listing("https://www.facebook.com/RedBricksProperty/videos/", "videos")
+
+
+def test_all_dropped_flag(monkeypatch):
+    setup(monkeypatch, {"serper": (400, {"message": "Not enough credits"}), "brightdata": (200, BD_OK), "brave": (200, BRAVE_OK)},
+          keys=("SERPER_API_KEY",))
+    w.run_query("auto", "", "q")
+    assert w.search_report()["all_dropped"] is True

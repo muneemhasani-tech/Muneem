@@ -140,9 +140,24 @@ def out_of_credit(code: int, body: dict) -> bool:
 
 
 def search_report() -> dict:
-    """For the stats file: searches per engine, and engines dropped this run with the reason."""
+    """For the stats file: searches per engine, engines dropped this run with the reason, and whether every engine
+    with a key was dropped (then the routine runs its own web search fallback)."""
     with _lock:
-        return {"used": dict(_used), "dropped": dict(_dead)}
+        keyed = [p for p, _ in _env_keys() if p != "claude"]
+        return {"used": dict(_used), "dropped": dict(_dead), "all_dropped": bool(keyed) and all(p in _dead for p in keyed)}
+
+
+SITE_OP = re.compile(r"\bsite:(\S+)\s*")
+
+
+def for_web_search(q: str) -> dict:
+    """A planned query as Claude's own web search takes it. Tested 31 Dec 2026: that search ignores site:, quotes and
+    OR groups, so the site goes to the domain filter and the words are kept short ("Uttara flat sale"). With the
+    facebook.com filter, short words returned Marketplace items and page posts; the Google-style form returned none."""
+    m = SITE_OP.search(q)
+    dom = m.group(1).split("/")[0].removeprefix("www.") if m else ""
+    words = re.sub(r"\([^)]*\)|-\S+|\bOR\b", " ", SITE_OP.sub("", q)).replace('"', " ")
+    return {"q": q, "search": " ".join(words.split()), "domain": dom}
 
 
 def reset_chain() -> None:
@@ -280,7 +295,7 @@ def is_listing(url: str, title: str = "", dev: bool = False, portals_ok: bool = 
     if host == "google.com" and path == "/goto":  # Google wraps some portal ads (Bikroy) in its own redirect link
         return portals_ok and not PORTAL_CATEGORY.search(title)
     if "facebook.com" in host:  # a post, a permalink or a Marketplace item; never a bare group or page
-        return bool(re.search(r"/posts/|/permalink/|/marketplace/item/|story_fbid|/photos?/", url))
+        return bool(re.search(r"/posts/|/permalink/|/marketplace/item/|story_fbid|/photos?/|/videos/(?:[^/]+/)?\d{6,}|/reel/\d", url))
     if "bikroy.com" in host:  # Google indexes ads as /<area>/<category>/<ad-slug>; shorter paths are category pages
         segs = [x for x in path.split("/") if x]
         return "/ad/" in path or (len(segs) >= 3 and len(segs[-1]) >= 20 and segs[-1] not in ("furnished",))

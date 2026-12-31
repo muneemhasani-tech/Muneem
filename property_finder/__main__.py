@@ -64,7 +64,10 @@ elif cmd == "queries":  # today's planned searches, for the routine to run with 
     import datetime as dt
     from . import scout, sites as site_dir
     opt = lambda n, d=None: args[args.index(n) + 1] if n in args else d
-    qs = [s["q"] for s in scout.plan(dt.date.today(), None, site_dir.active(opt("--sites")))][:int(opt("--max", "20"))]
+    from . import websearch
+    plan = scout.plan(dt.date.today(), None, site_dir.active(opt("--sites")))
+    fb = [s for s in plan if s["label"].startswith("Facebook")]  # Facebook first: the site reader can't reach it
+    qs = [websearch.for_web_search(s["q"]) for s in fb + [s for s in plan if s not in fb]][:int(opt("--max", "20"))]
     out = opt("--out", "queries.json")
     open(out, "w", encoding="utf-8").write(json.dumps(qs, ensure_ascii=False, indent=1))
     print(f"{len(qs)} queries -> {out}")
