@@ -51,10 +51,12 @@ def mem_avail():
     return 0
 def windows_free_commit_mb():
     """Windows' free commit (RAM + page file). When it runs out, Windows stops Ubuntu and the bot with it (31 Dec)."""
-    r = sh(["/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", "-NoProfile", "-Command",
-            "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"], t=60)
-    try: return int(r.stdout.strip()) // 1024
-    except (AttributeError, ValueError): return 99999   # can't tell: don't block
+    # plain subprocess.run: Windows programs fail with EIO when started in a new session (1 Jan)
+    try:
+        r = subprocess.run(["/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", "-NoProfile", "-Command",
+                            "(Get-CimInstance Win32_OperatingSystem).FreeVirtualMemory"], capture_output=True, text=True, timeout=60)
+        return int(r.stdout.strip()) // 1024
+    except (OSError, subprocess.TimeoutExpired, ValueError): return 99999   # can't tell: don't block
 def wait_mem():
     w = 0
     while mem_avail() < a.min_mem or windows_free_commit_mb() < a.min_win_commit: time.sleep(60); w += 60
