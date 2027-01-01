@@ -16,14 +16,16 @@ What the first run got wrong, and what this one does instead:
 
 A job passes when its tests pass and OpenCode changed at least one of the files Claude changed.
 Run as root (it switches users itself): python3 -I replay_clean.py <repo> <jobs.jsonl> --out result.json [--n 20] [--dry]"""
-import signal, argparse, json, os, random, shutil, subprocess, time
+import re, signal, argparse, json, os, random, shutil, subprocess, time
 ap = argparse.ArgumentParser()
 ap.add_argument("repo"); ap.add_argument("jobs"); ap.add_argument("--n", type=int, default=20)
 ap.add_argument("--kind"); ap.add_argument("--model", default="opencode/deepseek-v4.1-flash-free")
 ap.add_argument("--out", required=True); ap.add_argument("--min-mem", type=int, default=900); ap.add_argument("--min-win-commit", type=int, default=3000); ap.add_argument("--dry", action="store_true")
 ap.add_argument("--only", help="comma-separated commit prefixes to run (default: all selected)")
+ap.add_argument("--tasks-file", help="JSON {commit prefix: instructions} used instead of the commit subject (retry with clearer instructions)")
 a = ap.parse_args()
 repo = os.path.abspath(a.repo)
+TASKS = json.load(open(a.tasks_file, encoding="utf-8")) if a.tasks_file else {}
 ROOT = "/srv/zb-replay"; HOME_OC = ROOT + "/home"; JOB = ROOT + "/job"; BASE = ROOT + "/base"
 USER_HOME = "/home/muneem"; LOGS = os.path.join(os.path.dirname(os.path.abspath(a.out)), "replay-clean-logs")
 NODE_MODULES = os.path.join(repo, "zerobrain/edge/node_modules")
@@ -117,8 +119,16 @@ def run_tests(where, tests):
             cmd, t = "python3 -m pytest -q", 1800
         r = sh(["runuser", "-u", "muneem", "--", "bash", "-lc", f"cd {os.path.join(where, d)} && {cmd}"], t=t)
         ok = r is not None and r.returncode == 0; ok_all = ok_all and ok
-        out.append({"tests": kind, "ok": ok, "mem_wait_s": w, "tail": "timeout" if r is None else tail(r.stdout + "\n" + r.stderr)})
+        full = "" if r is None else r.stdout + "\n" + r.stderr
+        out.append({"tests": kind, "ok": ok, "mem_wait_s": w, "tail": "timeout" if r is None else tail(full),
+                    "failed": failed_names(full) if not ok else []})
     return ok_all, out
+
+def failed_names(text):
+    """Names of the failing tests: cargo's "failures:" list and vitest's FAIL/× lines."""
+    names = set(re.findall(r"^test (\S+) \.\.\. FAILED", text, re.M))
+    names |= {m.strip() for m in re.findall(r"^\s*(?:FAIL|×)\s+(.+?)(?:\s+\d+m?s)?$", text, re.M)}
+    return sorted(names)
 
 def summarize(stdout):
     s = {"tools": {}, "final_text": "", "leak_hints": []}
@@ -166,7 +176,8 @@ for i, (j, files, tests) in enumerate(picked, 1):
     make_copy(JOB, j["commit"] + "^", "claude-runner")
     kept = hide_rules(JOB)
     r["mem_wait_s"] = wait_mem(); t0 = time.time()
-    run = run_opencode(j["task"])
+    task = TASKS.get(r["commit"], j["task"]); r["task_used"] = task; r["clearer_task"] = r["commit"] in TASKS
+    run = run_opencode(task)
     r["opencode_s"] = round(time.time() - t0)
     r["ran"] = run is not None and run.returncode == 0
     if run is None: r["opencode_note"] = "timeout 1800 s"
@@ -187,10 +198,15 @@ for i, (j, files, tests) in enumerate(picked, 1):
     r["tests_pass"], r["test_out"] = run_tests(JOB, tests)
     if not r["tests_pass"]:
         make_copy(BASE, j["commit"] + "^", "muneem")
-        r["untouched_tests_pass"], _ = run_tests(BASE, tests)
+        r["untouched_tests_pass"], base_out = run_tests(BASE, tests)
+        mine = {n for t in r["test_out"] for n in t["failed"]}; base = {n for t in base_out for n in t["failed"]}
+        r["failed_tests"], r["untouched_failed_tests"] = sorted(mine), sorted(base)
+        # fair score when the untouched code already fails: no test may fail that didn't fail before
+        r["no_new_failures"] = bool(base) and all(t["tail"] != "timeout" for t in r["test_out"]) and mine <= base
         if not r["untouched_tests_pass"]: harness.append("the tests fail on the untouched code too (test setup problem, not OpenCode's)")
         shutil.rmtree(BASE, ignore_errors=True)
     r["pass"] = r["touched_same_files"] and r["tests_pass"]
+    if r.get("no_new_failures") and r["touched_same_files"]: r["pass_same_failures_as_untouched"] = True
     if harness: r["harness_issues"] = harness
     results.append(r); save(); shutil.rmtree(JOB, ignore_errors=True)
     print(f"  ran={r['ran']} touched={r['touched_same_files']} tests={r['tests_pass']} pass={r['pass']} {harness or ''}", flush=True)
